@@ -616,10 +616,8 @@ type Client struct {
 	// a test stands in for it.
 	injector frameInjector
 	worker   *pipeline.Worker
-	// runDone receives what running the worker's runner returned, and
-	// cancelRun cancels that run.
-	runDone   chan error
-	cancelRun context.CancelFunc
+	// runTask is the task running the worker's runner.
+	runTask *tasks.Task
 	// stopping is set once Stop begins: a disconnect from then on is our own
 	// teardown.
 	stopping atomic.Bool
@@ -785,7 +783,7 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	}
 
-	runner := workers.NewRunner(workers.RunnerConfig{})
+	runner := workers.NewRunner(workers.RunnerConfig{TaskManager: manager})
 	runner.Add(workers.EventRunnerError, func(_ context.Context, _ any, args ...any) {
 		// The worker fails to run when its processors cannot be set up, and
 		// the transport connects to the bot as it is set up: a refused
@@ -799,16 +797,13 @@ func (c *Client) Start(ctx context.Context) error {
 		}
 	})
 	runner.AddWorkers(ctx, c.worker)
-	runCtx, cancelRun := context.WithCancel(context.WithoutCancel(ctx))
-	c.cancelRun = cancelRun
-	c.runDone = make(chan error, 1)
-	go func() {
-		err := runner.Run(runCtx, workers.RunOptions{})
-		if err != nil {
+	// The runner runs as a task, on the loop the pipeline runs on; with no
+	// loop it runs on a goroutine, and the runner builds a loop of its own.
+	c.runTask = runner.TaskManager().CreateTask(context.WithoutCancel(ctx), "eval_runner", func(ctx context.Context) {
+		if err := runner.Run(ctx, workers.RunOptions{}); err != nil {
 			c.runFailed(err)
 		}
-		c.runDone <- err
-	}()
+	})
 	return nil
 }
 
@@ -934,25 +929,16 @@ func (c *Client) Stop(ctx context.Context) {
 	// End the bot's session whatever its disconnect handler does, so it does
 	// not wait out its pipeline's idle timeout.
 	c.sendCancel()
-	if c.worker == nil || c.runDone == nil {
+	if c.worker == nil || c.runTask == nil {
 		return
 	}
 	// End the worker (which disconnects the transport), falling back to
 	// canceling the run if it does not wind down cleanly.
 	c.worker.StopWhenDone()
-	timer := time.NewTimer(stopTimeout)
-	defer timer.Stop()
-	// The pipeline winds down on the loop this may hold, so the wait lets go
-	// of it.
-	tasks.Await(func() {
-		select {
-		case <-c.runDone:
-		case <-timer.C:
-			c.cancelRun()
-			<-c.runDone
-		}
-	})
-	c.cancelRun()
+	if finished, _ := c.runTask.WaitFor(ctx, stopTimeout); !finished {
+		c.runTask.Cancel()
+		_ = c.runTask.Wait(context.WithoutCancel(ctx))
+	}
 }
 
 // Send sends an RTVI client message to the bot through the transport pipeline.

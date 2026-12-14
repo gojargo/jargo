@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/pipeline/jobcontext"
-	"github.com/gojargo/jargo/tasks"
 )
 
 // errNotOpen is reported by Next on a session that was never opened.
@@ -42,11 +41,8 @@ type BackendSession struct {
 	backendName string
 	timeout     time.Duration
 
-	mu    sync.Mutex
-	group *jobcontext.Group
-	// first is the update Open took off the stream while waiting for the
-	// attachment to be taken up, which Next hands over before reading on.
-	first        *jobcontext.GroupEvent
+	mu           sync.Mutex
+	group        *jobcontext.Group
 	capabilities map[string]bool
 	detached     bool
 }
@@ -76,40 +72,16 @@ func OpenBackendSession(
 }
 
 // Open attaches the session: it sends the attach job, whose stream Next reads.
-//
-// It returns once the backend has taken the attachment up, with the first
-// update of its stream or by refusing it, so a message sent next finds it
-// attached: every job is handled on a goroutine of its own, and one sent right
-// behind the attachment could otherwise reach the backend first. The wait for
-// that is bounded by the session's timeout, and a refusal is reported by Next.
-//
-// Called from a task, it waits for the backend off its session's loop.
+// A refusal is reported by Next.
 func (s *BackendSession) Open(ctx context.Context) error {
-	var group *jobcontext.Group
-	var err error
-	tasks.Await(func() {
-		group, err = s.requester.CreateJobGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
-			Name: AttachJobName,
-		})
+	group, err := s.requester.CreateJobGroupAndRequestJob(ctx, []string{s.backendName}, jobcontext.Request{
+		Name: AttachJobName,
 	})
 	if err != nil {
 		return err
 	}
-	waitCtx := ctx
-	if s.timeout > 0 {
-		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, s.timeout)
-		defer cancel()
-	}
-	var first jobcontext.GroupEvent
-	var ok bool
-	tasks.Await(func() { first, ok = group.NextEvent(waitCtx) })
-
 	s.mu.Lock()
 	s.group = group
-	if ok {
-		s.first = &first
-	}
 	s.mu.Unlock()
 	return nil
 }
@@ -149,12 +121,11 @@ func (s *BackendSession) Detached() bool {
 func (s *BackendSession) Close(ctx context.Context) {
 	group := s.attachment()
 	if group != nil && s.requester.HasGroup(group.JobID) {
-		tasks.Await(func() { s.requester.CancelJobGroup(context.WithoutCancel(ctx), group.JobID, detachReason) })
+		s.requester.CancelJobGroup(context.WithoutCancel(ctx), group.JobID, detachReason)
 	}
 }
 
-// Next returns the next thing the backend produced, waiting for it, off its
-// session's loop when called from a task.
+// Next returns the next thing the backend produced, waiting for it.
 //
 // It returns io.EOF once the stream has ended without a failure: the session
 // was closed (Detached then reports true) or the backend went away. It returns
@@ -167,7 +138,7 @@ func (s *BackendSession) Next(ctx context.Context) (BackendEvent, error) {
 		return nil, errNotOpen
 	}
 	for {
-		e, ok := s.nextEvent(ctx, group)
+		e, ok := group.NextEvent(ctx)
 		if !ok {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -189,25 +160,9 @@ func (s *BackendSession) Next(ctx context.Context) (BackendEvent, error) {
 	}
 }
 
-// nextEvent is the next update of the stream, starting with the one Open kept.
-func (s *BackendSession) nextEvent(ctx context.Context, group *jobcontext.Group) (jobcontext.GroupEvent, bool) {
-	s.mu.Lock()
-	first := s.first
-	s.first = nil
-	s.mu.Unlock()
-	if first != nil {
-		return *first, true
-	}
-	var e jobcontext.GroupEvent
-	var ok bool
-	tasks.Await(func() { e, ok = group.NextEvent(ctx) })
-	return e, ok
-}
-
 // ended says how the stream ended, once the group has finished.
 func (s *BackendSession) ended(ctx context.Context, group *jobcontext.Group) error {
-	var err error
-	tasks.Await(func() { err = group.Wait(ctx) })
+	err := group.Wait(ctx)
 	if err == nil {
 		return io.EOF
 	}
@@ -245,9 +200,7 @@ func (s *BackendSession) Send(ctx context.Context, request string) (string, erro
 
 // ask runs one short job on the backend and returns its response.
 func (s *BackendSession) ask(ctx context.Context, req jobcontext.Request) (map[string]any, error) {
-	var job *jobcontext.Job
-	var err error
-	tasks.Await(func() { job, err = jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil) })
+	job, err := jobcontext.RunJob(ctx, s.requester, s.backendName, req, nil)
 	if err != nil {
 		var response map[string]any
 		if job != nil {

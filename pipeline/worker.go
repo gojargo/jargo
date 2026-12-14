@@ -17,6 +17,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/goid"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
@@ -233,9 +234,10 @@ type WorkerConfig struct {
 	// running on its task manager; nil enables it.
 	CheckDanglingTasks *bool
 	// TaskManager creates and cancels the session's tasks, and its loop runs
-	// them; nil builds one on a loop of the worker's own. A manager given here
-	// is the caller's: the worker does not close its loop, and workers sharing
-	// one take turns on that loop.
+	// them; nil takes the runner's when the worker runs, so the workers of a
+	// runner take turns on one loop, and builds one on a loop of the worker's
+	// own when it is run with none. A manager given here is the caller's: the
+	// worker does not close its loop, and reports the tasks left on it.
 	TaskManager *tasks.Manager
 	// RTVIProcessor is the processor to add when RTVI is enabled and the
 	// pipeline does not already contain one; nil builds a default one.
@@ -327,11 +329,16 @@ type Worker struct {
 	params   Params
 	clk      clock.Clock
 	// loop runs the session's tasks one at a time, or is nil when they run in
-	// parallel. taskManager creates and cancels those tasks. ownsLoop is
-	// whether the worker built the loop, and so closes it.
-	loop        *tasks.Loop
-	taskManager *tasks.Manager
-	ownsLoop    bool
+	// parallel. taskManager creates and cancels those tasks. Both are settled
+	// when the worker runs (see Run), and read through eventLoop and
+	// tasksManager by whatever may reach the worker from another goroutine.
+	// ownsLoop is whether the worker built the loop, and so closes it;
+	// ownsTaskManager whether the manager is its own rather than its runner's,
+	// and so whether it reports the tasks left on it.
+	loop            *tasks.Loop
+	taskManager     *tasks.Manager
+	ownsLoop        bool
+	ownsTaskManager bool
 
 	pushQueue *frameQueue
 
@@ -359,12 +366,33 @@ type Worker struct {
 	reachedDownFilter func(frames.Frame) bool
 	reachedUpFilter   func(frames.Frame) bool
 
-	// monitors is the scope the worker's background goroutines run in, heartbeats
-	// is the queue the sink hands each arriving heartbeat to for the monitor to
-	// time, and idleSig carries the activity the idle observer reports.
-	monitors   monitors
+	// heartbeats is the queue the sink hands each arriving heartbeat to, for the
+	// heartbeat monitor to time, and idleEvent is set by the idle observer each
+	// time a frame that counts as activity is pushed.
 	heartbeats *frameQueue
-	idleSig    chan struct{}
+	idleEvent  tasks.Event
+
+	// The worker's tasks while it runs: setting the pipeline up, starting it,
+	// watching the setup, pushing the queued frames into the pipeline, and the
+	// heartbeat and idle monitors. They are created and canceled on the loop.
+	pipelineSetupTask *tasks.Task
+	// abandonSetup ends the context the pipeline is set up with, which stops
+	// the processors still being set up. It is not the setup task's own
+	// context, which ends with the task: the processors keep it for as long as
+	// they run, so it is abandoned only while the pipeline has not started.
+	abandonSetup         context.CancelFunc
+	pipelineStartTask    *tasks.Task
+	setupWatchTask       *tasks.Task
+	processPushTask      *tasks.Task
+	heartbeatPushTask    *tasks.Task
+	heartbeatMonitorTask *tasks.Task
+	idleMonitorTask      *tasks.Task
+	// started is what the start task found: whether the pipeline started.
+	started bool
+	// pipelineStartEvent is set once the StartFrame has reached the end of the
+	// pipeline, and pipelineEndEvent once a pipeline-ending frame has.
+	pipelineStartEvent tasks.Event
+	pipelineEndEvent   tasks.Event
 
 	// Flushing the pipeline. See the flush section below.
 	handleFlush bool
@@ -382,32 +410,15 @@ type Worker struct {
 	// says it is alive rather than saying so on every frame.
 	flushProgressSent time.Time
 
-	startOnce sync.Once
-	startSig  chan struct{}
-	// startedSig is closed once the StartFrame has reached the sink, and only
-	// then. startSig is closed by a cancel too, to release whatever waits on it.
-	startedOnce sync.Once
-	startedSig  chan struct{}
-	// cancelSig is closed once a cancel has been asked for.
-	cancelOnce sync.Once
-	cancelSig  chan struct{}
-	endOnce    sync.Once
-	endSig     chan struct{}
-
-	mu        sync.Mutex
-	finished  bool
-	canceling bool
-	// cancelReason is what the cancellation was asked for, kept so the frame
-	// carries it even when the run's context ends before the queue is drained.
-	cancelReason string
-	// cancelFrame is the CancelFrame already sent into the pipeline, so a run
-	// whose context ends while that frame is still traveling waits for it out
-	// rather than sending a second.
-	cancelFrame *frames.CancelFrame
-	// finishOnce reports the pipeline finished once. The cancel path can be
-	// reached twice, by the run loop waiting for the frame and by the
-	// context-end handling behind it, and a run finishes once.
-	finishOnce sync.Once
+	// startMu orders what is done to the worker before it has a loop against
+	// the run settling one: done before, it is seen by the run; done after, it
+	// goes through the loop. startHolder is the goroutine holding it for a
+	// step, so a step that calls back into the worker runs as part of itself.
+	startMu     sync.Mutex
+	startHolder atomic.Uint64
+	mu          sync.Mutex
+	finished    bool
+	canceling   bool
 	// unusable holds the ids of the processors the unusable policy has already
 	// been applied to. One that can no longer do its job goes on failing for as
 	// long as the pipeline uses it, so the policy answers the first error that
@@ -463,29 +474,21 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 		clk:               cfg.Clock,
 		pushQueue:         newFrameQueue(),
 		heartbeats:        newFrameQueue(),
-		idleSig:           make(chan struct{}, 1),
-		startSig:          make(chan struct{}),
-		startedSig:        make(chan struct{}),
-		cancelSig:         make(chan struct{}),
-		endSig:            make(chan struct{}),
 		handleFlush:       boolOrDefault(cfg.HandleFlushFrame, cfg.Bridged == nil),
 		foreignProbes:     map[uint64]string{},
 		flushProgress:     map[uint64]int{},
 		reachedDownFilter: cfg.ReachedDownstreamFilter,
 		reachedUpFilter:   cfg.ReachedUpstreamFilter,
 	}
-	t.taskManager = cfg.TaskManager
-	if t.taskManager == nil {
-		t.taskManager = tasks.NewManager(tasks.New(tasks.Config{}))
-		t.ownsLoop = true
+	if cfg.TaskManager != nil {
+		t.useTaskManager(cfg.TaskManager)
+		t.ownsTaskManager = true
 	}
-	t.loop = t.taskManager.EventLoop()
-	t.monitors.tm = t.taskManager
 	t.Base = workers.New(workers.Config{
 		Name:               cfg.Name,
 		TypeName:           cmp.Or(cfg.TypeName, "PipelineWorker"),
 		Active:             cfg.Active,
-		TaskManager:        t.taskManager,
+		TaskManager:        cfg.TaskManager,
 		CheckDanglingTasks: cfg.CheckDanglingTasks,
 	}, t)
 	t.registerEvents()
@@ -539,7 +542,7 @@ func (t *Worker) buildObservers() {
 	if t.cfg.IdleTimeout > 0 {
 		t.observers = append(t.observers, &idleObserver{
 			match: t.cfg.IdleTimeoutFrames,
-			sig:   t.idleSig,
+			idle:  &t.idleEvent,
 		})
 	}
 
@@ -624,7 +627,7 @@ func (t *Worker) QueueFrame(f frames.Frame, dir ...processor.Direction) {
 	if len(dir) > 0 && dir[0] == processor.Upstream {
 		// Straight into the sink, the far end of the pipeline, rather than the
 		// queue the run loop drains from the near end.
-		t.loop.Run(func() { _ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream) })
+		t.onLoop(func() { _ = t.sink.QueueFrame(t.runContext(), f, processor.Upstream) })
 		return
 	}
 	t.pushQueue.push(f)
@@ -744,7 +747,7 @@ func (t *Worker) registerEvents() {
 // the message is handled through this worker's loop, as one step among the
 // session's tasks.
 func (t *Worker) OnBusMessage(ctx context.Context, m bus.Message) {
-	t.loop.Run(func() { t.onBusMessage(ctx, m) })
+	t.onLoop(func() { t.onBusMessage(ctx, m) })
 }
 
 // onBusMessage is OnBusMessage, on the worker's loop.
@@ -837,14 +840,15 @@ func (t *Worker) Flush(ctx context.Context) error {
 }
 
 // FlushWithProbe is Flush pushing probe, so the caller knows its FlushID before
-// the flush starts, to match it in EventPipelineFlushed say. Its Done and
-// Origin are set here, because the flush waits on Done and other workers report
-// progress to Origin. A nil probe is a new one.
+// the flush starts, to match it in EventPipelineFlushed say. Its Event and
+// Origin are set here, because the flush waits on Event and other workers
+// report progress to Origin. A nil probe is a new one.
 func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlushFrame) error {
 	if probe == nil {
 		probe = frames.NewPipelineFlushFrame()
 	}
-	probe.ResetDone()
+	event := &tasks.Event{}
+	probe.Event = event
 	probe.Origin = t.Name()
 
 	t.flushMu.Lock()
@@ -857,7 +861,6 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 	}()
 
 	slog.DebugContext(ctx, "pushing the flush probe downstream", "worker", t.Name(), "probe", probe)
-	done := probe.Done
 	// Queued, so a flush asked for before the pipeline has started waits
 	// behind the StartFrame, and one whose pipeline never starts goes quiet
 	// and gives up below.
@@ -865,28 +868,7 @@ func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlush
 
 	for {
 		atSink, reports := t.framesAtSink.Load(), t.flushReports(probe.FlushID)
-		timer := time.NewTimer(FlushNoProgressTimeout)
-		var (
-			flushed bool
-			err     error
-		)
-		// Waited for off the loop: the probe travels on the session's tasks,
-		// which is what this caller would be holding up if it is one of them.
-		tasks.Await(func() {
-			select {
-			case <-done:
-				flushed = true
-			case <-ctx.Done():
-				err = ctx.Err()
-			case <-timer.C:
-			}
-		})
-		timer.Stop()
-		// A canceled caller learns of it even when the probe arrived at the
-		// same moment: the cancellation is what ended its wait.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			err = ctxErr
-		}
+		flushed, err := event.WaitFor(ctx, tasks.Current(), FlushNoProgressTimeout)
 		switch {
 		case err != nil:
 			return err
@@ -962,7 +944,9 @@ func (t *Worker) advanceFlushProbe(
 		delete(t.foreignProbes, probe.FlushID)
 		t.flushMu.Unlock()
 		t.Call(ctx, EventPipelineFlushed, t, probe)
-		probe.CloseDone()
+		if probe.Event != nil {
+			probe.Event.Set()
+		}
 		return nil
 	}
 }
@@ -1018,17 +1002,11 @@ func (t *Worker) ActivateWorker(ctx context.Context, workerName string, opts wor
 // drainPipeline waits for the frames in flight to be processed, when any can be.
 //
 // A pipeline that is not running has nobody left to bounce the probe back, so
-// waiting on one would only spend the flush's whole no-progress budget. The start
-// signal is what says there is a pipeline to drain: it is closed once the
-// StartFrame has been all the way through, which is the point from which a probe
-// can complete its trip.
+// waiting on one would only spend the flush's whole no-progress budget. The push
+// task is created with the worker's tasks and cleared once they are torn down,
+// so it stands for whether there is a pipeline to drain.
 func (t *Worker) drainPipeline(ctx context.Context) {
-	select {
-	case <-t.startSig:
-	default:
-		return
-	}
-	if t.HasFinished() {
+	if !t.pushing() || t.HasFinished() {
 		return
 	}
 	if err := t.Flush(ctx); err != nil {
@@ -1048,7 +1026,8 @@ func (t *Worker) Cancel(ctx context.Context, reason string) {
 	if t.HasFinished() {
 		return
 	}
-	t.cancelWithReason(reason)
+	// Canceling stops the worker's tasks, which only the loop touches.
+	t.onLoop(func() { t.cancelWithReason(reason) })
 }
 
 // unusableSource returns the processor an error names when that processor can no
@@ -1092,38 +1071,34 @@ func (t *Worker) handleUnusableProcessor(ctx context.Context, p processor.Proces
 	}
 }
 
-// callPipelineFinished raises EventPipelineFinished for the frame that ended
-// the run, at most once.
+// cancelWithReason cancels the pipeline, once: it queues a CancelFrame
+// carrying reason, and stops setting the pipeline up and starting it if it has
+// not started yet. A pipeline that has not started is then only cleaned up,
+// and the CancelFrame is never pushed into it.
 //
-// A run ends once, but the cancel path can be reached twice: the run loop waits
-// for the frame, and the handling of a run whose context ended waits behind it.
-// The run loop is also what drains the queue, so the two meet.
-func (t *Worker) callPipelineFinished(ctx context.Context, f frames.Frame) {
-	t.finishOnce.Do(func() { t.Call(ctx, EventPipelineFinished, t, f) })
-}
-
-// cancelWithReason queues a CancelFrame carrying reason, at most once.
+// Setting up and starting are only asked to stop, not waited for: a
+// processor's Setup may be what is canceling, and waiting for the setup from
+// inside it would never return.
 func (t *Worker) cancelWithReason(reason string) {
 	t.mu.Lock()
-	if t.canceling || t.finished {
+	if t.canceling {
 		t.mu.Unlock()
 		return
 	}
 	t.canceling = true
-	t.cancelReason = reason
 	t.mu.Unlock()
-
-	// Stop setting up and starting the pipeline if it has not started yet. It
-	// is then only cleaned up, and the CancelFrame queued below is never
-	// pushed. Only asked for: a processor's Setup may be what is canceling, and
-	// waiting for the setup from inside it would never return.
-	t.cancelOnce.Do(func() { close(t.cancelSig) })
-	// Release whatever waits for the pipeline to start, such as a drain.
-	t.startOnce.Do(func() { close(t.startSig) })
+	slog.Debug("canceling pipeline worker", "worker", t.Name())
 
 	cancel := frames.NewCancelFrame()
 	cancel.Reason = reason
 	t.QueueFrame(cancel)
+	if task := t.pipelineSetupTask; task != nil && !isDone(task) {
+		t.maybeAbandonSetup()
+		task.Cancel()
+	}
+	if task := t.pipelineStartTask; task != nil && !isDone(task) && !t.pipelineStartEvent.IsSet() {
+		task.Cancel()
+	}
 }
 
 // isCanceling reports whether a CancelFrame has already been queued.
@@ -1133,179 +1108,63 @@ func (t *Worker) isCanceling() bool {
 	return t.canceling
 }
 
-// cancelOnContextEnd shuts the pipeline down after the caller's context ended
-// the run, and returns the frame that did it.
-//
-// The run loop has stopped by now, so nothing is draining the task's queue and
-// the frame goes straight into the pipeline. Everything else about the shutdown
-// is what any other cancellation does: the frame travels the whole pipeline, so
-// each processor stops in its turn and gets to close what it had open, and the
-// wait for it is bounded so a wedged one cannot hold the run open.
-func (t *Worker) cancelOnContextEnd(ctx context.Context) frames.Frame {
-	t.mu.Lock()
-	sent := t.cancelFrame
-	reason := t.cancelReason
-	t.canceling = true
-	t.mu.Unlock()
-
-	if sent != nil {
-		// The run loop already sent one and was still waiting for it when the
-		// context ended. Waiting it out here is what the run loop would have
-		// done, and a second frame would tell the pipeline something it has
-		// already been told.
-		_ = t.waitPipelineEnd(ctx, sent)
-		return sent
-	}
-
-	slog.Debug("the run's context ended, canceling the pipeline")
-
-	cancelFrame := frames.NewCancelFrame()
-	cancelFrame.Reason = reason
-	if cancelFrame.Reason == "" {
-		cancelFrame.Reason = "context canceled"
-	}
-	var err error
-	t.loop.Run(func() { err = t.pipeline.QueueFrame(ctx, cancelFrame, processor.Downstream) })
-	if err != nil {
-		// The pipeline will not carry the frame, so nothing else is going to
-		// report the run over. Say so here rather than leave the caller waiting
-		// on an event that cannot come.
-		t.callPipelineFinished(ctx, cancelFrame)
-		return nil
-	}
-	_ = t.waitPipelineEnd(ctx, cancelFrame)
-	return cancelFrame
-}
-
-// startPipeline sets the pipeline up and starts it. It reports whether the
-// pipeline started: the StartFrame reached the end of it.
-//
-// The StartFrame is pushed right away, while the processors are still being
-// set up, and each processor holds it until its own setup is done. A slow
-// connection (the LLM's, say) therefore no longer delays the processors ahead
-// of it: the input transport starts reading audio at once, and speech-to-text
-// gets it as soon as its own connection is up. The pipeline still only counts
-// as started once every processor is set up and has handled the StartFrame.
-//
-// Setting up is bounded by the setup timeout, and starting by the start
-// timeout counted from when every processor is set up. A setup that times out,
-// or a cancel (or ctx, the caller's context, ending) before the pipeline has
-// started, abandons it: the processors still being set up are told to stop,
-// keep holding the StartFrame, and never start. The pipeline is then only
-// cleaned up, and no CancelFrame is pushed into it. A cancel takes effect at
-// once, rather than once every processor has finished connecting, which for a
-// caller hanging up while a service was still connecting could be the whole of
-// the setup timeout.
-func (t *Worker) startPipeline(
-	ctx, pipeCtx context.Context, setup processor.Setup,
-) (bool, error) {
-	setupCtx, abandon := context.WithCancel(pipeCtx)
-	setupDone := make(chan error, 1)
-	t.pipeline.SetupStarted()
-	// A task under the pipeline's context rather than the setup's, so it runs
-	// even when setting up is abandoned before it starts, and reports back.
-	t.taskManager.CreateTask(pipeCtx, t.Name()+"::setup_pipeline", func(context.Context) {
-		err := t.pipeline.Setup(setupCtx, setup)
-		// Released once set up, unless setting up was abandoned: then the
-		// StartFrame stays held, so the pipeline never starts.
-		if setupCtx.Err() == nil {
-			t.pipeline.SetupFinished()
-		}
-		setupDone <- err
-	})
-
-	// Pushing it can wait too, while the pipeline is still held, so giving up
-	// on starting gives up on that as well.
-	start := t.newStartFrame()
-	startCtx, stopStart := context.WithCancel(pipeCtx)
-	defer stopStart()
-	t.taskManager.CreateTask(startCtx, t.Name()+"::start", func(ctx context.Context) {
-		_ = t.pipeline.QueueFrame(ctx, start, processor.Downstream)
-	})
-
-	giveUp := func() (bool, error) {
-		abandon()
-		// The processors told to stop are given a moment to wind down before
-		// the pipeline is cleaned up, so a cleanup does not run against a setup
-		// still in progress. One that does not stop in time is left where it
-		// is.
-		select {
-		case <-setupDone:
-		case <-time.After(setupWindDownTimeout):
-		}
-		return false, nil
-	}
-
-	setupTimeout := time.NewTimer(t.cfg.SetupTimeout)
-	defer setupTimeout.Stop()
+// isDone reports whether task has finished.
+func isDone(task *tasks.Task) bool {
 	select {
-	case err := <-setupDone:
-		if err != nil {
-			abandon()
-			return false, err
-		}
-		// Not abandoned: the processors keep the context they were set up with
-		// for as long as they run.
-	case <-setupTimeout.C:
-		slog.Error("timed out setting the pipeline up, stopping it "+
-			"(a processor blocked while connecting?)", "timeout", t.cfg.SetupTimeout)
-		t.Call(pipeCtx, EventSetupTimeout, t)
-		return giveUp()
-	case <-t.cancelSig:
-		if t.hasStarted() {
-			return true, <-setupDone
-		}
-		slog.Debug("pipeline worker canceled while setting up, stopping it", "worker", t.Name())
-		return giveUp()
-	case <-ctx.Done():
-		if t.hasStarted() {
-			return true, <-setupDone
-		}
-		slog.Debug("pipeline worker's context ended while setting up, stopping it", "worker", t.Name())
-		return giveUp()
-	}
-
-	// Setting up has its own timeout, so the start timeout only counts from the
-	// moment every processor is set up.
-	return t.waitForStart(ctx, start), nil
-}
-
-// waitForStart waits for the StartFrame to reach the end of the pipeline once
-// every processor is set up, and reports whether it did.
-func (t *Worker) waitForStart(ctx context.Context, start *frames.StartFrame) bool {
-	startTimeout := time.NewTimer(t.cfg.StartTimeout)
-	defer startTimeout.Stop()
-	select {
-	case <-t.startedSig:
-		return true
-	case <-t.cancelSig:
-		// The pipeline may have started at the same moment it was canceled.
-		if t.hasStarted() {
-			return true
-		}
-		slog.Debug("pipeline worker canceled while starting, stopping it", "worker", t.Name())
-		return false
-	case <-startTimeout.C:
-		// A pipeline that never started cannot process anything pushed into it,
-		// so the run gives up here and goes straight to tearing it down.
-		slog.Error("timed out waiting for the start frame to reach the end of the pipeline, "+
-			"stopping it (being blocked somewhere?)", "timeout", t.cfg.StartTimeout)
-		t.Call(ctx, EventPipelineTimeout, t, start)
-		return false
-	case <-ctx.Done():
-		return t.hasStarted()
-	}
-}
-
-// hasStarted reports whether the StartFrame has reached the end of the
-// pipeline.
-func (t *Worker) hasStarted() bool {
-	select {
-	case <-t.startedSig:
+	case <-task.Done():
 		return true
 	default:
 		return false
 	}
+}
+
+// startPipeline pushes the StartFrame and waits for the pipeline to start, and
+// reports whether it did. Pushing it waits too, while the pipeline is still
+// held, so canceling the start task gives up on both.
+func (t *Worker) startPipeline(ctx context.Context) bool {
+	start := t.newStartFrame()
+	if err := t.pipeline.QueueFrame(ctx, start, processor.Downstream); err != nil {
+		return false
+	}
+	return t.waitForPipelineStart(ctx, start)
+}
+
+// waitForStartTask waits for the start task, and reports whether it started
+// the pipeline: a canceled one did not.
+func (t *Worker) waitForStartTask(ctx context.Context) bool {
+	if t.pipelineStartTask == nil {
+		return false
+	}
+	if !tasks.Wait(ctx, 0, t.pipelineStartTask) {
+		return false
+	}
+	return t.started
+}
+
+// waitForPipelineStart waits for start to reach the end of the pipeline and
+// reports whether it did. A pipeline that does not start within StartTimeout is
+// torn down, since nothing pushed into it afterwards would be processed.
+//
+// Setting up has its own timeout, so the start timeout only counts from the
+// moment every processor is set up.
+func (t *Worker) waitForPipelineStart(ctx context.Context, start *frames.StartFrame) bool {
+	slog.Debug("starting, waiting for the start frame to reach the end of the pipeline", "worker", t.Name())
+	if t.pipelineSetupTask != nil && !tasks.Wait(ctx, 0, t.pipelineSetupTask) {
+		return false
+	}
+	set, err := t.pipelineStartEvent.WaitFor(ctx, tasks.Current(), t.cfg.StartTimeout)
+	if err != nil {
+		return false
+	}
+	if !set {
+		slog.Error("timed out waiting for the start frame to reach the end of the pipeline, "+
+			"stopping it (being blocked somewhere?)", "timeout", t.cfg.StartTimeout)
+		t.Call(ctx, EventPipelineTimeout, t, start)
+		return false
+	}
+	t.pipelineStartEvent.Clear()
+	slog.Debug("the start frame reached the end of the pipeline, the pipeline is ready", "worker", t.Name())
+	return true
 }
 
 // newStartFrame builds the StartFrame the pipeline is started with.
@@ -1326,10 +1185,6 @@ func (t *Worker) newStartFrame() *frames.StartFrame {
 	return start
 }
 
-// setupWindDownTimeout bounds how long an abandoned setup is given to stop
-// before the pipeline is cleaned up.
-const setupWindDownTimeout = time.Second
-
 // HasFinished reports whether the task has finished running.
 func (t *Worker) HasFinished() bool {
 	t.mu.Lock()
@@ -1341,33 +1196,138 @@ func (t *Worker) HasFinished() bool {
 // completes its journey through the pipeline, or ctx is canceled. It then
 // cleans up the pipeline. Run blocks until the pipeline has finished.
 //
-// The task manager in params is not used. A pipeline is a session, and a
-// session runs its tasks on a loop of its own rather than on the one the
-// runner shares among its workers: WorkerConfig.TaskManager, or one the worker
-// builds. The worker owns it, and so reports its dangling tasks itself.
-func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
-	t.mu.Lock()
-	if t.finished {
-		t.mu.Unlock()
+// The pipeline's tasks run on WorkerConfig.TaskManager, or else on the task
+// manager in params, which a runner sets to its own so that the workers it
+// hosts share one loop. A worker run with neither builds a loop of its own.
+// The run itself takes its turns on that loop, as the worker's tasks do.
+func (t *Worker) Run(ctx context.Context, params workers.Params) error {
+	t.startMu.Lock()
+	t.settleTaskManager(params)
+	t.startMu.Unlock()
+	var err error
+	t.eventLoop().Run(func() { err = t.run(ctx) })
+	return err
+}
+
+// onLoop runs fn as one step among the worker's tasks. Before the worker has a
+// loop there are no tasks, and fn runs at once, ahead of the run settling one.
+func (t *Worker) onLoop(fn func()) {
+	if l := t.eventLoop(); l != nil {
+		l.Run(fn)
+		return
+	}
+	gid := goid.Current()
+	if t.startHolder.Load() == gid {
+		fn()
+		return
+	}
+	t.startMu.Lock()
+	l := t.eventLoop()
+	if l != nil {
+		t.startMu.Unlock()
+		l.Run(fn)
+		return
+	}
+	t.startHolder.Store(gid)
+	defer func() {
+		t.startHolder.Store(0)
+		t.startMu.Unlock()
+	}()
+	fn()
+}
+
+// run is Run on the worker's loop.
+func (t *Worker) run(ctx context.Context) (err error) {
+	if t.HasFinished() {
 		return nil
 	}
-	t.mu.Unlock()
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	// The pipeline is set up detached from the caller's context, so canceling
-	// that context does not kill the processors where they stand. Shutting a
+	// The pipeline runs detached from the caller's context, so canceling that
+	// context does not kill the processors where they stand. Shutting a
 	// pipeline down means sending a CancelFrame through it, and a pipeline whose
 	// processors have already stopped cannot carry one: the services would never
 	// hear that the call ended, and would be left to their own timeouts to close
-	// what they had open. The processors are stopped by the cleanup below
-	// instead, once the frame has been through them.
+	// what they had open.
 	pipeCtx := context.WithoutCancel(ctx)
-
 	t.mu.Lock()
 	t.runCtx = pipeCtx
 	t.mu.Unlock()
+
+	// However the run ends: the worker's tasks are canceled, what is left on
+	// its task manager reported, and its children told.
+	defer func() {
+		slog.Debug("pipeline worker is finishing", "worker", t.Name())
+		t.cancelTasks(pipeCtx)
+		t.printDanglingTasks()
+		t.cancelChildren(pipeCtx)
+		t.closeLoop(pipeCtx)
+		t.mu.Lock()
+		t.finished = true
+		t.mu.Unlock()
+		slog.Debug("pipeline worker has finished", "worker", t.Name())
+	}()
+
+	// Set the worker up and start setting the processors up, which goes on in
+	// the background: see watchPipelineSetup.
+	ok, err := t.setupWithinTimeout(ctx, pipeCtx)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		// Nothing was pushed into the pipeline, so there is nothing to drain:
+		// release whatever was set up and give up.
+		t.cleanup(pipeCtx, true)
+		return nil
+	}
+
+	// The tasks that drive the pipeline: the push task feeds the queued frames
+	// to the very beginning of the pipeline.
+	t.createTasks(pipeCtx)
+
+	if t.waitForPipelineFinished(ctx) != nil {
+		slog.Debug("pipeline worker canceled from outside", "worker", t.Name())
+		// The caller's context ended the run, so cancel everything, and wait
+		// again: this time the pipeline has really been canceled.
+		t.cancelWithReason("")
+		_ = t.waitForPipelineFinished(pipeCtx)
+		return ctx.Err()
+	}
+	return nil
+}
+
+// setupWithinTimeout sets the worker up, bounded by SetupTimeout, and reports
+// whether it was. The processors are only started being set up here; their
+// setup is bounded separately, by watchPipelineSetup. Observers that block
+// never let the pipeline start, so setting up is abandoned once the timeout
+// elapses, which raises EventSetupTimeout. An observer that fails to set up is
+// returned as the error.
+func (t *Worker) setupWithinTimeout(ctx, pipeCtx context.Context) (bool, error) {
+	var err error
+	timedOut := tasks.WaitFor(ctx, t.cfg.SetupTimeout, func(setupCtx context.Context) {
+		err = t.setup(setupCtx, pipeCtx)
+	})
+	if err == nil {
+		return true, nil
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if timedOut {
+		slog.Error("timed out setting the pipeline up, stopping it "+
+			"(a processor blocked while connecting?)", "timeout", t.cfg.SetupTimeout)
+		t.Call(pipeCtx, EventSetupTimeout, t)
+		return false, nil
+	}
+	return false, err
+}
+
+// setup sets the worker and its observers up, and starts setting the
+// processors up and starting the pipeline, as the setup and start tasks.
+func (t *Worker) setup(ctx, pipeCtx context.Context) error {
+	// Processors connect while they are set up and push frames as they do, so
+	// the clock runs from here rather than from the StartFrame, which would
+	// leave those frames timestamped zero.
+	t.clk.Start()
 
 	// The conversation span opens before anything can be traced under it. The
 	// turn-trace observer opens it on the StartFrame too, which is the only
@@ -1381,18 +1341,11 @@ func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
 	// The processors are handed one observer, the proxy, which passes each
 	// report on to the real ones off the frame path.
 	t.observerProxy.start(t.taskManager)
-
-	// Processors connect while they are set up and push frames as they do, so
-	// the clock runs from here rather than from the StartFrame, which would
-	// leave those frames timestamped zero.
-	t.clk.Start()
-
-	// The observers are set up before any processor, so they are ready for the
-	// first report, and within the setup timeout: one that blocks keeps the
-	// pipeline from starting, and the run gives up on it.
-	if ok, err := t.setupObservers(runCtx, pipeCtx); !ok {
-		t.endUnstarted(pipeCtx)
+	if err := t.observerProxy.setupObservers(ctx); err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	t.observerProxy.setupStarted(time.Now())
 
@@ -1411,141 +1364,202 @@ func (t *Worker) Run(ctx context.Context, _ workers.Params) error {
 		PipelineWorker:               t,
 		TaskManager:                  t.taskManager,
 	}
-	// The monitors are up before the StartFrame goes out: it reaches the end of
-	// the pipeline, which starts the heartbeats, from inside startPipeline.
-	monCtx := t.monitors.start(runCtx)
-	started, err := t.startPipeline(runCtx, pipeCtx, setup)
-	if err != nil {
-		t.monitors.stop()
-		return err
-	}
-	if !started {
-		t.endUnstarted(pipeCtx)
-		return nil
-	}
-
-	// The run loop is a task like the processors' own, so the frames it pushes
-	// into the pipeline take turns with the frames already traveling.
-	var (
-		endFrame frames.Frame
-		runErr   error
-	)
-	pushTask := t.taskManager.CreateTask(monCtx, t.Name()+"::process_push_queue", func(ctx context.Context) {
-		endFrame, runErr = t.runLoop(ctx)
-	})
-	<-pushTask.Done()
-	if endFrame == nil && runErr == nil {
-		// The context ended before the loop ran at all.
-		runErr = monCtx.Err()
-	}
-
-	// The caller's context ended the run rather than a frame doing it, so the
-	// pipeline has not been told. Tell it now, on the still-living processors.
-	if runErr != nil && ctx.Err() != nil {
-		endFrame = t.cancelOnContextEnd(pipeCtx)
-	}
-
-	// Stop the monitors before the pipeline is torn down, so none of them is
-	// still pushing frames into processors that are shutting down.
-	t.monitors.stop()
-
-	// A StopFrame ends the run but leaves the processors up, connections and
-	// all, ready for another one. Cleaning up here would shut down the very
-	// thing it asked to keep. Every other way of ending tears the pipeline down.
-	//
-	// Clean up with a fresh context so a canceled runCtx does not abort the
-	// goroutine shutdown.
-	if _, stopped := endFrame.(*frames.StopFrame); !stopped {
-		_ = t.pipeline.Cleanup(context.Background())
-		t.closeLoop()
-	}
-
-	// The event handlers are waited for before the observers stop, so the
-	// handlers for what the pipeline raised on its way down have run by the
-	// time the run returns. A caller reading what a handler collected finds it
-	// there rather than racing it. Cleaning the worker up then stops it, which
-	// a StopFrame does too: the processors stay up, but the worker is done.
-	t.Cleanup(context.Background())
-
-	// The observers stop once the pipeline has, so the reports raised as it shut
-	// down are delivered rather than lost.
-	t.observerProxy.stop()
-
-	// The conversation span closes last, once the processors have stopped and
-	// the spans raised beneath it have ended.
-	t.turnTrace.EndConversation()
-
-	t.printDanglingTasks()
-	t.cancelChildren(pipeCtx)
-
-	t.mu.Lock()
-	t.finished = true
-	t.mu.Unlock()
-	return runErr
-}
-
-// setupObservers sets up the observers the worker starts with, bounded by the
-// setup timeout, and reports whether they all were. A timeout raises
-// EventSetupTimeout. An observer that fails is reported as the error.
-func (t *Worker) setupObservers(ctx, pipeCtx context.Context) (bool, error) {
+	t.pipeline.SetupStarted()
+	// The StartFrame is pushed right away and each processor holds it until its
+	// own setup is done. A slow connection (the LLM's, say) therefore does not
+	// delay the processors ahead of it: the input transport starts reading audio
+	// at once, and speech-to-text gets it as soon as its own connection is up.
+	// The pipeline still only counts as started once every processor is set up
+	// and has handled the StartFrame. A setup that is canceled (timed out, or
+	// the worker was canceled) keeps the StartFrame held, so the pipeline never
+	// starts and is only cleaned up.
 	setupCtx, abandon := context.WithCancel(pipeCtx)
-	defer abandon()
-	done := make(chan error, 1)
-	t.taskManager.CreateTask(pipeCtx, t.Name()+"::setup_observers", func(context.Context) {
-		done <- t.observerProxy.setupObservers(setupCtx)
-	})
-
-	// An observer told to stop is given a moment to wind down before it is
-	// cleaned up, so the cleanup does not run against its setup.
-	giveUp := func() (bool, error) {
-		abandon()
-		select {
-		case <-done:
-		case <-time.After(setupWindDownTimeout):
+	t.abandonSetup = abandon
+	t.pipelineSetupTask = t.taskManager.CreateTask(pipeCtx, t.Name()+"::setup_pipeline", func(context.Context) {
+		if err := t.pipeline.Setup(setupCtx, setup); err != nil {
+			slog.Error("setting the pipeline up failed", "worker", t.Name(), "err", err)
 		}
-		return false, nil
-	}
+		if setupCtx.Err() == nil {
+			t.pipeline.SetupFinished()
+		}
+	})
+	// Created together, so a cancel always finds both: with the setup canceled
+	// but no start task to cancel, the start would wait forever on a pipeline
+	// that is never released.
+	t.pipelineStartTask = t.taskManager.CreateTask(pipeCtx, t.Name()+"::start_pipeline", func(ctx context.Context) {
+		t.started = t.startPipeline(ctx)
+	})
+	return nil
+}
 
-	timeout := time.NewTimer(t.cfg.SetupTimeout)
-	defer timeout.Stop()
-	select {
-	case err := <-done:
-		return err == nil, err
-	case <-timeout.C:
-		slog.Error("timed out setting the pipeline up, stopping it "+
-			"(an observer blocked while setting up?)", "timeout", t.cfg.SetupTimeout)
-		t.Call(pipeCtx, EventSetupTimeout, t)
-		return giveUp()
-	case <-ctx.Done():
-		slog.Debug("pipeline worker's context ended while setting up, stopping it", "worker", t.Name())
-		return giveUp()
+// cleanup cleans the worker up, its observers, and the pipeline's processors
+// unless the run ended on a StopFrame, which leaves them up, connections and
+// all, ready for another run.
+func (t *Worker) cleanup(ctx context.Context, cleanupPipeline bool) {
+	// Cleaning the worker up waits for the handlers of its events and stops it.
+	t.Cleanup(ctx)
+	t.observerProxy.stop()
+	t.turnTrace.EndConversation()
+	if cleanupPipeline {
+		_ = t.pipeline.Cleanup(ctx)
+	}
+	// Nothing is left to answer a probe this pipeline still holds.
+	t.flushMu.Lock()
+	clear(t.foreignProbes)
+	t.flushMu.Unlock()
+}
+
+// createTasks creates the tasks that drive the pipeline: the push task and the
+// task watching the setup.
+func (t *Worker) createTasks(ctx context.Context) {
+	t.setPushTask(t.taskManager.CreateTask(ctx, t.Name()+"::process_push_queue", t.processPushQueue))
+	t.setupWatchTask = t.taskManager.CreateTask(ctx, t.Name()+"::watch_pipeline_setup", t.watchPipelineSetup)
+}
+
+// watchPipelineSetup gives up on a pipeline whose processors do not finish
+// setting up within SetupTimeout. Setting up is canceled, so the processors
+// still being set up keep holding the StartFrame: the pipeline never starts and
+// is only cleaned up, as when setting the worker up times out.
+func (t *Worker) watchPipelineSetup(ctx context.Context) {
+	if t.pipelineSetupTask == nil {
+		return
+	}
+	if tasks.Wait(ctx, t.cfg.SetupTimeout, t.pipelineSetupTask) || ctx.Err() != nil {
+		return
+	}
+	slog.Error("timed out setting the pipeline up, stopping it "+
+		"(a processor blocked while connecting?)", "timeout", t.cfg.SetupTimeout)
+	t.Call(ctx, EventSetupTimeout, t)
+	// Not cancelWithReason, which does nothing if the worker was canceled before
+	// setting up began.
+	t.cancelPipelineSetup(ctx)
+	t.cancelPipelineStart(ctx)
+}
+
+// cancelPipelineSetup stops the processors still setting up; they keep
+// holding the StartFrame.
+func (t *Worker) cancelPipelineSetup(ctx context.Context) {
+	if task := t.pipelineSetupTask; task != nil && !isDone(task) {
+		t.maybeAbandonSetup()
+		_ = t.taskManager.CancelTask(ctx, task, 0)
 	}
 }
 
-// endUnstarted tears down a run whose pipeline never started. Nothing was
-// pushed past the StartFrame, so there is nothing to drain: whatever came up is
-// released, and the processors that had started are stopped by their cleanup.
-// The teardown is the same as the one at the end of a run, minus the frame
-// path, which never started.
-func (t *Worker) endUnstarted(pipeCtx context.Context) {
-	t.monitors.stop()
-	_ = t.pipeline.Cleanup(context.Background())
-	t.closeLoop()
-	// Cleaning the worker up stops it, so whoever waits on it is released and
-	// the jobs it held are answered, though its pipeline never ran.
-	t.Cleanup(context.Background())
-	t.observerProxy.stop()
-	t.turnTrace.EndConversation()
-	t.cancelChildren(pipeCtx)
+// maybeAbandonSetup stops the processors still being set up, unless the
+// pipeline has started. Canceling the setup task stops what is still setting
+// up and nothing else, and once the StartFrame has reached the end every
+// processor is set up: there is nothing left to stop, and the context they
+// were set up with is the one they run on. A pipeline that has not started is
+// only cleaned up, so ending that context costs nothing.
+func (t *Worker) maybeAbandonSetup() {
+	if !t.pipelineStartEvent.IsSet() && !t.started {
+		t.abandonSetup()
+	}
+}
+
+// cancelPipelineStart stops waiting for the pipeline to start, so it is only
+// cleaned up.
+func (t *Worker) cancelPipelineStart(ctx context.Context) {
+	if task := t.pipelineStartTask; task != nil && !isDone(task) {
+		_ = t.taskManager.CancelTask(ctx, task, 0)
+	}
+}
+
+// waitForPipelineFinished waits for the worker to finish and for the push task
+// to complete. It returns ctx's error when ctx ended the wait.
+func (t *Worker) waitForPipelineFinished(ctx context.Context) error {
+	t.Base.Wait(ctx)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if t.processPushTask != nil {
+		if err := t.processPushTask.Wait(ctx); err != nil {
+			return err
+		}
+		t.setPushTask(nil)
+	}
+	return nil
+}
+
+// setPushTask records the push task. The loop is what sets it, but a drain
+// asked for off the loop reads it, through pushing.
+func (t *Worker) setPushTask(task *tasks.Task) {
 	t.mu.Lock()
-	t.finished = true
+	t.processPushTask = task
 	t.mu.Unlock()
 }
 
-// closeLoop closes the session's loop once its pipeline is torn down, when the
-// worker built it.
-func (t *Worker) closeLoop() {
+// pushing reports whether the push task is running, which is whether there is a
+// pipeline to drain.
+func (t *Worker) pushing() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.processPushTask != nil
+}
+
+// cancelTasks cancels every task the worker runs the pipeline with.
+func (t *Worker) cancelTasks(ctx context.Context) {
+	t.cancelPipelineSetup(ctx)
+	t.cancelPipelineStart(ctx)
+	if t.setupWatchTask != nil {
+		_ = t.taskManager.CancelTask(ctx, t.setupWatchTask, 0)
+		t.setupWatchTask = nil
+	}
+	if t.processPushTask != nil {
+		_ = t.taskManager.CancelTask(ctx, t.processPushTask, 0)
+		t.setPushTask(nil)
+	}
+	t.maybeCancelHeartbeatTasks(ctx)
+	t.maybeCancelIdleTask(ctx)
+}
+
+// useTaskManager makes tm the one the worker runs its tasks on. t.mu must not
+// be held.
+func (t *Worker) useTaskManager(tm *tasks.Manager) {
+	t.mu.Lock()
+	t.taskManager = tm
+	t.loop = tm.EventLoop()
+	t.mu.Unlock()
+}
+
+// settleTaskManager settles the task manager the worker runs on: the one it was
+// built with, or else the one in params, or else a new one on a loop of its
+// own. The worker's base takes the same one.
+func (t *Worker) settleTaskManager(params workers.Params) {
+	if t.tasksManager() == nil {
+		tm := params.TaskManager
+		if tm == nil {
+			tm = tasks.NewManager(tasks.New(tasks.Config{}))
+			t.ownsLoop = true
+			t.ownsTaskManager = true
+		}
+		t.useTaskManager(tm)
+	}
+	t.Base.SetupTaskManager(workers.Params{TaskManager: t.tasksManager()})
+}
+
+// tasksManager is the task manager the worker runs on, nil before it runs
+// when it was built with none.
+func (t *Worker) tasksManager() *tasks.Manager {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.taskManager
+}
+
+// eventLoop is the loop the worker runs on, nil before it runs when it was
+// built with no task manager. A nil loop runs what it is given at once.
+func (t *Worker) eventLoop() *tasks.Loop {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.loop
+}
+
+// closeLoop shuts the session's loop down once its pipeline is torn down, when
+// the worker built it: the tasks still on it are canceled and waited for, as
+// asyncio.run does with what is left on its loop, and the loop is closed.
+func (t *Worker) closeLoop(ctx context.Context) {
 	if t.ownsLoop {
+		t.taskManager.CancelAll(ctx)
 		t.loop.Close()
 	}
 }
@@ -1554,7 +1568,7 @@ func (t *Worker) closeLoop() {
 // manager once its pipeline has stopped: work something started and never
 // ended.
 func (t *Worker) printDanglingTasks() {
-	if t.cfg.CheckDanglingTasks != nil && !*t.cfg.CheckDanglingTasks {
+	if t.cfg.CheckDanglingTasks != nil && !*t.cfg.CheckDanglingTasks || !t.ownsTaskManager {
 		return
 	}
 	var names []string
@@ -1576,93 +1590,68 @@ func (t *Worker) cancelChildren(ctx context.Context) {
 	t.PropagateCancelToChildren(ctx, t.Name()+" finished")
 }
 
-// runLoop pushes queued frames into the started pipeline until a
-// pipeline-ending frame has traveled through. It returns
-// that frame, so the caller can tell a StopFrame from the ways of ending that
-// shut the processors down, and nil when the context ended the run instead.
-func (t *Worker) runLoop(ctx context.Context) (frames.Frame, error) {
-	// Setting up is not idle time: the idle timeout only counts once the
-	// pipeline has started.
-	if t.cfg.IdleTimeout > 0 {
-		t.monitors.spawn(t.idleMonitorLoop)
+// processPushQueue pushes the frames queued with QueueFrame into the pipeline.
+// No frame goes in before the pipeline has started, and one that never started
+// is only cleaned up. It runs until a pipeline-ending frame has traveled the
+// whole pipeline, and then cleans up.
+func (t *Worker) processPushQueue(ctx context.Context) {
+	running := t.waitForStartTask(ctx)
+	if ctx.Err() != nil {
+		return
 	}
-
-	if t.params.EnableMetrics && boolOrTrue(t.params.SendInitialEmptyMetrics) {
-		if err := t.pipeline.QueueFrame(ctx, t.initialMetricsFrame(), processor.Downstream); err != nil {
-			return nil, err
-		}
+	if running {
+		t.maybeStartIdleTask(ctx)
+	}
+	if running && t.params.EnableMetrics && boolOrTrue(t.params.SendInitialEmptyMetrics) {
+		_ = t.pipeline.QueueFrame(ctx, t.initialMetricsFrame(), processor.Downstream)
 	}
 
 	self := tasks.Current()
-	for {
+	cleanupPipeline := true
+	for running {
 		f, ok := t.pushQueue.get(ctx, self)
 		if !ok {
-			return nil, ctx.Err()
+			return
 		}
-		if err := t.pipeline.QueueFrame(ctx, f, processor.Downstream); err != nil {
-			return nil, err
-		}
+		_ = t.pipeline.QueueFrame(ctx, f, processor.Downstream)
 		if isPipelineEnd(f) {
-			return f, t.waitPipelineEnd(ctx, f)
+			t.waitForPipelineEnd(ctx, f)
 		}
+		running = !isPipelineEnd(f)
+		_, stopped := f.(*frames.StopFrame)
+		cleanupPipeline = !stopped
 	}
+	t.cleanup(ctx, cleanupPipeline)
 }
 
-// waitPipelineEnd blocks until f has traveled all the way through the pipeline.
+// waitForPipelineEnd waits for f, a pipeline-ending frame, to reach the end of
+// the pipeline, and then marks the worker finished.
 //
 // The wait for a CancelFrame is bounded by CancelTimeout, and the finished
 // handler runs whether or not the frame arrived: canceling is the path taken
 // when something is already wrong, so it has to complete even when a processor
-// is wedged and the frame never comes back. An EndFrame is waited out in full,
-// since a graceful shutdown is meant to flush what is in flight.
-func (t *Worker) waitPipelineEnd(ctx context.Context, f frames.Frame) error {
-	if _, isCancel := f.(*frames.CancelFrame); !isCancel {
-		var err error
-		tasks.Await(func() {
-			select {
-			case <-t.endSig:
-			case <-ctx.Done():
-				err = ctx.Err()
-			}
-		})
-		return err
-	}
-
-	// The caller has just put this frame into the pipeline, so a run whose
-	// context ends while it is still traveling knows not to send another.
-	if cf, ok := f.(*frames.CancelFrame); ok {
-		t.mu.Lock()
-		t.cancelFrame = cf
-		t.mu.Unlock()
-	}
-
-	// The sink does not report a CancelFrame as finished, so that this runs
-	// exactly once either way: here, on arrival or on timeout.
-	defer t.callPipelineFinished(ctx, f)
-
-	timedOut := false
-	tasks.Await(func() {
-		timeout := time.NewTimer(t.cfg.CancelTimeout)
-		defer timeout.Stop()
-		select {
-		case <-t.endSig:
-		case <-timeout.C:
-			timedOut = true
-		case <-ctx.Done():
+// is wedged and the frame never comes back. Ending flushes what is queued, so
+// cutting the wait for an EndFrame short would drop the audio the frame exists
+// to play out; a processor that could hold it up watches for that itself.
+func (t *Worker) waitForPipelineEnd(ctx context.Context, f frames.Frame) {
+	slog.Debug("closing, waiting for the frame to reach the end of the pipeline",
+		"worker", t.Name(), "frame", f)
+	self := tasks.Current()
+	if _, isCancel := f.(*frames.CancelFrame); isCancel {
+		set, err := t.pipelineEndEvent.WaitFor(ctx, self, t.cfg.CancelTimeout)
+		if err == nil && !set {
+			slog.Warn("timed out waiting for the cancel frame to reach the end of the pipeline",
+				"timeout", t.cfg.CancelTimeout)
+			t.Call(ctx, EventPipelineTimeout, t, f)
 		}
-	})
-	if timedOut {
-		slog.Warn("timed out waiting for the cancel frame to reach the end of the pipeline",
-			"timeout", t.cfg.CancelTimeout)
-		t.Call(ctx, EventPipelineTimeout, t, f)
-		return nil
+		t.Call(ctx, EventPipelineFinished, t, f)
+	} else {
+		t.pipelineEndEvent.Wait(ctx, self)
 	}
-	select {
-	case <-t.endSig:
-		return nil
-	default:
-		return ctx.Err()
-	}
+	t.pipelineEndEvent.Clear()
+
+	// Really done: whoever waits for the worker is released.
+	t.SetFinished()
 }
 
 // initialMetricsFrame builds one MetricsFrame carrying a zeroed time to first
@@ -1732,26 +1721,22 @@ func (t *Worker) sinkPush(ctx context.Context, f frames.Frame, _ processor.Direc
 
 	switch fr := f.(type) {
 	case *frames.StartFrame:
-		// The observers hear of it before it is marked started: that releases
-		// the frames queued behind the StartFrame, and an observer must hear of
-		// the start ahead of them.
-		t.observerProxy.pipelineStarted()
-		// Started before the handlers hear of it, so a handler that cancels on
-		// the news finds a started pipeline, which a CancelFrame then stops.
-		t.startedOnce.Do(func() { close(t.startedSig) })
 		t.Call(ctx, EventPipelineStarted, t, fr)
-		t.startHeartbeats()
-		t.startOnce.Do(func() { close(t.startSig) })
+		t.observerProxy.pipelineStarted()
+		// Every processor has handled the StartFrame by now, so no heartbeat is
+		// dropped for arriving ahead of one.
+		t.maybeStartHeartbeatTasks()
+		t.pipelineStartEvent.Set()
 	case *frames.HeartbeatFrame:
 		// Hand it to the monitor, which times how long it took to get here.
 		t.heartbeats.push(fr)
 	case *frames.EndFrame, *frames.StopFrame:
-		t.callPipelineFinished(ctx, f)
-		t.endOnce.Do(func() { close(t.endSig) })
+		t.Call(ctx, EventPipelineFinished, t, f)
+		t.pipelineEndEvent.Set()
 	case *frames.CancelFrame:
 		// The finished handler is not called here. A CancelFrame may never
-		// arrive, so the run loop reports it instead, on arrival or on timeout.
-		t.endOnce.Do(func() { close(t.endSig) })
+		// arrive, so the push task reports it instead, on arrival or on timeout.
+		t.pipelineEndEvent.Set()
 	}
 	return nil
 }
@@ -1893,6 +1878,28 @@ func (q *frameQueue) get(ctx context.Context, t *tasks.Task) (frames.Frame, bool
 		}
 		// Cleared before the queue is looked at again, so whatever is put
 		// meanwhile sets it again and is not missed.
+		q.ready.Clear()
+	}
+}
+
+// getFor is get bounded by timeout: asyncio.wait_for on the queue's get. It
+// reports the frame, or ok false with err nil when the timeout elapsed first,
+// or ctx's error when ctx ended the wait.
+func (q *frameQueue) getFor(
+	ctx context.Context, t *tasks.Task, timeout time.Duration,
+) (f frames.Frame, ok bool, err error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if f, ok := q.tryGet(); ok {
+			return f, true, nil
+		}
+		set, err := q.ready.WaitFor(ctx, t, time.Until(deadline))
+		if err != nil {
+			return nil, false, err
+		}
+		if !set {
+			return nil, false, nil
+		}
 		q.ready.Clear()
 	}
 }

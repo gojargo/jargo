@@ -3,129 +3,54 @@ package pipeline
 import (
 	"context"
 	"log/slog"
-	"sync"
-	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 )
 
-// monitorStopTimeout bounds how long the task waits for its monitor goroutines
-// to exit before giving up on them and finishing the run.
-const monitorStopTimeout = 3 * time.Second
-
-// monitors is the scope the task's background goroutines run in: the heartbeat
-// pusher, the heartbeat monitor and the idle monitor. They are the only work the
-// task owns outside the run loop, which runs on the caller's goroutine.
-//
-// The scope is closed once, at the end of the run and before the pipeline is
-// cleaned up, so no monitor is still pushing frames into a pipeline that is
-// shutting down.
-type monitors struct {
-	// tm creates the monitors' tasks, so they take turns with the rest of the
-	// session.
-	tm      *tasks.Manager
-	mu      sync.Mutex
-	ctx     context.Context
-	cancel  context.CancelFunc
-	wg      sync.WaitGroup
-	stopped bool
-	// started guards against starting the heartbeat goroutines twice, since the
-	// StartFrame that triggers them can in principle reach the sink more than
-	// once across an interruption.
-	started bool
-}
-
-// start opens the scope. It returns the context the monitors run under, which
-// the run loop uses too so the whole run ends together.
-//
-// The scope keeps the context rather than handing it to each caller of spawn:
-// the heartbeats are started from the sink, where the context in hand belongs to
-// the frame passing through and not to the run.
-func (m *monitors) start(ctx context.Context) context.Context {
-	monCtx, cancel := context.WithCancel(ctx)
-	m.mu.Lock()
-	m.ctx, m.cancel = monCtx, cancel
-	m.mu.Unlock()
-	return monCtx
-}
-
-// spawn runs fn as a task of its own inside the scope, or does nothing once the
-// scope has been closed or before it has been opened. It is called from the run
-// loop and from the sink's goroutine, so it counts the goroutine in under the
-// lock that stop takes.
-func (m *monitors) spawn(fn func(context.Context)) {
-	m.mu.Lock()
-	if m.stopped || m.ctx == nil {
-		m.mu.Unlock()
+// maybeStartHeartbeatTasks starts the heartbeat pusher and monitor, if
+// heartbeats are enabled and they are not running yet. It runs when the
+// StartFrame reaches the sink rather than when the run begins: every processor
+// has seen its StartFrame by then, so no heartbeat is dropped for arriving
+// before one.
+func (t *Worker) maybeStartHeartbeatTasks() {
+	if !t.params.EnableHeartbeats || t.heartbeatPushTask != nil {
 		return
 	}
-	ctx := m.ctx
-	m.wg.Add(1)
-	m.mu.Unlock()
-
-	// The task is counted out when it has finished rather than by fn itself: a
-	// task canceled before it has run at all never runs fn.
-	task := m.tm.CreateTask(ctx, "monitor", fn)
-	go func() {
-		<-task.Done()
-		m.wg.Done()
-	}()
+	ctx := t.runContext()
+	t.heartbeatPushTask = t.taskManager.CreateTask(ctx, t.Name()+"::heartbeat_push", t.heartbeatPushLoop)
+	t.heartbeatMonitorTask = t.taskManager.CreateTask(ctx, t.Name()+"::heartbeat_monitor", t.heartbeatMonitorLoop)
 }
 
-// stop closes the scope and waits for the goroutines to exit, bounded so a
-// monitor wedged in a call cannot hold the run open for good.
-func (m *monitors) stop() {
-	m.mu.Lock()
-	if m.stopped {
-		m.mu.Unlock()
-		return
-	}
-	m.stopped = true
-	cancel := m.cancel
-	m.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-
-	done := make(chan struct{})
-	go func() {
-		m.wg.Wait()
-		close(done)
-	}()
-	timedOut := false
-	tasks.Await(func() {
-		select {
-		case <-done:
-		case <-time.After(monitorStopTimeout):
-			timedOut = true
-		}
-	})
-	if timedOut {
-		slog.Warn("timed out stopping the task's monitor goroutines")
+// maybeStartIdleTask starts the idle monitor, if there is an idle timeout.
+func (t *Worker) maybeStartIdleTask(ctx context.Context) {
+	if t.cfg.IdleTimeout > 0 {
+		t.idleMonitorTask = t.taskManager.CreateTask(ctx, t.Name()+"::idle_monitor", t.idleMonitorLoop)
 	}
 }
 
-// startHeartbeats starts the heartbeat pusher and monitor, once, if heartbeats
-// are enabled. It runs when the StartFrame reaches the sink rather than when the
-// run begins: every processor has seen its StartFrame by then, so no heartbeat
-// is dropped for arriving before one.
-func (t *Worker) startHeartbeats() {
+// maybeCancelHeartbeatTasks cancels the heartbeat tasks if they are running.
+func (t *Worker) maybeCancelHeartbeatTasks(ctx context.Context) {
 	if !t.params.EnableHeartbeats {
 		return
 	}
-	t.monitors.mu.Lock()
-	if t.monitors.started {
-		t.monitors.mu.Unlock()
-		return
+	if t.heartbeatPushTask != nil {
+		_ = t.taskManager.CancelTask(ctx, t.heartbeatPushTask, 0)
+		t.heartbeatPushTask = nil
 	}
-	t.monitors.started = true
-	t.monitors.mu.Unlock()
+	if t.heartbeatMonitorTask != nil {
+		_ = t.taskManager.CancelTask(ctx, t.heartbeatMonitorTask, 0)
+		t.heartbeatMonitorTask = nil
+	}
+}
 
-	t.monitors.spawn(t.heartbeatPushLoop)
-	t.monitors.spawn(t.heartbeatMonitorLoop)
+// maybeCancelIdleTask cancels the idle monitor if it is running.
+func (t *Worker) maybeCancelIdleTask(ctx context.Context) {
+	if t.idleMonitorTask != nil {
+		_ = t.taskManager.CancelTask(ctx, t.idleMonitorTask, 0)
+		t.idleMonitorTask = nil
+	}
 }
 
 // heartbeatPushLoop sends a heartbeat into the pipeline every period.
@@ -145,12 +70,12 @@ func (t *Worker) heartbeatPushLoop(ctx context.Context) {
 	}
 }
 
-// idleObserver signals activity whenever a frame the caller counts as activity
-// is pushed anywhere in the pipeline. It is how the task tells a conversation
-// that has gone quiet from one that is merely between turns.
+// idleObserver sets the idle event whenever a frame the caller counts as
+// activity is pushed anywhere in the pipeline. It is how the worker tells a
+// conversation that has gone quiet from one that is merely between turns.
 type idleObserver struct {
 	match func(frames.Frame) bool
-	sig   chan<- struct{}
+	idle  *tasks.Event
 }
 
 // ObserveEveryPush implements processor.EveryPushObserver: a frame is activity
@@ -160,39 +85,27 @@ func (o *idleObserver) ObserveEveryPush() bool { return false }
 // OnPushFrame implements processor.Observer.
 func (o *idleObserver) OnPushFrame(data processor.FramePushed) {
 	// The StartFrame counts, so the first idle interval is measured from the
-	// pipeline coming up rather than from the task being built.
+	// pipeline coming up rather than from the worker being built.
 	if _, isStart := data.Frame.(*frames.StartFrame); !isStart && !selects(o.match, data.Frame) {
 		return
 	}
-	// Activity comes in bursts. A non-blocking send onto a channel holding one
-	// signal absorbs them: the monitor only needs to know something happened,
-	// not how often.
-	select {
-	case o.sig <- struct{}{}:
-	default:
-	}
+	o.idle.Set()
 }
 
 // idleMonitorLoop watches for the pipeline going quiet for longer than the idle
-// timeout.
+// timeout. Heartbeats do not count as activity.
 func (t *Worker) idleMonitorLoop(ctx context.Context) {
 	self := tasks.Current()
 	for {
-		quiet := false
-		self.Await(func() {
-			timer := time.NewTimer(t.cfg.IdleTimeout)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-			case <-t.idleSig:
-			case <-timer.C:
-				quiet = true
-			}
-		})
-		if ctx.Err() != nil {
+		active, err := t.idleEvent.WaitFor(ctx, self, t.cfg.IdleTimeout)
+		if err != nil {
 			return
 		}
-		if quiet && !t.idleTimeoutReached(ctx) {
+		if active {
+			t.idleEvent.Clear()
+			continue
+		}
+		if !t.idleTimeoutReached(ctx) {
 			return
 		}
 	}
@@ -236,18 +149,15 @@ func (t *Worker) idleTimeoutReached(ctx context.Context) bool {
 func (t *Worker) heartbeatMonitorLoop(ctx context.Context) {
 	self := tasks.Current()
 	for {
-		waitCtx, cancel := context.WithTimeout(ctx, t.params.HeartbeatMonitorTimeout)
-		f, ok := t.heartbeats.get(waitCtx, self)
-		cancel()
-
+		f, ok, err := t.heartbeats.getFor(ctx, self, t.params.HeartbeatMonitorTimeout)
+		if err != nil {
+			return
+		}
 		if ok {
 			if hb, isHB := f.(*frames.HeartbeatFrame); isHB {
 				slog.Debug("heartbeat crossed the pipeline", "duration", t.clk.Time()-hb.Timestamp)
 			}
 			continue
-		}
-		if ctx.Err() != nil {
-			return // The scope closed, rather than the wait timing out.
 		}
 		slog.Warn("no heartbeat reached the end of the pipeline",
 			"timeout", t.params.HeartbeatMonitorTimeout)

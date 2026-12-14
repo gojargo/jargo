@@ -10,6 +10,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -19,13 +20,16 @@ import (
 
 const runnerName = "test-runner"
 
-// testEnv is a bus, a registry and the recorder watching them, which is what
-// every test here starts from.
+// testEnv is a bus, a registry, the recorder watching them and a loop for the
+// workers' tasks to take turns on, as a runner's do, which is what every test
+// here starts from.
 type testEnv struct {
 	ctx      context.Context
 	bus      *bus.AsyncQueueBus
 	registry *registry.WorkerRegistry
 	recorder *recorder
+	loop     *tasks.Loop
+	tm       *tasks.Manager
 }
 
 // newTestEnv builds a running bus with a recorder on it, and stops the bus when
@@ -39,6 +43,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		registry: registry.New(runnerName),
 		recorder: &recorder{name: "recorder"},
 	}
+	env.loop = tasks.New(tasks.Config{})
+	t.Cleanup(env.loop.Close)
+	env.tm = tasks.NewManager(env.loop)
 	env.bus.Subscribe(env.recorder)
 	if err := env.bus.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -47,11 +54,36 @@ func newTestEnv(t *testing.T) *testEnv {
 	return env
 }
 
-// setup attaches a worker to the bus and registry and registers it as ready,
-// which is what a runner would do for it.
+// setup settles the loop's task manager on a worker that takes one, attaches
+// it to the bus and registry and registers it as ready, which is what a runner
+// would do for it.
 func (e *testEnv) setup(w workers.Worker) {
+	if s, ok := w.(interface{ SetupTaskManager(params workers.Params) }); ok {
+		s.SetupTaskManager(workers.Params{TaskManager: e.tm})
+	}
 	w.Attach(e.ctx, e.registry, e.bus.Bus, nil)
 	e.registry.Register(e.ctx, registry.WorkerReadyData{WorkerName: w.Name(), Runner: runnerName})
+}
+
+// loopEnv is a testEnv whose test drives its workers from the loop.
+type loopEnv struct{ *testEnv }
+
+func newLoopEnv(t *testing.T) *loopEnv {
+	t.Helper()
+	return &loopEnv{testEnv: newTestEnv(t)}
+}
+
+// do runs fn as one step on the loop.
+func (e *loopEnv) do(fn func()) { e.loop.Run(fn) }
+
+// eventually is eventually with cond checked on the loop.
+func (e *loopEnv) eventually(t *testing.T, msg string, cond func() bool) {
+	t.Helper()
+	eventually(t, msg, func() bool {
+		var ok bool
+		e.do(func() { ok = cond() })
+		return ok
+	})
 }
 
 // register registers worker names as ready without a worker behind them, so a

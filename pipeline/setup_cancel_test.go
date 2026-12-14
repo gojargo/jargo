@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // connectingService is still connecting while it is set up: its setup returns
@@ -36,7 +37,9 @@ func (c *connectingService) Setup(ctx context.Context, s processor.Setup) error 
 		return err
 	}
 	close(c.setupStarted)
-	<-ctx.Done()
+	// Connecting: waits on the loop, as a service does, until told to stop.
+	var connected tasks.Event
+	connected.Wait(ctx, tasks.Current())
 	close(c.stopped)
 	return ctx.Err()
 }

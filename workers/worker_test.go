@@ -3,10 +3,10 @@ package workers_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/pipeline/jobcontext"
 	"github.com/gojargo/jargo/registry"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -987,7 +988,7 @@ func TestJobHasNoTimeoutByDefault(t *testing.T) {
 	if !ok {
 		t.Fatalf("no group is running for %q", jobID)
 	}
-	if group.HasTimeout() {
+	if group.TimeoutTask() != nil {
 		t.Error("the group is running under a timeout, want none")
 	}
 }
@@ -1010,201 +1011,147 @@ func newHandlerWorker(name string, declare func(w *handlerWorker)) *handlerWorke
 
 func TestSequentialJobsRunOneAtATimeInOrder(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	env := newLoopEnv(t)
 
-	var mu sync.Mutex
 	running, maxRunning := 0, 0
 	var completionOrder []string
-	gates := map[string]chan struct{}{
-		"t1": make(chan struct{}),
-		"t2": make(chan struct{}),
-		"t3": make(chan struct{}),
-	}
+	gates := map[string]*tasks.Event{"t1": {}, "t2": {}, "t3": {}}
 
 	worker := newHandlerWorker("worker", func(w *handlerWorker) {
-		w.HandleJob("work", workers.JobOptions{Sequential: true}, func(_ context.Context, m *bus.JobRequestMessage) {
-			mu.Lock()
+		w.HandleJob("work", workers.JobOptions{Sequential: true}, func(ctx context.Context, m *bus.JobRequestMessage) {
 			running++
 			maxRunning = max(maxRunning, running)
-			mu.Unlock()
-
-			<-gates[m.JobID]
-
-			mu.Lock()
+			gates[m.JobID].Wait(ctx, tasks.Current())
 			completionOrder = append(completionOrder, m.JobID)
 			running--
-			mu.Unlock()
 		})
 	})
 	env.setup(worker)
 
-	for _, jobID := range []string{"t1", "t2", "t3"} {
-		giveJobNamed(env, worker, jobID, "work")
-	}
-
-	// Let the first handler get inside.
-	eventually(t, "the first handler starts", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 1
+	env.do(func() {
+		for _, jobID := range []string{"t1", "t2", "t3"} {
+			giveJobNamed(env.testEnv, worker, jobID, "work")
+		}
 	})
 
-	// Released in order; each finishes before the next starts.
+	// Let the first handler enter the locked region.
+	env.eventually(t, "the first handler starts", func() bool { return running == 1 })
+
+	// Release in order; verify completion in order.
 	for _, jobID := range []string{"t1", "t2", "t3"} {
-		close(gates[jobID])
-		eventually(t, "handler "+jobID+" finishes", func() bool {
-			mu.Lock()
-			defer mu.Unlock()
+		env.do(gates[jobID].Set)
+		env.eventually(t, "handler "+jobID+" finishes", func() bool {
 			return slices.Contains(completionOrder, jobID)
 		})
 	}
 
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"t1", "t2", "t3"}; !reflect.DeepEqual(completionOrder, want) {
-		t.Errorf("completion order = %v, want %v", completionOrder, want)
-	}
-	if maxRunning != 1 {
-		t.Errorf("%d handlers ran at once, want 1", maxRunning)
-	}
+	env.do(func() {
+		if want := []string{"t1", "t2", "t3"}; !reflect.DeepEqual(completionOrder, want) {
+			t.Errorf("completion order = %v, want %v", completionOrder, want)
+		}
+		if maxRunning != 1 {
+			t.Errorf("%d handlers ran at once, want 1", maxRunning)
+		}
+	})
 }
 
-// A request called off while it waits for its turn leaves the queue, and the
-// one behind it keeps waiting for the request holding the turn: the two never
-// run at once.
 func TestSequentialCancelledQueuedRequestKeepsTheNextWaiting(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	env := newLoopEnv(t)
 
-	var mu sync.Mutex
 	running, maxRunning := 0, 0
 	var started []string
-	gates := map[string]chan struct{}{"t1": make(chan struct{}), "t3": make(chan struct{})}
+	gates := map[string]*tasks.Event{"t1": {}, "t3": {}}
 
 	worker := newHandlerWorker("worker", func(w *handlerWorker) {
 		w.HandleJob("work", workers.JobOptions{Sequential: true}, func(ctx context.Context, m *bus.JobRequestMessage) {
-			mu.Lock()
 			running++
 			maxRunning = max(maxRunning, running)
 			started = append(started, m.JobID)
-			mu.Unlock()
-			select {
-			case <-gates[m.JobID]:
-			case <-ctx.Done():
-			}
-			mu.Lock()
+			gates[m.JobID].Wait(ctx, tasks.Current())
 			running--
-			mu.Unlock()
 		})
 	})
 	env.setup(worker)
 
-	for _, jobID := range []string{"t1", "t2", "t3"} {
-		giveJobNamed(env, worker, jobID, "work")
-	}
-	eventually(t, "the first handler starts", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 1
+	env.do(func() {
+		for _, jobID := range []string{"t1", "t2", "t3"} {
+			giveJobNamed(env.testEnv, worker, jobID, "work")
+		}
+	})
+	env.eventually(t, "the first handler starts", func() bool { return running == 1 })
+
+	// Calling the queued request off waits for its handler task to finish, so
+	// by the time it returns the request has left the queue.
+	env.do(func() {
+		cancel := &bus.JobCancelMessage{JobID: "t2", Reason: "no longer needed"}
+		cancel.From = "parent"
+		cancel.To = "worker"
+		worker.OnBusMessage(env.ctx, cancel)
+		if maxRunning != 1 || !reflect.DeepEqual(started, []string{"t1"}) {
+			t.Errorf("started %v with t1 still holding the turn (max %d at once), want only t1", started, maxRunning)
+		}
 	})
 
-	cancel := &bus.JobCancelMessage{JobID: "t2", Reason: "no longer needed"}
-	cancel.From = "parent"
-	cancel.To = "worker"
-	worker.OnBusMessage(env.ctx, cancel)
-	time.Sleep(100 * time.Millisecond)
+	env.do(gates["t1"].Set)
+	env.eventually(t, "t3 starts once t1 is done", func() bool { return slices.Contains(started, "t3") })
+	env.do(gates["t3"].Set)
 
-	mu.Lock()
-	if maxRunning != 1 || !reflect.DeepEqual(started, []string{"t1"}) {
-		t.Errorf("started %v with t1 still holding the turn (max %d at once), want only t1", started, maxRunning)
-	}
-	mu.Unlock()
-
-	close(gates["t1"])
-	eventually(t, "t3 starts once t1 is done", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return slices.Contains(started, "t3")
+	env.do(func() {
+		if want := []string{"t1", "t3"}; !reflect.DeepEqual(started, want) {
+			t.Errorf("started = %v, want %v: the called-off request never runs", started, want)
+		}
+		if maxRunning != 1 {
+			t.Errorf("%d handlers ran at once, want 1", maxRunning)
+		}
 	})
-	close(gates["t3"])
-
-	mu.Lock()
-	defer mu.Unlock()
-	if want := []string{"t1", "t3"}; !reflect.DeepEqual(started, want) {
-		t.Errorf("started = %v, want %v: the called-off request never runs", started, want)
-	}
-	if maxRunning != 1 {
-		t.Errorf("%d handlers ran at once, want 1", maxRunning)
-	}
 }
 
 func TestNonSequentialJobsRunConcurrently(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	env := newLoopEnv(t)
 
-	var mu sync.Mutex
 	running, maxRunning := 0, 0
-	release := make(chan struct{})
+	var release tasks.Event
 
 	worker := newHandlerWorker("worker", func(w *handlerWorker) {
-		w.HandleJob("work", workers.JobOptions{}, func(context.Context, *bus.JobRequestMessage) {
-			mu.Lock()
+		w.HandleJob("work", workers.JobOptions{}, func(ctx context.Context, _ *bus.JobRequestMessage) {
 			running++
 			maxRunning = max(maxRunning, running)
-			mu.Unlock()
-
-			<-release
-
-			mu.Lock()
+			release.Wait(ctx, tasks.Current())
 			running--
-			mu.Unlock()
 		})
 	})
 	env.setup(worker)
 
-	for _, jobID := range []string{"t1", "t2"} {
-		giveJobNamed(env, worker, jobID, "work")
-	}
-
-	eventually(t, "both handlers run at once", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 2
+	env.do(func() {
+		for _, jobID := range []string{"t1", "t2"} {
+			giveJobNamed(env.testEnv, worker, jobID, "work")
+		}
 	})
 
-	mu.Lock()
-	if maxRunning != 2 {
-		t.Errorf("%d handlers ran at once, want 2", maxRunning)
-	}
-	mu.Unlock()
-
-	close(release)
-	eventually(t, "both handlers finish", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 0
+	env.eventually(t, "both handlers run at once", func() bool { return running == 2 })
+	env.do(func() {
+		if maxRunning != 2 {
+			t.Errorf("%d handlers ran at once, want 2", maxRunning)
+		}
 	})
+	env.do(release.Set)
+	env.eventually(t, "both handlers finish", func() bool { return running == 0 })
 }
 
 func TestSequentialIsPerJobName(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	env := newLoopEnv(t)
 
-	var mu sync.Mutex
 	running, maxRunning := 0, 0
-	release := make(chan struct{})
+	var release tasks.Event
 
-	body := func(context.Context, *bus.JobRequestMessage) {
-		mu.Lock()
+	body := func(ctx context.Context, _ *bus.JobRequestMessage) {
 		running++
 		maxRunning = max(maxRunning, running)
-		mu.Unlock()
-
-		<-release
-
-		mu.Lock()
+		release.Wait(ctx, tasks.Current())
 		running--
-		mu.Unlock()
 	}
 
 	worker := newHandlerWorker("worker", func(w *handlerWorker) {
@@ -1213,27 +1160,19 @@ func TestSequentialIsPerJobName(t *testing.T) {
 	})
 	env.setup(worker)
 
-	giveJobNamed(env, worker, "ta", "a")
-	giveJobNamed(env, worker, "tb", "b")
-
-	eventually(t, "both handlers run at once", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 2
+	env.do(func() {
+		giveJobNamed(env.testEnv, worker, "ta", "a")
+		giveJobNamed(env.testEnv, worker, "tb", "b")
 	})
 
-	mu.Lock()
-	if maxRunning != 2 {
-		t.Errorf("%d handlers ran at once, want 2: one job name must not hold up another", maxRunning)
-	}
-	mu.Unlock()
-
-	close(release)
-	eventually(t, "both handlers finish", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return running == 0
+	env.eventually(t, "both handlers run at once", func() bool { return running == 2 })
+	env.do(func() {
+		if maxRunning != 2 {
+			t.Errorf("%d handlers ran at once, want 2: one job name must not hold up another", maxRunning)
+		}
 	})
+	env.do(release.Set)
+	env.eventually(t, "both handlers finish", func() bool { return running == 0 })
 }
 
 // namedAfterItsType is built only by the naming test, so the count of its
@@ -1241,23 +1180,37 @@ func TestSequentialIsPerJobName(t *testing.T) {
 type namedAfterItsType struct{ *workers.Base }
 
 // A worker built without a name is named after its own type and its number
-// among the unnamed workers of that type, counted from 0, which suits one
-// taking no part in worker-to-worker messaging.
+// among the unnamed workers of that type, which suits one taking no part in
+// worker-to-worker messaging.
 func TestWorkerWithoutANameIsNamedAfterItsType(t *testing.T) {
 	t.Parallel()
 
-	for i := range 2 {
-		w := &namedAfterItsType{}
-		w.Base = workers.New(workers.Config{}, w)
-		if want := fmt.Sprintf("namedAfterItsType#%d", i); w.Name() != want {
-			t.Errorf("name = %q, want %q", w.Name(), want)
+	// The number counts the workers of a type built by the process, so only how
+	// it moves from one worker to the next is checked.
+	numbers := func(prefix string, build func() *workers.Base) {
+		t.Helper()
+		var got [2]int
+		for i := range got {
+			name := build().Name()
+			suffix, found := strings.CutPrefix(name, prefix+"#")
+			n, err := strconv.Atoi(suffix)
+			if !found || err != nil {
+				t.Fatalf("name = %q, want %s#<n>", name, prefix)
+			}
+			got[i] = n
+		}
+		if got[1] != got[0]+1 {
+			t.Errorf("two %s were numbered %d and %d, want consecutive numbers", prefix, got[0], got[1])
 		}
 	}
-
-	typed := workers.New(workers.Config{TypeName: "TestWorkerNamesTyped"}, nil)
-	if typed.Name() != "TestWorkerNamesTyped#0" {
-		t.Errorf("name = %q, want TestWorkerNamesTyped#0", typed.Name())
-	}
+	numbers("namedAfterItsType", func() *workers.Base {
+		w := &namedAfterItsType{}
+		w.Base = workers.New(workers.Config{}, w)
+		return w.Base
+	})
+	numbers("TestWorkerNamesTyped", func() *workers.Base {
+		return workers.New(workers.Config{TypeName: "TestWorkerNamesTyped"}, nil)
+	})
 	if base := workers.New(workers.Config{}, nil); !strings.HasPrefix(base.Name(), "BaseWorker#") {
 		t.Errorf("name = %q, want a bare base named BaseWorker#<n>", base.Name())
 	}

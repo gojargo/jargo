@@ -12,6 +12,119 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** canceling a task can be repeated, and `CancelTask` no longer
+  gives up. `Task.Cancel` ends the wait of the `tasks` package the task is in
+  each time it is called, whatever context that wait was given, so a second
+  cancel reaches a task that is waiting in its cleanup. `CancelTask` cancels the
+  task again when its timeout elapses, logs it, and goes on waiting until the
+  task has finished, where it used to return and leave the task running.
+  `Task.WaitFor` cancels the task when its timeout elapses and waits for it,
+  where it used to return without canceling. A caller canceled while it waits in `CancelTask`, `Task.Wait` or `Gather` passes
+  that cancel on to the tasks it waits for and goes on waiting for them. Code
+  that blocks on something its context does not end (a handler, a
+  `ProcessFrame`) now holds up whoever cancels it until it returns: `Bus.Stop`
+  and an interruption wait for it. The `ctx` of `CancelTask` only bounds a
+  caller that is not a task. A wait that a cancel ends reports
+  `context.Canceled` when its own context is still live. `Task.Cancel` reports
+  whether the task was still running, `Task.Canceling` counts the cancels a task
+  has been sent, and `Manager.WaitCanceled` waits like `CancelTask` for a task
+  already canceled.
+- **Breaking:** a pipeline that stops cancels its observers' tasks where they
+  stand. The reports still queued for an observer are no longer delivered
+  first, for up to five seconds.
+- The timeout of a pipeline's setup and of `PauseProcessingAllFramesUntil` is
+  one of the loop's, observed where an iteration ends, rather than the deadline
+  of a context, which was noticed whenever it passed. `tasks.WaitFor` runs a
+  function on the calling task under such a timeout.
+- **Breaking:** the workers of a runner take turns on one loop. A pipeline
+  worker built with no `TaskManager` now runs its session on the runner's task
+  manager when the runner runs it, as a bus-only worker already did, instead of
+  on a loop of its own; the runner's task manager is built on a loop, which the
+  runner closes once it has finished. A frontend and the backend it hands work
+  to, or two agents passing a conversation between them, are therefore one
+  session, and what one sends the other is taken in at a predictable point. The
+  tasks left on the runner's task manager are the runner's to report, so a
+  worker running on it reports none itself. A worker built with a
+  `TaskManager` keeps it, and one run with no runner still builds a loop of its
+  own. `workers.Base` gains `SetupTaskManager`, which settles the manager a
+  worker with a `Run` of its own runs on.
+- A task waiting on a job group (`Group.Wait`, `Group.NextEvent`, and so
+  `RunJob` and a backend session's requests and stream) waits on its loop and
+  is woken by the task that answers the job, in the loop's next turn, rather
+  than as a wait on the network that is taken in only where an iteration ends.
+  A frontend delegating to its backend now hears the backend's answer before
+  anything the backend does after giving it, so the backend's work no longer
+  lost its finished frame when the delegation was slow to resume.
+- A task waiting on another task of its session is woken the way asyncio wakes
+  it: in the loop's next turn, rather than as a wait taken in only where an
+  iteration ends. This covers `Task.Wait`, `CancelTask`, `tasks.Gather`, a
+  `tasks.Event`, `tasks.Sleep` and `tasks.Mutex`. A task canceled while parked
+  on its own context in any of these waits is woken at once, and one canceled
+  after its wait was woken but before it resumed is canceled, as asyncio raises
+  the cancellation when the task resumes. New: `tasks.Wait(ctx, timeout,
+  ts...)` waits for several tasks, as `asyncio.wait` does, still suspending the
+  caller when they have all finished already; `Task.WaitFor(ctx, timeout)` is
+  `asyncio.wait_for` on a task, without canceling it; and `Manager.CancelAll`
+  cancels and waits for every task left on a manager.
+- **Breaking:** `tasks.Mutex` is a fair lock that waits on the loop, like
+  `asyncio.Lock`: it is handed on in the order it was asked for, and the new
+  `Acquire(ctx)` gives up when ctx ends, passing the lock on if it was free.
+  `Unlock` on an unlocked mutex panics, and `TryLock` fails while a task is
+  waiting.
+- **Breaking:** a worker's job handlers, its sequential job locks, a job
+  group's timeout and the wait for workers to be ready all run as tasks on the
+  worker's loop. `jobcontext.Group.SetTimeout`, `HasTimeout` and
+  `CancelTimeout` are gone: the timeout is a task, set with `SetTimeoutTask`
+  and read with `TimeoutTask`. `workers.Base` gains `SetFinished`, for a worker
+  with a runtime of its own to mark itself finished.
+- **Breaking:** a pipeline worker's run is a task of its session. `Run` takes
+  its turns on the loop, and the runner calls each worker's `Run` on the loop
+  instead of from `tasks.Await`. Setting the pipeline up, starting it, watching
+  the setup, pushing the queued frames and the heartbeat and idle monitors are
+  the worker's tasks, created and canceled on the loop. `Cancel` runs on the
+  loop. A run whose observer fails to set up returns the error without
+  marking the worker finished for `Wait` and `Finished`, though `HasFinished`
+  reports true.
+- A worker or runner that built its own loop cancels and waits for the tasks
+  still on it once it is done, as `asyncio.run` does, instead of leaving them
+  running.
+- A processor's input task stops when it is canceled, rather than only when
+  the processor is cleaned up.
+- Canceling a pipeline worker ends the context its processors were set up
+  with only while the pipeline has not started. A cancel that lands as the
+  pipeline starts, while its setup task is still finishing, leaves the
+  processors running, so its `CancelFrame` still goes through them. A worker
+  canceled, sent a bus message or a frame upstream before it runs takes it in
+  before the run starts, never alongside it.
+- The runner waits for its shutdown and for its workers on the loop, so `Run`
+  can itself run as a task. The eval client runs its runner as a task on the
+  pipeline's loop, and waits for it to wind down as `asyncio.wait_for` does.
+- `event.Registry.Cleanup` waits for the handlers still running together, as
+  `asyncio.wait` does, rather than one after the other.
+- **Breaking:** `PauseProcessingAllFramesUntil` calls `ready` on the
+  processor's watcher task, under the timeout, rather than on a goroutine of
+  its own: `ready` waits the way a task does (on a `tasks.Event`, say).
+- The flows action manager, the perception reader and the backend worker's
+  attach job wait on the loop. `BackendSession.Open` only sends the attach job,
+  and no longer waits for the backend's first update: the jobs a worker is sent
+  are handled in the order they arrive.
+- **Breaking:** `frames.PipelineFlushFrame` carries the flush's `Event`, a
+  `*tasks.Event` the worker sets once the flush settles, in place of the `Done`
+  channel; `CloseDone` and `ResetDone` are gone. A probe has no event until the
+  worker it is flushed through gives it one, and a flush is woken in the
+  loop's next turn after it settles.
+- Nova Sonic disconnects by closing the stream, waiting a second, then
+  canceling the receive task, waiting up to a second for it to end. The
+  session monitor is canceled through the service, and closing a session
+  handed over waits for its receive task on the loop. `Cleanup` no longer
+  waits for the tasks the service started in the background (a handover, a
+  reset, closing a session handed over).
+- `RetrieveConversationItem` on the OpenAI realtime service, the Rime realtime
+  service's wait for a reply to start and the STT stream service's drain wait
+  on the loop.
+- Gemini Live no longer takes a lock around opening, closing and reopening its
+  session.
+
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
   the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself

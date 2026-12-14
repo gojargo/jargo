@@ -119,7 +119,7 @@ type LLMService struct {
 	earlyAppends     [][]frames.Message
 	interruptEpoch   int
 	replyEpoch       int
-	responseSeen     *signal
+	responseSeen     tasks.Event
 	requestPending   bool
 	admittedResponse *response
 	requests         int
@@ -170,7 +170,6 @@ func New(cfg Config) *LLMService {
 		conversation:       newConversation(),
 		toolChoice:         frames.ToolChoiceAuto,
 		owedAudioResponse:  true,
-		responseSeen:       newSignal(),
 		transcripts:        map[string]string{},
 		replyAudioResponse: true,
 	}
@@ -1076,19 +1075,10 @@ func (s *LLMService) createdReply(ctx context.Context, sess *session, ref Respon
 			}
 			return nil
 		}
-		s.responseSeen.reset()
-		seen := s.responseSeen.ch
+		s.responseSeen.Clear()
 		s.mu.Unlock()
-		var err error
-		tasks.Await(func() {
-			select {
-			case <-seen:
-			case <-ctx.Done():
-				err = ctx.Err()
-			}
-		})
-		if err != nil {
-			return err
+		if !s.responseSeen.Wait(ctx, tasks.Current()) {
+			return ctx.Err()
 		}
 	}
 }
@@ -1563,7 +1553,7 @@ func (s *LLMService) startResponseLocked(sess *session, payload ResponseStarted)
 	if s.playbackMode == PlaybackDiscard {
 		value.audioResponse = false
 	}
-	s.responseSeen.fire()
+	s.responseSeen.Set()
 	return value, nil
 }
 

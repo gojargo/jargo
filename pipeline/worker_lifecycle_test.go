@@ -2,6 +2,7 @@ package pipeline_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -515,11 +516,21 @@ func TestUnnamedPipelineWorkerIsNamedAfterItsKind(t *testing.T) {
 		if !strings.HasPrefix(w.Name(), "PipelineWorker#") {
 			t.Errorf("name = %q, want PipelineWorker#<n>", w.Name())
 		}
-		typed := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-			IdleTimeout: -1, TypeName: "TestPipelineWorkerKind",
-		})
-		if typed.Name() != "TestPipelineWorkerKind#0" {
-			t.Errorf("name = %q, want TestPipelineWorkerKind#0", typed.Name())
+		// The number counts the workers of the kind built by the process, so
+		// only how it moves from one worker to the next is checked.
+		number := func() int {
+			typed := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+				IdleTimeout: -1, TypeName: "TestPipelineWorkerKind",
+			})
+			suffix, found := strings.CutPrefix(typed.Name(), "TestPipelineWorkerKind#")
+			n, err := strconv.Atoi(suffix)
+			if !found || err != nil {
+				t.Fatalf("name = %q, want TestPipelineWorkerKind#<n>", typed.Name())
+			}
+			return n
+		}
+		if first, second := number(), number(); second != first+1 {
+			t.Errorf("two workers of a kind were numbered %d and %d, want consecutive numbers", first, second)
 		}
 	})
 }

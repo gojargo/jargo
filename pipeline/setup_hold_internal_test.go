@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // slowSetup is a processor still inside its own Setup when the StartFrame can
@@ -16,14 +17,14 @@ import (
 // returned.
 type slowSetup struct {
 	*processor.Base
-	release      chan struct{}
+	release      tasks.Event
 	setupDone    atomic.Bool
 	startedEarly atomic.Bool
 	started      chan struct{}
 }
 
 func newSlowSetup() *slowSetup {
-	p := &slowSetup{release: make(chan struct{}), started: make(chan struct{})}
+	p := &slowSetup{started: make(chan struct{})}
 	p.Base = processor.New("SlowSetup", p)
 	return p
 }
@@ -32,7 +33,7 @@ func (p *slowSetup) Setup(ctx context.Context, s processor.Setup) error {
 	if err := p.Base.Setup(ctx, s); err != nil {
 		return err
 	}
-	<-p.release
+	p.release.Wait(ctx, tasks.Current())
 	p.setupDone.Store(true)
 	return nil
 }
@@ -75,7 +76,7 @@ func TestTheStartFrameWaitsForAProcessorStillSettingUp(t *testing.T) {
 			t.Fatal("the StartFrame was handled while the processor was still setting up")
 		case <-time.After(100 * time.Millisecond):
 		}
-		close(p.release)
+		p.release.Set()
 		<-done
 		select {
 		case <-p.started:

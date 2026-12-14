@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // cleanupRecorder records its cleanup, and runs onText for every text frame.
@@ -98,6 +99,35 @@ func TestAnObserverFailingCleanupDoesNotStopTheOthers(t *testing.T) {
 
 		if !later.cleanedUp.Load() {
 			t.Error("the observer after the failing one was not cleaned up")
+		}
+	})
+}
+
+// Stopping cancels the observer tasks where they stand: what is still queued
+// for an observer is not delivered.
+func TestStoppingDropsWhatIsStillQueuedForAnObserver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		loop := tasks.New(tasks.Config{})
+		defer loop.Close()
+		var seen atomic.Int32
+		o := &cleanupRecorder{onText: func(*cleanupRecorder) { seen.Add(1) }}
+		p := newObserverProxy([]processor.Observer{o})
+		p.start(tasks.NewManager(loop))
+
+		// As one step of the session: the observer's task cannot run between
+		// the reports and the stop.
+		loop.Run(func() {
+			for range 3 {
+				p.OnPushFrame(processor.FramePushed{Frame: frames.NewTextFrame("queued")})
+			}
+			p.stop()
+		})
+
+		if n := seen.Load(); n != 0 {
+			t.Errorf("the observer was handed %d reports queued when the proxy stopped, want 0", n)
+		}
+		if !o.cleanedUp.Load() {
+			t.Error("the observer was not cleaned up")
 		}
 	})
 }

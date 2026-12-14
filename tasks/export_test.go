@@ -12,5 +12,5 @@ func (l *Loop) Wants(t *Task) bool {
 			return true
 		}
 	}
-	return slices.Contains(l.returned, t)
+	return slices.ContainsFunc(l.returned, func(r turn) bool { return r.t == t })
 }

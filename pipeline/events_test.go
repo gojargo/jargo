@@ -635,24 +635,23 @@ func TestASlowObserverDoesNotHoldUpThePipeline(t *testing.T) {
 // stalledObserver holds up its first report until it is released, so everything
 // reported meanwhile piles up behind it.
 type stalledObserver struct {
-	release chan struct{}
-	once    sync.Once
+	release tasks.Event
 	mu      sync.Mutex
 	seen    int
 }
 
 func newStalledObserver() *stalledObserver {
-	return &stalledObserver{release: make(chan struct{})}
+	return &stalledObserver{}
 }
 
 func (o *stalledObserver) OnPushFrame(processor.FramePushed) {
-	<-o.release
+	o.release.Wait(context.Background(), tasks.Current())
 	o.mu.Lock()
 	o.seen++
 	o.mu.Unlock()
 }
 
-func (o *stalledObserver) let() { o.once.Do(func() { close(o.release) }) }
+func (o *stalledObserver) let() { o.release.Set() }
 
 func (o *stalledObserver) count() int {
 	o.mu.Lock()

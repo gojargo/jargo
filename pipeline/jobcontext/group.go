@@ -80,20 +80,26 @@ type Group struct {
 	// responses is what each worker returned so far, by worker name. A group cut
 	// short keeps whatever arrived before it was.
 	responses map[string]map[string]any
-	done      chan struct{}
-	closed    bool
-	err       error
-	// queued holds the events reported and not yet taken, and arrived is
-	// signaled whenever one is added or the group finishes.
+	// finished is set when the group finishes, and done is closed then too,
+	// for the callers selecting on it. A task waiting in Wait waits on
+	// finished, so the task finishing the group wakes it in the loop's next
+	// turn, as a task waiting on an event of the session's is.
+	finished tasks.Event
+	done     chan struct{}
+	closed   bool
+	err      error
+	// queued holds the events reported and not yet taken, and arrived is set
+	// whenever one is added or the group finishes. NextEvent clears it once it
+	// has taken every event queued.
 	queued  []GroupEvent
-	arrived chan struct{}
+	arrived tasks.Event
 	// events is the channel Events hands out, fed from the queue by a goroutine
 	// started the first time it is asked for.
 	events     chan GroupEvent
 	eventsOnce sync.Once
-	// stopTimeout calls off the group's timeout, and is nil when it is running
-	// without one.
-	stopTimeout func()
+	// timeoutTask is the task that calls the group off on timeout, nil when it
+	// has none.
+	timeoutTask *tasks.Task
 }
 
 // NewGroup builds a group for the named workers. A name listed twice is one
@@ -116,47 +122,28 @@ func NewGroup(jobID string, workerNames []string, cancelOnError bool) *Group {
 		Cancellable:   true,
 		responses:     make(map[string]map[string]any),
 		done:          make(chan struct{}),
-		arrived:       make(chan struct{}, 1),
 	}
 }
 
-// SetTimeout records how to call off the group's timeout. The worker running
-// the group starts the timeout and hands the cancellation here, so completing
-// in time can stop it.
-func (g *Group) SetTimeout(stop func()) {
+// SetTimeoutTask records the task that calls the group off on timeout. The
+// worker running the group starts it, and cancels it when the group finishes
+// or is called off first.
+func (g *Group) SetTimeoutTask(t *tasks.Task) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.stopTimeout = stop
+	g.timeoutTask = t
 }
 
-// HasTimeout reports whether the group is running under a timeout.
-func (g *Group) HasTimeout() bool {
+// TimeoutTask is the task that calls the group off on timeout, or nil when the
+// group runs without a timeout.
+func (g *Group) TimeoutTask() *tasks.Task {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.stopTimeout != nil
-}
-
-// CancelTimeout calls off the group's timeout, if it has one. It is a no-op
-// otherwise, and calling it twice is harmless.
-func (g *Group) CancelTimeout() {
-	g.mu.Lock()
-	stop := g.stopTimeout
-	g.stopTimeout = nil
-	g.mu.Unlock()
-	if stop != nil {
-		stop()
-	}
+	return g.timeoutTask
 }
 
 // IsDone reports whether the group has finished, either way.
-func (g *Group) IsDone() bool {
-	select {
-	case <-g.done:
-		return true
-	default:
-		return false
-	}
-}
+func (g *Group) IsDone() bool { return g.finished.IsSet() }
 
 // Done is closed when the group finishes.
 func (g *Group) Done() <-chan struct{} { return g.done }
@@ -189,17 +176,11 @@ func (g *Group) Events(ctx context.Context) <-chan GroupEvent {
 
 // Wait blocks until the group finishes, or ctx ends. It reports ErrGroup when
 // the group was cut short, and the context's error when ctx ended first.
+//
+// A task waits on its loop, and is woken by whatever finishes the group.
 func (g *Group) Wait(ctx context.Context) error {
-	var err error
-	tasks.Await(func() {
-		select {
-		case <-ctx.Done():
-			err = ctx.Err()
-		case <-g.done:
-		}
-	})
-	if err != nil {
-		return err
+	if !g.finished.Wait(ctx, tasks.Current()) {
+		return ctx.Err()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -258,31 +239,21 @@ func (g *Group) NextEvent(ctx context.Context) (GroupEvent, bool) {
 			return e, true
 		}
 		finished := g.closed
+		if !finished {
+			g.arrived.Clear()
+		}
 		g.mu.Unlock()
 		if finished {
 			return GroupEvent{}, false
 		}
-		arrived := true
-		tasks.Await(func() {
-			select {
-			case <-g.arrived:
-			case <-ctx.Done():
-				arrived = false
-			}
-		})
-		if !arrived {
+		if !g.arrived.Wait(ctx, tasks.Current()) {
 			return GroupEvent{}, false
 		}
 	}
 }
 
 // signalArrived wakes a caller waiting in NextEvent. The caller holds g.mu.
-func (g *Group) signalArrived() {
-	select {
-	case g.arrived <- struct{}{}:
-	default:
-	}
-}
+func (g *Group) signalArrived() { g.arrived.Set() }
 
 // Complete finishes the group successfully.
 func (g *Group) Complete() { g.finish(nil) }
@@ -307,5 +278,6 @@ func (g *Group) finish(err error) {
 	g.closed = true
 	g.err = err
 	close(g.done)
+	g.finished.Set()
 	g.signalArrived()
 }

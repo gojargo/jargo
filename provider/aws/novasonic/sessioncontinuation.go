@@ -34,6 +34,9 @@ const (
 	// The bounds on closing a session that has been handed over.
 	oldSessionInputCloseTimeout = 2 * time.Second
 	oldSessionReceiveTimeout    = 5 * time.Second
+	// monitorCancelTimeout bounds waiting for the session monitor to end once
+	// it is canceled.
+	monitorCancelTimeout = time.Second
 )
 
 // SessionContinuationParams configures how sessions are rotated before the
@@ -116,11 +119,12 @@ type sessionContinuation struct {
 	handoffInProgress    bool
 	audioStartWaitTime   time.Time
 	nextSessionCreatedAt time.Time
-	monitorCancel        context.CancelFunc
-	monitorDone          chan struct{}
+	monitorTask          *tasks.Task
 	// createTask starts the monitor as a task of the session the service runs
-	// in. A nil one starts it as a plain goroutine.
+	// in, and cancelTask cancels it, waiting up to timeout for it to end. Nil
+	// ones use a manager with no loop.
 	createTask           func(name string, fn func(ctx context.Context)) *tasks.Task
+	cancelTask           func(task *tasks.Task, timeout time.Duration)
 	connectedTime        time.Time
 	wantsConnection      bool
 	speculativeTextCount int
@@ -192,39 +196,34 @@ func (c *sessionContinuation) seedHistory(role, text string) {
 func (c *sessionContinuation) startMonitor() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.params.Enabled || c.monitorCancel != nil {
+	if !c.params.Enabled || c.monitorTask != nil {
 		return
 	}
-	done := make(chan struct{})
 	create := c.createTask
 	if create == nil {
 		create = func(_ string, fn func(ctx context.Context)) *tasks.Task {
 			return (*tasks.Manager)(nil).CreateTask(context.Background(), "", fn)
 		}
 	}
-	task := create("session_monitor", func(ctx context.Context) {
-		defer close(done)
-		c.monitorLoop(ctx)
-	})
-	c.monitorCancel, c.monitorDone = task.Cancel, done
+	c.monitorTask = create("session_monitor", c.monitorLoop)
 }
 
 // stopMonitor stops watching the session's age.
 func (c *sessionContinuation) stopMonitor() {
 	c.mu.Lock()
-	cancel, done := c.monitorCancel, c.monitorDone
-	c.monitorCancel, c.monitorDone = nil, nil
+	task := c.monitorTask
+	c.monitorTask = nil
+	cancel := c.cancelTask
 	c.mu.Unlock()
-	if cancel == nil {
+	if task == nil {
 		return
 	}
-	cancel()
-	tasks.Await(func() {
-		select {
-		case <-done:
-		case <-time.After(time.Second):
+	if cancel == nil {
+		cancel = func(task *tasks.Task, timeout time.Duration) {
+			_ = (*tasks.Manager)(nil).CancelTask(context.Background(), task, timeout)
 		}
-	})
+	}
+	cancel(task, monitorCancelTimeout)
 }
 
 // onAudioInput buffers a chunk of the user's audio during the handover, keeping
@@ -478,7 +477,7 @@ func trimHistory(history []historyMessage) ([]historyMessage, int) {
 // background: the audio block, the prompt and the session are closed, then the
 // stream's input, and its receive loop is given time to finish.
 func (c *sessionContinuation) closeOldSession(ctx context.Context, stream sessionStream,
-	receiveDone <-chan struct{}, prompt, audioContent string,
+	receiveTask *tasks.Task, prompt, audioContent string,
 ) {
 	if stream != nil && prompt != "" {
 		if audioContent != "" {
@@ -487,10 +486,9 @@ func (c *sessionContinuation) closeOldSession(ctx context.Context, stream sessio
 		_ = sendEvent(ctx, stream, promptEnd(prompt))
 		_ = sendEvent(ctx, stream, sessionEnd())
 	}
-	// Closing the old stream and waiting for its receive task let the other
-	// tasks of the session run, that one among them.
-	tasks.Await(func() {
-		if stream != nil {
+	if stream != nil {
+		// The SDK's close blocks, so it lets the other tasks of the session run.
+		tasks.Await(func() {
 			closed := make(chan struct{})
 			go func() {
 				_ = stream.CloseInput()
@@ -500,18 +498,17 @@ func (c *sessionContinuation) closeOldSession(ctx context.Context, stream sessio
 			case <-closed:
 			case <-time.After(oldSessionInputCloseTimeout):
 			}
-		}
-		if receiveDone != nil {
-			select {
-			case <-receiveDone:
-			case <-time.After(oldSessionReceiveTimeout):
-			}
-		}
-		// The stream is released once its receive task is done with it.
-		if stream != nil {
-			_ = stream.Close()
-		}
-	})
+		})
+	}
+	// The receive task is waited for, not canceled: with the stream closed it
+	// ends on its own, and canceling it would race the SDK finishing the read.
+	if receiveTask != nil {
+		tasks.Wait(context.WithoutCancel(ctx), oldSessionReceiveTimeout, receiveTask)
+	}
+	// The stream is released once its receive task is done with it.
+	if stream != nil {
+		tasks.Await(func() { _ = stream.Close() })
+	}
 	slog.DebugContext(ctx, "session continuation: old session closed")
 }
 

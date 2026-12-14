@@ -29,6 +29,14 @@ Sessions stay independent. Each has its own loop, and the loops run in parallel
 on every core, so a server holding a thousand sessions still uses every CPU it
 is given. Within one session, the work takes turns.
 
+A session is what one `workers.Runner` hosts. Every worker the runner runs that
+was not built with a task manager of its own takes turns on the runner's loop:
+a frontend and the backend it hands work to, or two agents handing a
+conversation back and forth, are one session, so what one of them sends the
+other is taken in at a predictable point rather than whenever the other's loop
+happens to get to it. A pipeline worker run on its own, with no runner, builds
+a loop for itself.
+
 ## Tasks
 
 A **task** is a goroutine started through the session's
@@ -39,6 +47,13 @@ A processor starts one with `CreateTask` and stops it with `CancelTask`:
 p.task = p.CreateTask(ctx, "poll", p.poll)          // named "<processor>::poll"
 _ = p.CancelTask(ctx, p.task, processor.DefaultCancelTaskTimeout)
 ```
+
+`CancelTask` waits until the task has finished. A cancel ends whichever wait of
+the `tasks` package the task is in, and ends its context, which is what reaches
+it inside `tasks.Await`. A task still running after the timeout is canceled a
+second time and logged, and the wait goes on: a task that blocks on something
+its context does not end holds up whoever cancels it, so make every blocking
+call answer its context.
 
 The framework's own work is tasks too: each processor's input and process
 goroutines, the setup of each processor, the delivery to each observer, every
@@ -65,12 +80,21 @@ So everything that waits goes through package `tasks`.
 
 | To wait for | Use |
 |---|---|
-| Anything else that blocks: HTTP, a database, a vendor SDK, a channel, a file, a heavy computation | `tasks.Await(func() { ... })` |
+| Anything outside the session that blocks: HTTP, a database, a vendor SDK, a file, a heavy computation | `tasks.Await(func() { ... })` |
 | A pause | `tasks.Sleep(ctx, d)` |
 | A flag set by another task, optionally with a timeout | `tasks.Event`: `Wait`, `WaitFor` |
 | Items handed over by other tasks or by outside code | `tasks.Queue`: `Put` never blocks, `Get` waits |
 | Several pieces of work running side by side | `tasks.Gather(ctx, fns...)` |
-| A task to finish | `Base.CancelTask`, or `Task.Wait` |
+| A task to finish | `Task.Wait`, or `Base.CancelTask` to stop it first |
+| Several tasks to finish, optionally with a timeout | `tasks.Wait(ctx, timeout, ts...)` |
+| A lock held across a wait | `tasks.Mutex`: `Acquire(ctx)` or `Lock`, then `Unlock` |
+
+Something another task of the session does is never waited for through
+`tasks.Await`, a channel or a `sync` lock: the waiting task would let go of the
+loop and be taken back only where an iteration ends, in a different order from
+the one the other task woke it in. `Task.Wait`, `tasks.Wait`, `tasks.Event`,
+`tasks.Queue` and `tasks.Mutex` wake the waiting task in the loop's next turn,
+as asyncio does.
 
 `tasks.Await` is the general tool. It lets go of the loop, runs the function,
 and takes the loop back before returning, so the session keeps running while
@@ -102,7 +126,8 @@ to each:
 
 - A processor's `ProcessFrame`, `Setup` and `Cleanup`, and anything they call.
 - A function call handler, its result callbacks and the function call events.
-- A job handler of a pipeline worker.
+- A job handler of a worker, and a wait on a job group (`Group.Wait`,
+  `NextEvent`), which lets go of the loop until the job is answered.
 - An observer's `OnPushFrame`.
 - A handler of an asynchronous event (`event.On`) fired from the session.
 - A transport's `InputDriver` and `OutputDriver` methods.
@@ -187,7 +212,9 @@ Never hold a mutex across a wait (`tasks.Await`, `tasks.Sleep`, an `Event`, a
 `Queue`, `EventLoop().Run`) if another task of the session takes that mutex. The
 task waiting for the mutex holds the loop, and the one holding the mutex waits
 for the loop to come back: the session deadlocks. Take the lock, copy what you
-need, release it, then wait.
+need, release it, then wait. A lock that has to be held across a wait is a
+`tasks.Mutex`, which waits on the loop: it hands itself on in the order it was
+asked for, and a task canceled while waiting for it leaves the queue.
 
 ## Finding mistakes
 

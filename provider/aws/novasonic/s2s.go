@@ -36,9 +36,12 @@ const (
 	stopReasonInterrupted = "INTERRUPTED"
 	stopReasonEndTurn     = "END_TURN"
 
-	// receiveWaitTimeout bounds waiting for a session's receive loop to finish
-	// when it is disconnected.
-	receiveWaitTimeout = time.Second
+	// disconnectSettleTime is how long a disconnect waits, once the stream is
+	// closed, before canceling the receive task.
+	disconnectSettleTime = time.Second
+	// receiveCancelTimeout bounds waiting for the receive task to end once it
+	// is canceled.
+	receiveCancelTimeout = time.Second
 )
 
 // errStreamEnded reports the model ending the session's stream while the
@@ -89,7 +92,7 @@ type LLMService struct {
 	convo                          *frames.LLMContext
 	client                         sessionClient
 	stream                         sessionStream
-	receiveDone                    chan struct{}
+	receiveTask                    *tasks.Task
 	promptName                     string
 	audioContentName               string
 	content                        *currentContent
@@ -104,28 +107,18 @@ type LLMService struct {
 	completedToolCalls             map[string]bool
 	audioInputStarted              bool
 	pendingSpeculativeText         string
-
-	// background tracks the tasks run off the frame path: a handover, a reset
-	// after an error, closing a session handed over.
-	background sync.WaitGroup
 }
 
-// runInBackground runs fn as a task of the session, tracked so cleanup waits
-// for it. It lives as long as the session, not as long as the frame or event
-// that started it.
+// runInBackground runs fn as a task of the session. It lives as long as the
+// session, not as long as the frame or event that started it.
 func (s *LLMService) runInBackground(ctx context.Context, name string, fn func(ctx context.Context)) {
-	s.background.Add(1)
-	s.CreateTask(context.WithoutCancel(ctx), name, func(ctx context.Context) {
-		defer s.background.Done()
-		fn(ctx)
-	})
+	s.CreateTask(context.WithoutCancel(ctx), name, fn)
 }
 
-// startReceiving starts the task that reads one session's events, which closes
-// done when it ends.
-func (s *LLMService) startReceiving(ctx context.Context, stream sessionStream, done chan struct{}) {
-	s.CreateTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) {
-		s.receive(ctx, stream, done)
+// startReceiving starts the task that reads one session's events.
+func (s *LLMService) startReceiving(ctx context.Context, stream sessionStream) *tasks.Task {
+	return s.CreateTask(context.WithoutCancel(ctx), "receive", func(ctx context.Context) {
+		s.receive(ctx, stream)
 	})
 }
 
@@ -159,6 +152,9 @@ func New(cfg Config) *LLMService {
 	s.sc.handoff = func() { s.runInBackground(context.Background(), "sc_handoff", s.runHandoff) }
 	s.sc.createTask = func(name string, fn func(ctx context.Context)) *tasks.Task {
 		return s.CreateTask(context.Background(), name, fn)
+	}
+	s.sc.cancelTask = func(task *tasks.Task, timeout time.Duration) {
+		_ = s.CancelTask(context.Background(), task, timeout)
 	}
 	// A model service, so it keeps the tool registry and the machinery that runs
 	// what the model calls. It generates continuously rather than being run by a
@@ -213,7 +209,6 @@ func (s *LLMService) Setup(ctx context.Context, setup processor.Setup) error {
 func (s *LLMService) Cleanup(ctx context.Context) error {
 	err := s.Base.Cleanup(ctx)
 	s.teardown(ctx)
-	tasks.Await(s.background.Wait)
 	return err
 }
 
@@ -350,13 +345,14 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 
 	s.mu.Lock()
 	stream := s.stream
-	done := make(chan struct{})
-	s.receiveDone = done
 	s.connectedTime = time.Now()
 	connected := s.connectedTime
 	triggering := s.triggeringAssistantResponse
 	s.mu.Unlock()
-	s.startReceiving(ctx, stream, done)
+	receiveTask := s.startReceiving(ctx, stream)
+	s.mu.Lock()
+	s.receiveTask = receiveTask
+	s.mu.Unlock()
 	slog.InfoContext(ctx, "finished connecting", "service", s.Name())
 
 	s.sc.setConnected(connected)
@@ -378,35 +374,41 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 // more than once.
 func (s *LLMService) disconnect(ctx context.Context) {
 	slog.InfoContext(ctx, "disconnecting", "service", s.Name())
+	// The client, the stream and the receive task are each read where they are
+	// dealt with, not once at the start: a handover that completes while this
+	// waits swaps new ones in, and those are the ones to deal with from then.
 	s.mu.Lock()
 	s.disconnecting = true
-	client, stream, done := s.client, s.stream, s.receiveDone
+	client := s.client
 	s.mu.Unlock()
-
 	if client != nil {
 		s.sendSessionEndEvents(ctx)
 	}
 	s.mu.Lock()
 	s.client = nil
 	s.convo = nil
-	s.stream = nil
+	stream := s.stream
 	s.mu.Unlock()
-	// Closing the stream and waiting for its receive task let the other tasks
-	// of the session run, that one among them.
-	tasks.Await(func() {
-		if stream != nil {
-			_ = stream.Close()
-		}
-		if done != nil {
-			select {
-			case <-done:
-			case <-time.After(receiveWaitTimeout):
-			}
-		}
-	})
+	if stream != nil {
+		// The SDK's close blocks, so it lets the other tasks of the session run.
+		tasks.Await(func() { _ = stream.Close() })
+		s.mu.Lock()
+		s.stream = nil
+		s.mu.Unlock()
+	}
+	// The receive task is canceled only once the stream is closed and a second
+	// has gone by: canceling it while the stream is still open ends the
+	// session on an error from the SDK more often than not.
+	_ = tasks.Sleep(context.WithoutCancel(ctx), disconnectSettleTime)
+	s.mu.Lock()
+	receiveTask := s.receiveTask
+	s.mu.Unlock()
+	if receiveTask != nil {
+		_ = s.CancelTask(ctx, receiveTask, receiveCancelTimeout)
+	}
 
 	s.mu.Lock()
-	s.receiveDone = nil
+	s.receiveTask = nil
 	s.promptName = ""
 	s.audioContentName = ""
 	s.content = nil
@@ -777,13 +779,12 @@ func (s *LLMService) setupParams(ctx context.Context) (string, []map[string]any)
 // continuation has opened and set up, and closes the old one in the background.
 func (s *LLMService) runHandoff(ctx context.Context) {
 	s.mu.Lock()
-	oldStream, oldDone := s.stream, s.receiveDone
+	oldStream, oldReceiveTask := s.stream, s.receiveTask
 	oldPrompt, oldContent := s.promptName, s.audioContentName
 	s.mu.Unlock()
 
 	var connected time.Time
 	ok := s.sc.executeHandoff(ctx, func(ns *nextSession) {
-		done := make(chan struct{})
 		s.mu.Lock()
 		s.client = ns.client
 		s.stream = ns.stream
@@ -792,9 +793,11 @@ func (s *LLMService) runHandoff(ctx context.Context) {
 		s.connectedTime = time.Now()
 		connected = s.connectedTime
 		s.audioInputStarted = true
-		s.receiveDone = done
 		s.mu.Unlock()
-		s.startReceiving(ctx, ns.stream, done)
+		receiveTask := s.startReceiving(ctx, ns.stream)
+		s.mu.Lock()
+		s.receiveTask = receiveTask
+		s.mu.Unlock()
 	})
 	if !ok {
 		return
@@ -802,7 +805,7 @@ func (s *LLMService) runHandoff(ctx context.Context) {
 	s.sc.setConnected(connected)
 	slog.InfoContext(ctx, "session continuation: swap complete, closing the old session in the background")
 	s.runInBackground(ctx, "close_old_session", func(ctx context.Context) {
-		s.sc.closeOldSession(ctx, oldStream, oldDone, oldPrompt, oldContent)
+		s.sc.closeOldSession(ctx, oldStream, oldReceiveTask, oldPrompt, oldContent)
 	})
 }
 
@@ -812,8 +815,7 @@ func (s *LLMService) runHandoff(ctx context.Context) {
 // after a handover the old session's loop stops on its own, so two loops never
 // read the same stream. A session failing while it is still wanted is reported
 // and the conversation reset.
-func (s *LLMService) receive(ctx context.Context, stream sessionStream, done chan struct{}) {
-	defer close(done)
+func (s *LLMService) receive(ctx context.Context, stream sessionStream) {
 	err := s.receiveEvents(ctx, stream)
 	if err == nil {
 		return
@@ -850,7 +852,11 @@ func (s *LLMService) receiveEvents(ctx context.Context, stream sessionStream) er
 			err  error
 		)
 		// The read lets the other tasks of the session run.
-		tasks.Await(func() { data, err = stream.Recv() })
+		tasks.Await(func() { data, err = stream.Recv(ctx) })
+		if ctx.Err() != nil {
+			//nolint:nilerr // canceled: the task ends, which is not the session failing
+			return nil
+		}
 		if err != nil {
 			return err
 		}

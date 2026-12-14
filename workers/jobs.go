@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"sync"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
@@ -60,31 +59,6 @@ type JobResponseOptions struct {
 type jobHandler struct {
 	fn         JobHandler
 	sequential bool
-}
-
-// runningJob is a handler currently running: how to call it off, and how to
-// tell when it has stopped.
-type runningJob struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-}
-
-// stopWait bounds how long calling off a handler waits for it to return. A
-// handler that ignores its context must not hold up the worker canceling it.
-const stopWait = time.Second
-
-// stop calls the handler off and waits briefly for it to return.
-//
-// Called from a task, it waits off that task's loop, which the handler being
-// called off may need to finish.
-func (r *runningJob) stop() {
-	r.cancel()
-	tasks.Await(func() {
-		select {
-		case <-r.done:
-		case <-time.After(stopWait):
-		}
-	})
 }
 
 // HandleJob declares fn as this worker's handler for job requests named name.
@@ -198,7 +172,11 @@ func (w *Base) CancelJobGroup(ctx context.Context, jobID, reason string) {
 		return
 	}
 
-	group.CancelTimeout()
+	// On the timeout path this runs on the timeout task itself, which must not
+	// cancel itself and abandon the rest of this.
+	if task := group.TimeoutTask(); task != nil && task != tasks.Current() {
+		_ = w.TaskManager().CancelTask(ctx, task, 0)
+	}
 	for _, workerName := range group.WorkerNames {
 		m := &bus.JobCancelMessage{JobID: jobID, Reason: reason}
 		m.From = w.name
@@ -442,30 +420,20 @@ func (w *Base) OnJobCancelled(context.Context, *bus.JobCancelMessage) {}
 // request are not held up by the work. A handler declared sequential waits for
 // the previous request of the same name to finish first.
 func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
-	// Detached from the message's own context, because the work outlives
-	// delivery: it ends when it is done, when the job is called off, or when
-	// the worker stops.
-	jobCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	running := &runningJob{cancel: cancel, done: make(chan struct{})}
-
 	w.mu.Lock()
 	w.activeJobs[m.JobID] = m
 	handler, declared := w.handlers[m.JobName]
 	if m.JobName == "" {
 		declared = false
 	}
-
-	// The turn a sequential request waits for is taken here, where requests are
-	// still in the order they arrived, rather than in the goroutine, where the
-	// order they start in is not decided.
-	var wait, release chan struct{}
+	var lock *tasks.Mutex
 	if declared && handler.sequential {
-		wait = w.sequential[m.JobName]
-		release = make(chan struct{})
-		w.sequential[m.JobName] = release
+		lock = w.jobLocks[m.JobName]
+		if lock == nil {
+			lock = &tasks.Mutex{}
+			w.jobLocks[m.JobName] = lock
+		}
 	}
-
-	w.jobHandlers[m.JobID] = running
 	w.mu.Unlock()
 
 	fn := handler.fn
@@ -473,52 +441,32 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 		fn = func(ctx context.Context, m *bus.JobRequestMessage) { w.self.OnJobRequest(ctx, m) }
 	}
 
-	// Created detached from the job's context, so a job called off before its
-	// task runs still marks itself done.
-	// Named after the worker and the job, so a dangling task report says whose
-	// work was left running.
+	// Detached from the message's own context, because the work outlives
+	// delivery: it ends when it is done, when the job is called off, or when
+	// the worker stops, each of which cancels the task. Named after the worker
+	// and the job, so a dangling task report says whose work was left running.
 	taskName := w.name + "::job_" + cmp.Or(m.JobName, "default")
-	w.TaskManager().CreateTask(context.WithoutCancel(jobCtx), taskName, func(context.Context) {
-		w.runJobHandler(jobCtx, running, m, fn, wait, release)
+	task := w.TaskManager().CreateTask(context.WithoutCancel(ctx), taskName, func(ctx context.Context) {
+		w.runJobHandler(ctx, m, fn, lock)
 	})
+	w.mu.Lock()
+	w.jobHandlers[m.JobID] = task
+	w.mu.Unlock()
 
 	w.Call(ctx, EventJobRequest, w.self, m)
 }
 
-// runJobHandler waits for this request's turn, if it has one, and runs the
-// handler.
-func (w *Base) runJobHandler(
-	ctx context.Context, running *runningJob, m *bus.JobRequestMessage, fn JobHandler, wait, release chan struct{},
-) {
-	defer close(running.done)
+// runJobHandler runs the handler, taking its turn on lock first for a
+// sequential job: the requests of one take the lock in the order they arrived,
+// and one called off while it waits leaves the queue.
+func (w *Base) runJobHandler(ctx context.Context, m *bus.JobRequestMessage, fn JobHandler, lock *tasks.Mutex) {
 	defer w.forgetJobHandler(m.JobID)
-
-	if wait != nil {
-		var turn bool
-		tasks.Await(func() {
-			select {
-			case <-wait:
-				turn = true
-			case <-ctx.Done():
-			}
-		})
-		if !turn {
-			// Called off while queued, it leaves the queue: the request behind it
-			// is let go once the request holding the turn finishes, not now, so
-			// the two never run at once.
-			if release != nil {
-				go func() {
-					<-wait
-					close(release)
-				}()
-			}
+	if lock != nil {
+		if lock.Acquire(ctx) != nil {
 			return
 		}
+		defer lock.Unlock()
 	}
-	if release != nil {
-		defer close(release)
-	}
-
 	fn(ctx, m)
 }
 
@@ -576,10 +524,12 @@ func (w *Base) handleJobCancel(ctx context.Context, m *bus.JobCancelMessage) {
 	}
 
 	w.mu.Lock()
-	running := w.jobHandlers[m.JobID]
+	task := w.jobHandlers[m.JobID]
 	w.mu.Unlock()
-	if running != nil {
-		running.stop()
+	if task != nil {
+		_ = w.TaskManager().CancelTask(ctx, task, 0)
+		// A handler called off before it ran never got to forget itself.
+		w.forgetJobHandler(m.JobID)
 	}
 
 	w.self.OnJobCancelled(ctx, m)
@@ -647,42 +597,31 @@ func (w *Base) createGroup(
 }
 
 // startGroupTimeout calls the group off if it is still running once the timeout
-// is up. It is detached from ctx for the same reason a job handler is: it
-// outlives the call that asked for the job.
+// is up. Its task is the group's timeout task, canceled once the group
+// finishes or is called off. It is detached from ctx for the same reason a job
+// handler is: it outlives the call that asked for the job.
 func (w *Base) startGroupTimeout(ctx context.Context, group *jobcontext.Group, timeout time.Duration) {
-	timeoutCtx := context.WithoutCancel(ctx)
-	stop := make(chan struct{})
-	group.SetTimeout(func() { close(stop) })
-
-	w.TaskManager().CreateTask(timeoutCtx, "group_timeout", func(ctx context.Context) {
-		expired := false
-		tasks.Await(func() {
-			timer := time.NewTimer(timeout)
-			defer timer.Stop()
-			select {
-			case <-stop:
-			case <-timer.C:
-				expired = true
-			}
-		})
-		if expired {
-			w.CancelJobGroup(ctx, group.JobID, "timeout")
+	task := w.TaskManager().CreateTask(context.WithoutCancel(ctx), "group_timeout", func(ctx context.Context) {
+		if tasks.Sleep(ctx, timeout) != nil {
+			return
 		}
+		w.CancelJobGroup(ctx, group.JobID, "timeout")
 	})
+	group.SetTimeoutTask(task)
 }
 
 // waitWorkersReady waits for every named worker to be registered, for at most
-// timeout when one is given.
+// timeout when one is given: an event per worker, set when it is ready, all
+// waited for together.
 func (w *Base) waitWorkersReady(ctx context.Context, workerNames []string, timeout time.Duration) error {
 	reg := w.WorkerRegistry()
 	if reg == nil {
 		return fmt.Errorf("worker %q: %w", w.name, ErrNoRegistry)
 	}
 
-	ready := make([]chan struct{}, 0, len(workerNames))
+	waits := make([]*tasks.Task, 0, len(workerNames))
 	for _, workerName := range workerNames {
-		ch := make(chan struct{})
-		var once sync.Once
+		ready := &tasks.Event{}
 
 		w.mu.Lock()
 		w.readySeq++
@@ -691,34 +630,24 @@ func (w *Base) waitWorkersReady(ctx context.Context, workerNames []string, timeo
 		w.mu.Unlock()
 
 		reg.Watch(ctx, workerName, key, func(context.Context, registry.WorkerReadyData) {
-			once.Do(func() { close(ch) })
+			ready.Set()
 		})
-		ready = append(ready, ch)
+		waits = append(waits, w.TaskManager().CreateTask(ctx, "ready_wait", func(ctx context.Context) {
+			ready.Wait(ctx, tasks.Current())
+		}))
 	}
 
-	var deadline <-chan time.Time
-	if timeout > 0 {
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-		deadline = timer.C
+	if tasks.Wait(ctx, timeout, waits...) {
+		return nil
 	}
-
-	// Waited for off the loop of the task asking, if it is one.
-	var err error
-	tasks.Await(func() {
-		for _, ch := range ready {
-			select {
-			case <-ch:
-			case <-deadline:
-				err = fmt.Errorf("%w: workers not ready within timeout", jobcontext.ErrGroup)
-				return
-			case <-ctx.Done():
-				err = ctx.Err()
-				return
-			}
-		}
-	})
-	return err
+	// Given up on, the waits are canceled with it.
+	for _, task := range waits {
+		_ = w.TaskManager().CancelTask(context.WithoutCancel(ctx), task, 0)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: workers not ready within timeout", jobcontext.ErrGroup)
 }
 
 // reportGroupEvent hands an event to whoever is watching the group it belongs
@@ -756,7 +685,9 @@ func (w *Base) trackGroupResponse(ctx context.Context, jobID, source string, res
 		return
 	}
 
-	group.CancelTimeout()
+	if task := group.TimeoutTask(); task != nil {
+		_ = w.TaskManager().CancelTask(ctx, task, 0)
+	}
 	result := jobcontext.GroupResponse{JobID: jobID, Responses: group.Responses()}
 	w.self.OnJobCompleted(ctx, result)
 	w.Call(ctx, EventJobCompleted, w.self, result)
@@ -833,10 +764,10 @@ func (w *Base) activeJobIDs() []string {
 }
 
 // takeRunningJobs hands over the handlers still running and forgets them.
-func (w *Base) takeRunningJobs() []*runningJob {
+func (w *Base) takeRunningJobs() []*tasks.Task {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	out := make([]*runningJob, 0, len(w.jobHandlers))
+	out := make([]*tasks.Task, 0, len(w.jobHandlers))
 	for id, running := range w.jobHandlers {
 		out = append(out, running)
 		delete(w.jobHandlers, id)

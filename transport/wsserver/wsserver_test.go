@@ -29,6 +29,7 @@ import (
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/workers"
 )
@@ -1777,4 +1778,49 @@ func TestAnExpiredCloseTimeoutStillSendsTheClose(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("the client never saw the session close")
 	}
+}
+
+// TestCancelingTheReceiveTaskLeavesTheConnectionOpen checks a receive task that
+// is canceled, as every task left on a session's loop is when the loop shuts
+// down, does not close the connection: the close may still be on its way out,
+// and the client would see the connection drop instead.
+func TestCancelingTheReceiveTaskLeavesTheConnectionOpen(t *testing.T) {
+	t.Parallel()
+	c := dial(t, &testSerializer{}, params())
+	c.ready(t)
+	go func() {
+		for {
+			if _, _, err := c.client.Read(context.Background()); err != nil {
+				return
+			}
+		}
+	}()
+
+	in, ok := c.tr.Input().(*wsserver.InputTransport)
+	if !ok {
+		t.Fatalf("the input is a %T, want the transport's own", c.tr.Input())
+	}
+	var receive *tasks.Task
+	for _, task := range in.TaskManager().CurrentTasks() {
+		if strings.HasSuffix(task.Name(), "receive_messages") {
+			receive = task
+		}
+	}
+	if receive == nil {
+		t.Fatal("no receive task is running")
+	}
+	receive.Cancel()
+	select {
+	case <-receive.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the receive task did not end when canceled")
+	}
+
+	// The server answers a ping only while the connection is open and read.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := c.client.Ping(ctx); err != nil {
+		t.Errorf("the connection did not survive the receive task's cancel: %v", err)
+	}
+	c.shutdown(t)
 }

@@ -2,9 +2,12 @@ package tasks_test
 
 import (
 	"context"
+	"log/slog"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/tasks"
@@ -121,42 +124,221 @@ func TestSameNameTasksAreTrackedIndependently(t *testing.T) {
 }
 
 // CancelTask does not swallow the caller's own cancellation: a caller canceled
-// while it waits for a child that is slow to die gives the wait up.
-func TestCancelTaskGivesUpWhenItsCallerIsCanceled(t *testing.T) {
+// while it waits in CancelTask has to die.
+//
+// Canceling a task that waits for a child cancels the child as well, which is
+// what ends a cleanup that outlives a single cancel. The child having finished
+// by the time the caller has is checked here on top of the scenario.
+func TestCancelTaskDoesNotSwallowItsCallersCancellation(t *testing.T) {
 	for name, newManager := range managers() {
 		t.Run(name, func(t *testing.T) {
-			m := newManager()
-			childStarted := make(chan struct{})
-			releaseChild := make(chan struct{})
-			child := m.CreateTask(t.Context(), "slow_dying_child", func(ctx context.Context) {
-				close(childStarted)
-				tasks.Await(func() { <-ctx.Done() })
-				// Cleanup that outlives the cancel: a close handshake, or a send
-				// blocked on a dead socket.
-				tasks.Await(func() { <-releaseChild })
-			})
-			await(t, childStarted, "the child to start")
+			synctest.Test(t, func(t *testing.T) {
+				m := newManager()
+				defer m.EventLoop().Close()
+				var childStarted, releaseChildCleanup tasks.Event
+				child := m.CreateTask(t.Context(), "slow_dying_child", func(ctx context.Context) {
+					cur := tasks.Current()
+					childStarted.Set()
+					var never tasks.Event
+					never.Wait(ctx, cur)
+					// Cleanup that outlives a single cancel: a close handshake,
+					// or a send blocked on a dead socket.
+					releaseChildCleanup.Wait(context.WithoutCancel(ctx), cur)
+				})
+				childStarted.Wait(t.Context(), nil)
 
-			var resumed atomic.Bool
-			waiting := make(chan struct{})
-			caller := m.CreateTask(t.Context(), "caller", func(ctx context.Context) {
-				close(waiting)
-				if err := m.CancelTask(ctx, child, 0); err != nil {
-					return
+				var resumed atomic.Bool
+				caller := m.CreateTask(t.Context(), "caller", func(ctx context.Context) {
+					if err := m.CancelTask(ctx, child, 0); err != nil {
+						return
+					}
+					resumed.Store(true)
+				})
+				// The caller is suspended in CancelTask.
+				synctest.Wait()
+				// The caller is canceled, not the child.
+				caller.Cancel()
+				synctest.Wait()
+
+				if !finished(caller) {
+					t.Error("CancelTask swallowed its caller's cancellation: the caller is still waiting")
 				}
-				resumed.Store(true)
+				if resumed.Load() {
+					t.Error("CancelTask swallowed its caller's cancellation: the caller carried on")
+				}
+				if !finished(child) {
+					t.Error("the cancel of the caller did not reach the child it was waiting for")
+				}
+				releaseChildCleanup.Set()
+				await(t, child.Done(), "the child")
+				await(t, caller.Done(), "the caller")
 			})
-			await(t, waiting, "the caller to start")
-			time.Sleep(50 * time.Millisecond)
+		})
+	}
+}
 
-			// The caller is canceled, not the child.
-			caller.Cancel()
-			await(t, caller.Done(), "the canceled caller to finish")
-			if resumed.Load() {
-				t.Error("CancelTask swallowed its caller's cancellation: the caller carried on")
-			}
-			close(releaseChild)
-			await(t, child.Done(), "the child")
+// finished reports whether task has finished.
+func finished(task *tasks.Task) bool {
+	select {
+	case <-task.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// warnings collects what is logged at warning level for the rest of the test.
+func warnings(t *testing.T) func() []string {
+	t.Helper()
+	h := &warningHandler{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return func() []string {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return slices.Clone(h.msgs)
+	}
+}
+
+type warningHandler struct {
+	mu   sync.Mutex
+	msgs []string
+}
+
+func (h *warningHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (h *warningHandler) WithAttrs([]slog.Attr) slog.Handler           { return h }
+func (h *warningHandler) WithGroup(string) slog.Handler                { return h }
+func (h *warningHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.msgs = append(h.msgs, r.Message)
+	return nil
+}
+
+// A task still running when the timeout of CancelTask elapses is canceled a
+// second time, which ends a cleanup the first cancel left it in, and CancelTask
+// returns once it has finished.
+func TestCancelTaskCancelsAgainWhenItsTimeoutElapses(t *testing.T) {
+	for name, newManager := range managers() {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logged := warnings(t)
+				m := newManager()
+				defer m.EventLoop().Close()
+				var started tasks.Event
+				var cancels atomic.Int32
+				child := m.CreateTask(t.Context(), "stuck_in_cleanup", func(ctx context.Context) {
+					cur := tasks.Current()
+					started.Set()
+					var never tasks.Event
+					never.Wait(ctx, cur)
+					cancels.Add(1)
+					if !never.Wait(context.WithoutCancel(ctx), cur) {
+						cancels.Add(1)
+					}
+				})
+				started.Wait(t.Context(), nil)
+
+				var childFinished atomic.Bool
+				caller := m.CreateTask(t.Context(), "caller", func(ctx context.Context) {
+					if err := m.CancelTask(ctx, child, 50*time.Millisecond); err != nil {
+						t.Errorf("CancelTask: %v", err)
+					}
+					childFinished.Store(finished(child))
+				})
+				await(t, caller.Done(), "the caller")
+				if !childFinished.Load() {
+					t.Error("CancelTask returned before the task had finished")
+				}
+				if n := cancels.Load(); n != 2 {
+					t.Errorf("the task was canceled %d times, want 2", n)
+				}
+				if got, want := logged(), []string{"timed out waiting for task to cancel"}; !slices.Equal(got, want) {
+					t.Errorf("logged %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+// WaitCanceled sends no cancel of its own: a task canceled once and waited for
+// with it is left to finish its cleanup.
+func TestWaitCanceledSendsNoSecondCancel(t *testing.T) {
+	for name, newManager := range managers() {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newManager()
+				defer m.EventLoop().Close()
+				var started, cleanup tasks.Event
+				var cleanedUp atomic.Bool
+				child := m.CreateTask(t.Context(), "cleans_up", func(ctx context.Context) {
+					cur := tasks.Current()
+					started.Set()
+					var never tasks.Event
+					never.Wait(ctx, cur)
+					cleanedUp.Store(cleanup.Wait(context.WithoutCancel(ctx), cur))
+				})
+				started.Wait(t.Context(), nil)
+
+				child.Cancel()
+				caller := m.CreateTask(t.Context(), "caller", func(ctx context.Context) {
+					if err := m.WaitCanceled(ctx, child, 0); err != nil {
+						t.Errorf("WaitCanceled: %v", err)
+					}
+				})
+				synctest.Wait()
+				if finished(child) || finished(caller) {
+					t.Fatal("the task did not stay in its cleanup")
+				}
+				cleanup.Set()
+				await(t, caller.Done(), "the caller")
+				if !cleanedUp.Load() {
+					t.Error("the cleanup of the task was cut short by a second cancel")
+				}
+			})
+		})
+	}
+}
+
+// CancelTask goes on waiting, past its timeout, for a task that carries on
+// through every cancel.
+func TestCancelTaskWaitsForATaskThatSwallowsEveryCancel(t *testing.T) {
+	for name, newManager := range managers() {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newManager()
+				defer m.EventLoop().Close()
+				var started, release tasks.Event
+				var swallowed atomic.Int32
+				child := m.CreateTask(t.Context(), "swallows_cancels", func(ctx context.Context) {
+					cur := tasks.Current()
+					started.Set()
+					for !release.Wait(context.WithoutCancel(ctx), cur) {
+						swallowed.Add(1)
+					}
+				})
+				started.Wait(t.Context(), nil)
+
+				caller := m.CreateTask(t.Context(), "caller", func(ctx context.Context) {
+					if err := m.CancelTask(ctx, child, 50*time.Millisecond); err != nil {
+						t.Errorf("CancelTask: %v", err)
+					}
+				})
+				time.Sleep(300 * time.Millisecond)
+				synctest.Wait()
+				if finished(caller) {
+					t.Error("CancelTask returned while the task was still running")
+				}
+				if n := swallowed.Load(); n != 2 {
+					t.Errorf("the task was canceled %d times, want 2", n)
+				}
+				release.Set()
+				await(t, caller.Done(), "the caller")
+				if !finished(child) {
+					t.Error("CancelTask returned before the task had finished")
+				}
+			})
 		})
 	}
 }
@@ -245,30 +427,6 @@ func TestCancelingTheRunningTaskIsIgnored(t *testing.T) {
 			if canceled.Load() {
 				t.Fatal("the task was canceled by its own request")
 			}
-		})
-	}
-}
-
-func TestCancelTaskGivesUpAfterItsTimeout(t *testing.T) {
-	for name, newManager := range managers() {
-		t.Run(name, func(t *testing.T) {
-			m := newManager()
-			release := make(chan struct{})
-			started := make(chan struct{})
-			task := m.CreateTask(t.Context(), "ignores_cancel", func(context.Context) {
-				close(started)
-				tasks.Await(func() { <-release })
-			})
-			await(t, started, "the task to start")
-			begin := time.Now()
-			if err := m.CancelTask(t.Context(), task, 30*time.Millisecond); err != nil {
-				t.Fatalf("CancelTask: %v", err)
-			}
-			if waited := time.Since(begin); waited > 2*time.Second {
-				t.Fatalf("CancelTask waited %v for a task that ignores its cancel", waited)
-			}
-			close(release)
-			await(t, task.Done(), "the task")
 		})
 	}
 }

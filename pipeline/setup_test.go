@@ -130,11 +130,11 @@ func TestSetupFailuresAreReported(t *testing.T) {
 // connects does not.
 type setupBlocker struct {
 	*processor.Base
-	release chan struct{}
+	block tasks.Event
 }
 
 func newSetupBlocker() *setupBlocker {
-	b := &setupBlocker{release: make(chan struct{})}
+	b := &setupBlocker{}
 	b.Base = processor.New("SetupBlocker", b)
 	return b
 }
@@ -143,7 +143,9 @@ func (b *setupBlocker) Setup(ctx context.Context, s processor.Setup) error {
 	if err := b.Base.Setup(ctx, s); err != nil {
 		return err
 	}
-	tasks.Await(func() { <-b.release })
+	if !b.block.Wait(ctx, tasks.Current()) {
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -196,7 +198,6 @@ func (c *cleanupRecorder) wasCleaned() bool {
 func TestSetupNeverFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		blocker := newSetupBlocker()
-		defer close(blocker.release)
 
 		task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
 			SetupTimeout:  100 * time.Millisecond,
@@ -227,7 +228,6 @@ func TestSetupNeverFinishes(t *testing.T) {
 func TestSetupTimeoutStillCleansTheRestUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		blocker := newSetupBlocker()
-		defer close(blocker.release)
 		recorder := newCleanupRecorder()
 
 		task := pipeline.NewWorker(
@@ -251,11 +251,11 @@ func TestSetupTimeoutStillCleansTheRestUp(t *testing.T) {
 // reaches the end of the pipeline.
 type startHolder struct {
 	*processor.Base
-	release chan struct{}
+	block tasks.Event
 }
 
 func newStartHolder() *startHolder {
-	h := &startHolder{release: make(chan struct{})}
+	h := &startHolder{}
 	h.Base = processor.New("StartHolder", h)
 	return h
 }
@@ -265,7 +265,9 @@ func (h *startHolder) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		return err
 	}
 	if _, ok := f.(*frames.StartFrame); ok {
-		tasks.Await(func() { <-h.release })
+		if !h.block.Wait(ctx, tasks.Current()) {
+			return ctx.Err()
+		}
 	}
 	return h.PushFrame(ctx, f, dir)
 }
@@ -276,7 +278,6 @@ func (h *startHolder) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 func TestStartFrameNeverReachesSink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		holder := newStartHolder()
-		defer close(holder.release)
 
 		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
 			StartTimeout:  100 * time.Millisecond,
@@ -315,7 +316,6 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 func TestFlushBeforeAStartThatNeverComesGivesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		holder := newStartHolder()
-		defer close(holder.release)
 
 		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
 			StartTimeout:  100 * time.Millisecond,

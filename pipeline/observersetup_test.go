@@ -3,6 +3,7 @@ package pipeline_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -21,7 +22,7 @@ var errNoSink = errors.New("no sink")
 // settingUpObserver is set up by the worker it watches. Its setup waits for
 // release, or for its context to end, and then fails with err when that is set.
 type settingUpObserver struct {
-	release chan struct{}
+	release tasks.Event
 	err     error
 
 	mu       sync.Mutex
@@ -35,9 +36,9 @@ type settingUpObserver struct {
 }
 
 func newSettingUpObserver(hold bool) *settingUpObserver {
-	o := &settingUpObserver{release: make(chan struct{})}
+	o := &settingUpObserver{}
 	if !hold {
-		close(o.release)
+		o.release.Set()
 	}
 	return o
 }
@@ -47,9 +48,7 @@ func (o *settingUpObserver) Setup(ctx context.Context, tm *tasks.Manager) error 
 	o.calls++
 	o.tm = tm
 	o.mu.Unlock()
-	select {
-	case <-o.release:
-	case <-ctx.Done():
+	if !o.release.Wait(ctx, tasks.Current()) {
 		o.mu.Lock()
 		o.canceled = true
 		o.mu.Unlock()
@@ -108,7 +107,7 @@ func TestObserversAreSetUpBeforeThePipelineReportsToThem(t *testing.T) {
 func TestAnObserverBlockingItsSetupTimesTheSetupOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newSettingUpObserver(true)
-		defer close(o.release)
+		defer o.release.Set()
 		recorder := newStartRecorder(time.Now(), 0)
 		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
 			Observers:    []processor.Observer{o},
@@ -163,6 +162,67 @@ func TestAnObserverFailingItsSetupEndsTheRun(t *testing.T) {
 		if _, ok := recorder.startedAt(); ok {
 			t.Error("the pipeline started though an observer failed to set up")
 		}
-		mustBeStopped(t, w)
+		if !w.HasFinished() {
+			t.Error("HasFinished() = false after the run returned, want true")
+		}
+	})
+}
+
+// orderedSetupObserver blocks in its setup until it is told to stop, racing
+// that against tasks woken one by another, and records the order they ran in.
+type orderedSetupObserver struct {
+	*settingUpObserver
+	order []string
+	wg    sync.WaitGroup
+}
+
+func (o *orderedSetupObserver) Setup(ctx context.Context, tm *tasks.Manager) error {
+	names := []string{"X", "Y", "Z"}
+	evs := make([]tasks.Event, len(names))
+	spawn := func(fn func(ctx context.Context, task *tasks.Task)) {
+		o.wg.Add(1)
+		tm.CreateTask(context.WithoutCancel(ctx), "test", func(ctx context.Context) {
+			defer o.wg.Done()
+			fn(ctx, tasks.Current())
+		})
+	}
+	for i, name := range names {
+		spawn(func(ctx context.Context, task *tasks.Task) {
+			evs[i].Wait(ctx, task)
+			o.order = append(o.order, name)
+			if i+1 < len(evs) {
+				evs[i+1].Set()
+			}
+		})
+	}
+	spawn(func(_ context.Context, task *tasks.Task) {
+		task.Yield()
+		task.Yield()
+		// Holding the loop while the setup timeout comes due.
+		time.Sleep(30 * time.Millisecond)
+		evs[0].Set()
+		o.order = append(o.order, "H")
+	})
+	var never tasks.Event
+	never.Wait(ctx, tasks.Current())
+	o.order = append(o.order, "setup stopped")
+	return ctx.Err()
+}
+
+// The setup timeout is one of the loop's: due while another task holds the
+// loop, it is observed where the iteration ends, and the setup it stops runs in
+// the turn after, behind the tasks made ready before it.
+func TestTheSetupTimeoutIsObservedWhereTheIterationEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := &orderedSetupObserver{settingUpObserver: newSettingUpObserver(true)}
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
+			Observers:    []processor.Observer{o},
+			SetupTimeout: 10 * time.Millisecond,
+		})
+		waitDoneWithin(t, runTask(t, w), 5*time.Second)
+		o.wg.Wait()
+		if got, want := strings.Join(o.order, ","), "H,X,Y,setup stopped,Z"; got != want {
+			t.Errorf("ran in order %q, want %q", got, want)
+		}
 	})
 }

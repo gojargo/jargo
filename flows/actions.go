@@ -80,8 +80,9 @@ type actionManager struct {
 	// ongoing counts the actions that have been started and not yet finished.
 	// Waiting for it to reach zero is how one action waits for the last.
 	ongoing int
-	// finished is closed while no action is ongoing.
-	finished chan struct{}
+	// finished is set once the last ongoing action has finished, and cleared
+	// when the first of a new batch starts.
+	finished tasks.Event
 	// deferred are the post-actions of a node that waits for the user, held back
 	// until the assistant's first turn at that node is over.
 	deferred []ActionConfig
@@ -95,9 +96,6 @@ func newActionManager(worker Worker, fm *FlowManager) *actionManager {
 		fm:     fm,
 		names:  make(map[string]ActionHandler, 3),
 	}
-	am.finished = make(chan struct{})
-	close(am.finished)
-
 	// register only fails on a nil handler, and these three are method values
 	// on am, so none of them can be.
 	_ = am.register(actionTTSSay, am.handleTTSSay)
@@ -278,19 +276,10 @@ func (am *actionManager) waitForOngoing(ctx context.Context, previous, upcoming 
 		return nil
 	}
 
-	am.mu.Lock()
-	finished := am.finished
-	am.mu.Unlock()
-	// Waited for off the loop: what finishes the actions runs on the session.
-	var err error
-	tasks.Await(func() {
-		select {
-		case <-finished:
-		case <-ctx.Done():
-			err = ctx.Err()
-		}
-	})
-	return err
+	if !am.finished.Wait(ctx, tasks.Current()) {
+		return ctx.Err()
+	}
+	return nil
 }
 
 // scheduleDeferredPostActions holds a node's post-actions back until the
@@ -328,7 +317,7 @@ func (am *actionManager) startAction() {
 	am.mu.Lock()
 	am.ongoing++
 	if am.ongoing == 1 {
-		am.finished = make(chan struct{})
+		am.finished.Clear()
 	}
 	am.mu.Unlock()
 }
@@ -337,11 +326,9 @@ func (am *actionManager) startAction() {
 // last of them.
 func (am *actionManager) finishAction() {
 	am.mu.Lock()
-	if am.ongoing > 0 {
-		am.ongoing--
-		if am.ongoing == 0 {
-			close(am.finished)
-		}
+	am.ongoing = max(0, am.ongoing-1)
+	if am.ongoing == 0 {
+		am.finished.Set()
 	}
 	am.mu.Unlock()
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // errFakeClosed is what a fake stream's Recv returns once it is closed.
@@ -26,6 +27,17 @@ type fakeStream struct {
 	in          chan []byte
 	done        chan struct{}
 	closeOnce   sync.Once
+	// audioStartGate, when set, holds the send that opens the user's audio
+	// until it is closed.
+	audioStartGate chan struct{}
+}
+
+// holdAudioStart holds the send that opens the user's audio until gate is
+// closed.
+func (f *fakeStream) holdAudioStart(gate chan struct{}) {
+	f.mu.Lock()
+	f.audioStartGate = gate
+	f.mu.Unlock()
 }
 
 func newFakeStream() *fakeStream {
@@ -39,16 +51,23 @@ func (f *fakeStream) Send(_ context.Context, data []byte) error {
 	}
 	f.mu.Lock()
 	f.sent = append(f.sent, m)
+	gate := f.audioStartGate
 	f.mu.Unlock()
+	envelope, _ := m["event"].(map[string]any)
+	if start, _ := envelope["contentStart"].(map[string]any); gate != nil && start["type"] == "AUDIO" {
+		<-gate
+	}
 	return nil
 }
 
-func (f *fakeStream) Recv() ([]byte, error) {
+func (f *fakeStream) Recv(ctx context.Context) ([]byte, error) {
 	select {
 	case data := <-f.in:
 		return data, nil
 	case <-f.done:
 		return nil, errFakeClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
@@ -227,12 +246,18 @@ func newHarness(t *testing.T, cfg Config) *harness {
 	h.up.Link(h.s)
 	h.s.Link(h.down)
 	ctx := context.Background()
+	// The service's tasks take turns on a loop, as they do in a pipeline.
+	loop := tasks.New(tasks.Config{})
 	if err := h.s.Setup(ctx, processor.Setup{
 		Clock: clock.NewSystem(), EnableMetrics: true, EnableUsageMetrics: true,
+		TaskManager: tasks.NewManager(loop),
 	}); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
-	t.Cleanup(func() { _ = h.s.Cleanup(ctx) })
+	t.Cleanup(func() {
+		_ = h.s.Cleanup(ctx)
+		loop.Close()
+	})
 	return h
 }
 

@@ -3,10 +3,14 @@ package jobcontext_test
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/pipeline/jobcontext"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // These cover the contract the worker running a group depends on.
@@ -237,5 +241,65 @@ func TestAJobIsCancellableUnlessTheRequestSaysOtherwise(t *testing.T) {
 	}
 	if !newGroup().Cancellable {
 		t.Error("a new group is not cancellable")
+	}
+}
+
+// A task waiting on a group is woken by the task that finishes it, or reports
+// to it, ahead of a task made ready after that: it waits as a task waiting on
+// an event of the session's does, not as one waiting on the network.
+func TestATaskWaitingOnAGroupIsWokenInTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wait func(ctx context.Context, g *jobcontext.Group) bool
+		wake func(g *jobcontext.Group)
+	}{
+		{
+			name: "Wait",
+			wait: func(ctx context.Context, g *jobcontext.Group) bool { return g.Wait(ctx) == nil },
+			wake: func(g *jobcontext.Group) { g.Complete() },
+		},
+		{
+			name: "NextEvent",
+			wait: func(ctx context.Context, g *jobcontext.Group) bool {
+				_, ok := g.NextEvent(ctx)
+				return ok
+			},
+			wake: func(g *jobcontext.Group) { g.Report(jobcontext.GroupEvent{Type: jobcontext.EventUpdate}) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				loop := tasks.New(tasks.Config{})
+				defer loop.Close()
+				tm := tasks.NewManager(loop)
+				g := newGroup()
+
+				var mu sync.Mutex
+				var order []string
+				note := func(s string) {
+					mu.Lock()
+					defer mu.Unlock()
+					order = append(order, s)
+				}
+
+				tm.CreateTask(t.Context(), "waiter", func(ctx context.Context) {
+					if tc.wait(ctx, g) {
+						note("waiter")
+					}
+				})
+				synctest.Wait()
+				tm.CreateTask(t.Context(), "waker", func(context.Context) {
+					tc.wake(g)
+					tm.CreateTask(t.Context(), "later", func(context.Context) { note("later") })
+				})
+				synctest.Wait()
+
+				mu.Lock()
+				defer mu.Unlock()
+				if want := []string{"waiter", "later"}; !slices.Equal(order, want) {
+					t.Errorf("ran %v, want %v", order, want)
+				}
+			})
+		})
 	}
 }
