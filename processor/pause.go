@@ -2,7 +2,6 @@ package processor
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -183,10 +182,7 @@ func (b *Base) PauseProcessingAllFramesUntil(ready func(ctx context.Context), ti
 // watchUntilReady waits for ready, bounded by timeout, then lifts the pause. A
 // canceled watcher leaves lifting it to whoever canceled it.
 func (b *Base) watchUntilReady(ctx context.Context, ready func(ctx context.Context), timeout time.Duration) {
-	readyCtx, cancel := context.WithTimeout(ctx, timeout)
-	ready(readyCtx)
-	timedOut := errors.Is(readyCtx.Err(), context.DeadlineExceeded)
-	cancel()
+	timedOut := tasks.WaitFor(ctx, timeout, ready)
 	if ctx.Err() != nil {
 		return
 	}

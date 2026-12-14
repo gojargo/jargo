@@ -417,8 +417,9 @@ type parking struct {
 	// to report one. The cancel stays for the task's next wait.
 	shielded bool
 
-	// cancels is how many cancels the task had been sent when the wait began.
-	cancels int
+	// signals is how many cancels and timeouts the task had been sent when
+	// the wait began.
+	signals int
 	// interrupt is closed by the cancel that ends the wait of a task that
 	// blocks plainly.
 	interrupt chan struct{}
@@ -433,7 +434,7 @@ type parking struct {
 // cancels the future a task with a pending cancel starts to wait on.
 func (t *Task) begin(p *parking) (canceledNow bool) {
 	t.pmu.Lock()
-	p.cancels = t.cancels
+	p.signals = t.cancels + t.timeouts
 	pending := t.mustCancel && !p.shielded
 	if pending {
 		t.mustCancel = false
@@ -472,15 +473,16 @@ func (t *Task) end(p *parking) (canceledNow bool) {
 	return pending
 }
 
-// passedOn reports whether p's context ended because t was canceled during the
-// wait, a cancel the wait passes on to the tasks it is for rather than ending.
+// passedOn reports whether p's context ended because t was canceled, or timed
+// out, during the wait: the wait passes that on to the tasks it is for rather
+// than ending.
 func (t *Task) passedOn(p *parking) bool {
 	if p.forward == nil {
 		return false
 	}
 	t.pmu.Lock()
 	defer t.pmu.Unlock()
-	return t.cancels > p.cancels
+	return t.cancels+t.timeouts > p.signals
 }
 
 func (t *Task) setMustCancel() {

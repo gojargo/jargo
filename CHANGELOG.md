@@ -29,6 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whether the task was still running, `Task.Canceling` counts the cancels a task
   has been sent, and `Manager.WaitCanceled` waits like `CancelTask` for a task
   already canceled.
+- The timeout of a pipeline's setup and of `PauseProcessingAllFramesUntil` is
+  one of the loop's, observed where an iteration ends, rather than the deadline
+  of a context, which was noticed whenever it passed. `tasks.WaitFor` runs a
+  function on the calling task under such a timeout.
 - **Breaking:** the workers of a runner take turns on one loop. A pipeline
   worker built with no `TaskManager` now runs its session on the runner's task
   manager when the runner runs it, as a bus-only worker already did, instead of

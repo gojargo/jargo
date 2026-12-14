@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -597,4 +598,89 @@ func TestTheTimeoutOfAWaitForATaskCancelsIt(t *testing.T) {
 		})
 		o.want("H,X,Y,T canceled,Z,W timeout, T done,Q")
 	})
+}
+
+// asyncio: wait_for(coroutine, timeout) runs the coroutine in the caller's
+// task. Its timeout is observed where the iteration ends and ends the wait the
+// coroutine is in, so the caller runs in the turn after. A wait for another
+// task passes the timeout on to that task as a cancel and ends once it has
+// finished.
+func TestTheTimeoutOfAWaitForEndsTheWaitItsFunctionIsIn(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		onTask     bool
+	}{
+		{"on an event", "ready runs,H,X,Y,ready canceled,W timeout,Z,Q", false},
+		{"on a task", "ready runs,H,X,Y,T canceled,Z,ready canceled,W timeout,Q", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				o := newOrderTest(t)
+				o.build(func() {
+					start := o.chain("X", "Y", "Z", "Q")
+					var never tasks.Event
+					var awaited *tasks.Task
+					if tc.onTask {
+						awaited = o.spawn(func(ctx context.Context, task *tasks.Task) {
+							never.Wait(ctx, task)
+							o.rec.add("T canceled")
+						})
+					}
+					o.spawn(func(ctx context.Context, task *tasks.Task) {
+						timedOut := tasks.WaitFor(ctx, 10*time.Millisecond, func(ctx context.Context) {
+							o.rec.add("ready runs")
+							if awaited != nil {
+								_ = awaited.Wait(ctx)
+							} else {
+								never.Wait(ctx, task)
+							}
+							o.rec.add("ready canceled")
+						})
+						if !timedOut {
+							t.Error("WaitFor reported no timeout")
+						}
+						o.rec.add("W timeout")
+					})
+					o.spawn(func(_ context.Context, task *tasks.Task) {
+						task.Yield()
+						task.Yield()
+						// Holding the loop while the timeout comes due.
+						time.Sleep(30 * time.Millisecond)
+						start.Set()
+						o.rec.add("H")
+					})
+				})
+				o.want(tc.want)
+			})
+		})
+	}
+}
+
+// A WaitFor whose function returns in time reports no timeout, with or without
+// a loop.
+func TestAWaitForThatReturnsInTimeDoesNotTimeOut(t *testing.T) {
+	for name, newManager := range managers() {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := newManager()
+				defer m.EventLoop().Close()
+				var inTime, late atomic.Bool
+				task := m.CreateTask(t.Context(), "waits", func(ctx context.Context) {
+					inTime.Store(!tasks.WaitFor(ctx, time.Second, func(ctx context.Context) {
+						_ = tasks.Sleep(ctx, time.Millisecond)
+					}))
+					late.Store(tasks.WaitFor(ctx, time.Second, func(ctx context.Context) {
+						_ = tasks.Sleep(ctx, time.Hour)
+					}))
+				})
+				await(t, task.Done(), "the task")
+				if !inTime.Load() {
+					t.Error("a function that returned in time was reported as timed out")
+				}
+				if !late.Load() {
+					t.Error("a function that outlasted the timeout was not reported")
+				}
+			})
+		})
+	}
 }

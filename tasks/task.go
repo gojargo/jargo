@@ -32,8 +32,9 @@ type Task struct {
 	pmu sync.Mutex
 	// parked is the wait the task is in, if any.
 	parked *parking
-	// cancels counts the times the task has been asked to cancel.
-	cancels int
+	// cancels counts the times the task has been asked to cancel, and
+	// timeouts the times a [WaitFor] it runs has timed out.
+	cancels, timeouts int
 	// mustCancel says a cancel has been asked for that no wait has been ended
 	// by yet: it ends the next one.
 	mustCancel bool
@@ -147,6 +148,27 @@ func (t *Task) deliver(p *parking) bool {
 		return false
 	}
 	return true
+}
+
+// timeOut ends the wait t is in, as a cancel does, for a [WaitFor] that has
+// timed out. end ends the context that wait was given. A task that is in no
+// wait learns of the timeout from that context alone.
+func (t *Task) timeOut(end func()) {
+	if t == nil {
+		end()
+		return
+	}
+	t.pmu.Lock()
+	t.timeouts++
+	p := t.parked
+	if p != nil && p.forward == nil && !p.shielded {
+		t.parked = nil
+	}
+	t.pmu.Unlock()
+	end()
+	if p != nil {
+		t.deliver(p)
+	}
 }
 
 // Canceling is how many times the task has been asked to cancel. A caller
@@ -356,6 +378,42 @@ func Sleep(ctx context.Context, d time.Duration) error {
 		return canceledErr(ctx)
 	}
 	return nil
+}
+
+// WaitFor runs fn on the calling task and reports whether it took longer than
+// timeout. It is asyncio.wait_for on a coroutine: when the timeout elapses, the
+// wait fn is in is ended the way a cancel of the task would end it, and the
+// context fn was given ends. fn returns when it notices, and WaitFor then
+// does. A timeout of zero or less runs fn without a bound.
+//
+// The timeout is observed where the loop's iteration ends, as asyncio fires its
+// due timers, and the task is ready again in the turn after.
+func WaitFor(ctx context.Context, timeout time.Duration, fn func(ctx context.Context)) (timedOut bool) {
+	fnCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if timeout <= 0 {
+		fn(fnCtx)
+		return false
+	}
+	cur := Current()
+	var expired, over atomic.Bool
+	expire := func() {
+		if !over.Load() {
+			expired.Store(true)
+			cur.timeOut(cancel)
+		}
+	}
+	timer := time.AfterFunc(timeout, func() {
+		if l := cur.Loop(); l != nil {
+			l.enqueueTimerCallback(expire)
+			return
+		}
+		expire()
+	})
+	fn(fnCtx)
+	over.Store(true)
+	timer.Stop()
+	return expired.Load()
 }
 
 // Gather runs every fn as a task beside the calling one and returns once they

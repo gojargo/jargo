@@ -3,6 +3,7 @@ package processor_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -440,5 +441,66 @@ func TestPauseUntilReadyWaitsOnTheWatcherTask(t *testing.T) {
 		if name := <-ran; !strings.HasSuffix(name, "pause_watcher") {
 			t.Errorf("ready ran on task %q, want the processor's pause watcher", name)
 		}
+	})
+}
+
+// The timeout of the hold is one of the loop's: due while another task holds
+// the loop, it is observed where the iteration ends, and the watcher runs in
+// the turn after, behind the tasks made ready before it.
+func TestPauseUntilReadyTimesOutWhereTheIterationEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		loop := tasks.New(tasks.Config{})
+		defer loop.Close()
+		manager := tasks.NewManager(loop)
+		e := newEcho()
+		if err := e.Setup(t.Context(), processor.Setup{Clock: clock.NewSystem(), TaskManager: manager}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = e.Cleanup(context.Background()) }()
+
+		var order []string
+		var wg sync.WaitGroup
+		spawn := func(fn func(ctx context.Context, task *tasks.Task)) {
+			wg.Add(1)
+			manager.CreateTask(t.Context(), "test", func(ctx context.Context) {
+				defer wg.Done()
+				fn(ctx, tasks.Current())
+			})
+		}
+		loop.Run(func() {
+			// X wakes Y, Y wakes Z: where the watcher lands among them is the
+			// turn it was made ready in.
+			names := []string{"X", "Y", "Z"}
+			evs := make([]tasks.Event, len(names))
+			for i, name := range names {
+				spawn(func(ctx context.Context, task *tasks.Task) {
+					evs[i].Wait(ctx, task)
+					order = append(order, name)
+					if i+1 < len(evs) {
+						evs[i+1].Set()
+					}
+				})
+			}
+			wg.Add(1)
+			e.PauseProcessingAllFramesUntil(func(ctx context.Context) {
+				defer wg.Done()
+				neverReady(ctx)
+				order = append(order, "watcher")
+			}, 10*time.Millisecond)
+			spawn(func(_ context.Context, task *tasks.Task) {
+				task.Yield()
+				task.Yield()
+				// Holding the loop while the timeout comes due.
+				time.Sleep(30 * time.Millisecond)
+				evs[0].Set()
+				order = append(order, "H")
+			})
+		})
+		wg.Wait()
+		loop.Run(func() {
+			if got, want := strings.Join(order, ","), "H,X,Y,watcher,Z"; got != want {
+				t.Errorf("ran in order %q, want %q", got, want)
+			}
+		})
 	})
 }

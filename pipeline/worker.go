@@ -1302,16 +1302,17 @@ func (t *Worker) run(ctx context.Context) (err error) {
 // elapses, which raises EventSetupTimeout. An observer that fails to set up is
 // returned as the error.
 func (t *Worker) setupWithinTimeout(ctx, pipeCtx context.Context) (bool, error) {
-	setupCtx, cancel := context.WithTimeout(ctx, t.cfg.SetupTimeout)
-	defer cancel()
-	err := t.setup(setupCtx, pipeCtx)
+	var err error
+	timedOut := tasks.WaitFor(ctx, t.cfg.SetupTimeout, func(setupCtx context.Context) {
+		err = t.setup(setupCtx, pipeCtx)
+	})
 	if err == nil {
 		return true, nil
 	}
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	if errors.Is(setupCtx.Err(), context.DeadlineExceeded) {
+	if timedOut {
 		slog.Error("timed out setting the pipeline up, stopping it "+
 			"(a processor blocked while connecting?)", "timeout", t.cfg.SetupTimeout)
 		t.Call(pipeCtx, EventSetupTimeout, t)
