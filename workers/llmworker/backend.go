@@ -506,6 +506,9 @@ type BackendConfig struct {
 // attach job lives.
 type attachedFrontend struct {
 	jobID string
+	// detached is what the attach job waits on. Nothing sets it: the job ends
+	// when the frontend cancels it, which cancels the wait.
+	detached tasks.Event
 }
 
 // BackendWorker is a worker that runs an LLM service as the backend a frontend
@@ -772,7 +775,7 @@ func (b *BackendWorker) attachFrontend(ctx context.Context, m *bus.JobRequestMes
 
 	// The attach job ends only when the frontend cancels it, which is how the
 	// frontend detaches.
-	tasks.Await(func() { <-ctx.Done() })
+	attached.detached.Wait(ctx, tasks.Current())
 	b.mu.Lock()
 	if b.attached == attached {
 		b.attached = nil
