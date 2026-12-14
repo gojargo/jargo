@@ -414,3 +414,29 @@ func TestSettingsUpdatesAreNotApplied(t *testing.T) {
 		}
 	})
 }
+
+// A canceled receive task leaves the read it is in, with the stream still open:
+// whoever cancels it and waits is not held up until the stream ends.
+func TestCancelingTheReceiveTaskEndsItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := continuingHarness(t, SessionContinuationParams{Enabled: false})
+		h.s.mu.Lock()
+		receive := h.s.receiveTask
+		h.s.mu.Unlock()
+		// The task is reading.
+		synctest.Wait()
+
+		receive.Cancel()
+		synctest.Wait()
+		select {
+		case <-receive.Done():
+		default:
+			t.Fatal("the receive task is still reading after it was canceled")
+		}
+		for _, name := range h.up.names() {
+			if name == "ErrorFrame" {
+				t.Error("canceling the receive task was reported as an error")
+			}
+		}
+	})
+}

@@ -50,8 +50,9 @@ type sessionStream interface {
 	// Send writes one event.
 	Send(ctx context.Context, event []byte) error
 	// Recv reads the next event the model sent. It returns nil, nil when the
-	// stream has ended without an error.
-	Recv() ([]byte, error)
+	// stream has ended without an error, and ctx's error when ctx ends first,
+	// which is how a canceled receive task gets out of a read.
+	Recv(ctx context.Context) ([]byte, error)
 	// CloseInput closes the client's side of the stream.
 	CloseInput() error
 	// Close closes the whole stream.
@@ -117,8 +118,14 @@ func (b *bedrockStream) Send(_ context.Context, event []byte) error {
 
 // Recv implements sessionStream. Anything the stream reports other than an
 // event is an error.
-func (b *bedrockStream) Recv() ([]byte, error) {
-	ev, ok := <-b.stream.Reader.Events()
+func (b *bedrockStream) Recv(ctx context.Context) ([]byte, error) {
+	var ev types.InvokeModelWithBidirectionalStreamOutput
+	var ok bool
+	select {
+	case ev, ok = <-b.stream.Reader.Events():
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	if !ok {
 		return nil, b.stream.Reader.Err()
 	}

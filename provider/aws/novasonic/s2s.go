@@ -374,27 +374,35 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 // more than once.
 func (s *LLMService) disconnect(ctx context.Context) {
 	slog.InfoContext(ctx, "disconnecting", "service", s.Name())
+	// The client, the stream and the receive task are each read where they are
+	// dealt with, not once at the start: a handover that completes while this
+	// waits swaps new ones in, and those are the ones to deal with from then.
 	s.mu.Lock()
 	s.disconnecting = true
-	client, stream, receiveTask := s.client, s.stream, s.receiveTask
+	client := s.client
 	s.mu.Unlock()
-
 	if client != nil {
 		s.sendSessionEndEvents(ctx)
 	}
 	s.mu.Lock()
 	s.client = nil
 	s.convo = nil
-	s.stream = nil
+	stream := s.stream
 	s.mu.Unlock()
 	if stream != nil {
 		// The SDK's close blocks, so it lets the other tasks of the session run.
 		tasks.Await(func() { _ = stream.Close() })
+		s.mu.Lock()
+		s.stream = nil
+		s.mu.Unlock()
 	}
 	// The receive task is canceled only once the stream is closed and a second
 	// has gone by: canceling it while the stream is still open ends the
 	// session on an error from the SDK more often than not.
 	_ = tasks.Sleep(context.WithoutCancel(ctx), disconnectSettleTime)
+	s.mu.Lock()
+	receiveTask := s.receiveTask
+	s.mu.Unlock()
 	if receiveTask != nil {
 		_ = s.CancelTask(ctx, receiveTask, receiveCancelTimeout)
 	}
@@ -844,7 +852,11 @@ func (s *LLMService) receiveEvents(ctx context.Context, stream sessionStream) er
 			err  error
 		)
 		// The read lets the other tasks of the session run.
-		tasks.Await(func() { data, err = stream.Recv() })
+		tasks.Await(func() { data, err = stream.Recv(ctx) })
+		if ctx.Err() != nil {
+			//nolint:nilerr // canceled: the task ends, which is not the session failing
+			return nil
+		}
 		if err != nil {
 			return err
 		}

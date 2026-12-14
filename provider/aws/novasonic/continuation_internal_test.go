@@ -217,3 +217,66 @@ func TestTheTriggerIsSkippedForLaterModels(t *testing.T) {
 		}
 	})
 }
+
+// A handover that completes just as a disconnect comes out of its wait swaps
+// in a session the disconnect then deals with: its receive task is canceled
+// rather than left reading a stream nobody closes.
+func TestAHandoverDuringADisconnectLeavesNoReceiveTaskBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := continuingHarness(t, SessionContinuationParams{
+			Enabled: true, AudioBufferDuration: time.Second,
+		})
+		waitFor(t, h.s.sc.waitingForAudio)
+
+		// The assistant starts to speak: the next session is opened and waits to
+		// be swapped in.
+		h.drive(t, "contentStart", contentStartBody("TEXT", "ASSISTANT", "SPECULATIVE"))
+		h.drive(t, "textOutput", textOutputBody("Hi there."))
+		h.drive(t, "contentEnd", contentEndBody("PARTIAL_TURN"))
+		h.drive(t, "contentStart", contentStartBody("AUDIO", "ASSISTANT", ""))
+		next := h.client.stream(t, 1)
+		// The session swapped in is not closed by the disconnect.
+		defer func() { _ = next.Close() }()
+		lastSend := make(chan struct{})
+		next.holdAudioStart(lastSend)
+
+		ctx := context.Background()
+		disconnect := h.s.CreateTask(ctx, "disconnect", h.s.disconnect)
+		// The disconnect has closed the old stream and is waiting before it
+		// cancels the receive task.
+		synctest.Wait()
+		h.s.CreateTask(ctx, "handoff", h.s.runHandoff)
+		// The handover is in its last send before the swap.
+		synctest.Wait()
+
+		// As one step of the session: the handover's send returns, then the
+		// disconnect's wait ends, so the two resume in that order, one behind
+		// the other.
+		h.s.EventLoop().Run(func() {
+			close(lastSend)
+			synctest.Wait()
+			time.Sleep(disconnectSettleTime)
+			synctest.Wait()
+		})
+
+		<-disconnect.Done()
+		synctest.Wait()
+		h.s.mu.Lock()
+		swapped := h.client.opened() == 2 && !h.s.sc.handoffRunning()
+		h.s.mu.Unlock()
+		if !swapped {
+			t.Fatal("the handover did not complete")
+		}
+		for _, task := range h.s.TaskManager().CurrentTasks() {
+			if strings.HasSuffix(task.Name(), "::receive") {
+				t.Errorf("task %q is still reading after the disconnect", task.Name())
+			}
+		}
+	})
+}
+
+func (c *sessionContinuation) handoffRunning() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handoffInProgress
+}
