@@ -47,7 +47,7 @@ func (m *Manager) CreateTask(ctx context.Context, name string, fn func(ctx conte
 	t := &Task{name: name, cancel: cancel, done: make(chan struct{})}
 	m.add(t)
 	start(m.EventLoop(), t, func() {
-		defer close(t.done)
+		defer t.finish()
 		defer m.remove(t)
 		defer cancel()
 		defer func() {
@@ -85,29 +85,27 @@ func (m *Manager) CancelTask(ctx context.Context, task *Task, timeout time.Durat
 		slog.Warn("ignoring attempt to cancel the running task", "task", task.name)
 		return nil
 	}
-	callerDone := ctx.Done()
+	// An ended ctx is not a fresh cancellation, see above.
+	waitCtx := ctx
 	if ctx.Err() != nil {
-		callerDone = nil
+		waitCtx = context.WithoutCancel(ctx)
 	}
 	task.Cancel()
 
-	var err error
-	cur.Await(func() {
-		var expired <-chan time.Time
-		if timeout > 0 {
-			timer := time.NewTimer(timeout)
-			defer timer.Stop()
-			expired = timer.C
+	if timeout <= 0 {
+		if !task.fin.Wait(waitCtx, cur) {
+			return ctx.Err()
 		}
-		select {
-		case <-task.done:
-		case <-expired:
-			slog.Warn("timed out waiting for task to cancel", "task", task.name)
-		case <-callerDone:
-			err = ctx.Err()
-		}
-	})
-	return err
+		return nil
+	}
+	finished, err := task.fin.WaitFor(waitCtx, cur, timeout)
+	if err != nil {
+		return err
+	}
+	if !finished {
+		slog.Warn("timed out waiting for task to cancel", "task", task.name)
+	}
+	return nil
 }
 
 // CurrentTasks returns the tasks that have been created and have not finished.

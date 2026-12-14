@@ -115,8 +115,10 @@ type Loop struct {
 	stop     chan struct{}
 }
 
-// turn is one turn of the loop: a task's, or the one in which an [Await] that
-// returned is observed, which makes the task ready.
+// turn is one turn of the loop: a task's, or one that makes a task ready
+// rather than running it. That is the turn in which asyncio observes a wait
+// that returned and runs its callback, or runs the completion callback of
+// gather and wait, which wakes the waiting task in turn.
 type turn struct {
 	t *Task
 	// observe marks the turn that makes t ready rather than running it.
@@ -244,6 +246,23 @@ func (l *Loop) enqueueReturned(t *Task) {
 	l.mu.Unlock()
 }
 
+// enqueueCallback makes t ready one turn later than [Loop.enqueue] would: after
+// the turn asyncio takes to run the completion callback of gather or wait,
+// which is what wakes the task waiting on them. A free loop is handed to t at
+// once.
+func (l *Loop) enqueueCallback(t *Task) {
+	l.mu.Lock()
+	if l.running == nil {
+		l.running = t
+		l.noteGrant()
+		l.mu.Unlock()
+		t.grant <- struct{}{}
+		return
+	}
+	l.ready = append(l.ready, turn{t: t, observe: true})
+	l.mu.Unlock()
+}
+
 // nextLocked takes the task the loop goes to next, or nil when there is none.
 // The caller holds l.mu.
 func (l *Loop) nextLocked() *Task {
@@ -273,6 +292,24 @@ func (l *Loop) nextLocked() *Task {
 		}
 		l.ready = append(l.ready, turn{t: next.t})
 	}
+}
+
+// requeue makes t, which holds the loop, ready behind the tasks already ready
+// and hands the loop to the next of them, in one step.
+func (l *Loop) requeue(t *Task) {
+	l.mu.Lock()
+	if l.running != t {
+		l.mu.Unlock()
+		//nolint:forbidigo // a broken invariant of the loop itself; carrying on would run two tasks at once
+		panic("tasks: loop yielded by a task that does not hold it")
+	}
+	t.holding = false
+	l.ready = append(l.ready, turn{t: t})
+	next := l.nextLocked()
+	l.running = next
+	l.noteGrant()
+	l.mu.Unlock()
+	next.grant <- struct{}{}
 }
 
 // acquire waits for the loop behind the tasks already ready.
@@ -308,28 +345,91 @@ func (t *Task) release() {
 	}
 }
 
-// park lets go of the loop until another task makes t ready, or ctx is done.
-// It reports whether t was made ready; either way t holds the loop again when
-// it returns.
+// wake is what ended a task's wait.
+type wake int
+
+const (
+	// woken: the task or goroutine the wait was for made the task ready.
+	woken wake = iota
+	// canceled: the wait's context ended.
+	canceled
+	// timedOut: the wait's timer fired.
+	timedOut
+)
+
+// parking is the wait a task is parked in, for whoever ends it: the waker, the
+// task's own cancellation, its context or its timer. The first to take it off
+// the task ends the wait and says how.
+type parking struct {
+	ctx      context.Context
+	withdraw func() bool
+	how      wake
+}
+
+// park lets go of the loop until another task makes t ready, ctx is done or
+// timer fires, and reports which ended the wait. Either way t holds the loop
+// again when it returns. A nil timer never fires.
 //
 // The caller has registered t wherever its waker will find it, while still
 // holding the loop, so a wake cannot be missed. withdraw takes that
 // registration back and reports whether it was still there: false means the
 // waker got to it first and t is on its way to being handed the loop.
-func (t *Task) park(ctx context.Context, withdraw func() bool) bool {
+//
+// The three ways out make t ready the way asyncio would. A waker makes it ready
+// at once, as the callback of the future it set does. A fired timer is
+// observed where the iteration ends, as asyncio's due timers are. A context
+// ended by [Task.Cancel] makes it ready at once, from the canceling call, as
+// task.cancel() does; one that ends any other way is noticed when it ends.
+func (t *Task) park(ctx context.Context, timer <-chan time.Time, withdraw func() bool) wake {
+	p := &parking{ctx: ctx, withdraw: withdraw}
+	t.pmu.Lock()
+	t.parked = p
+	t.pmu.Unlock()
 	t.release()
 	select {
 	case <-t.grant:
-		t.holding = true
-		return true
 	case <-ctx.Done():
-		if withdraw() {
-			t.acquire()
-			return false
+		if t.unpark(p) && withdraw() {
+			p.how = canceled
+			t.l.enqueue(t)
 		}
 		<-t.grant
-		t.holding = true
-		return true
+	case <-timer:
+		if t.unpark(p) && withdraw() {
+			p.how = timedOut
+			t.l.enqueueReturned(t)
+		}
+		<-t.grant
+	}
+	t.unpark(p)
+	t.holding = true
+	return p.how
+}
+
+// unpark takes p off t and reports whether it was still there: whoever takes
+// it ends the wait.
+func (t *Task) unpark(p *parking) bool {
+	t.pmu.Lock()
+	defer t.pmu.Unlock()
+	if t.parked != p {
+		return false
+	}
+	t.parked = nil
+	return true
+}
+
+// wakeCanceled makes t ready now if it is parked in a wait its cancellation has
+// just ended.
+func (t *Task) wakeCanceled() {
+	t.pmu.Lock()
+	p := t.parked
+	t.pmu.Unlock()
+	if p == nil || p.ctx.Err() == nil {
+		return
+	}
+	if t.unpark(p) && p.withdraw() {
+		p.how = canceled
+		t.l.enqueue(t)
 	}
 }
 
