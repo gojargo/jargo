@@ -533,3 +533,60 @@ func TestAddingToADeprecatedEventWarns(t *testing.T) {
 		t.Errorf("logs = %q, want the deprecation warning", logs.String())
 	}
 }
+
+// Cleanup waits for the handlers still running the way asyncio.wait does: once
+// the last one has finished, it takes a turn for their completion callbacks and
+// then wakes the caller, so a task awaiting the last handler on its own runs
+// first. A wait for each handler in turn would wake the caller ahead of it.
+func TestCleanupWakesItsCallerAfterTheHandlersCompletionCallbacks(t *testing.T) {
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	tm := tasks.NewManager(loop)
+	s := &source{}
+	s.Register("on_a", false)
+	s.Register("on_b", false)
+
+	var mu sync.Mutex
+	var order []string
+	record := func(what string) {
+		mu.Lock()
+		order = append(order, what)
+		mu.Unlock()
+	}
+	s.Add("on_a", func(context.Context, any, ...any) { record("A") })
+	s.Add("on_b", func(context.Context, any, ...any) {
+		tasks.Current().Yield()
+		record("B")
+	})
+
+	var cleaner, follower *tasks.Task
+	loop.Run(func() {
+		ctx := t.Context()
+		s.Call(ctx, "on_a", s)
+		s.Call(ctx, "on_b", s)
+		var b *tasks.Task
+		s.mu.Lock()
+		for task, name := range s.eventTasks {
+			if name == "on_b" {
+				b = task
+			}
+		}
+		s.mu.Unlock()
+		cleaner = tm.CreateTask(ctx, "cleaner", func(ctx context.Context) {
+			s.Cleanup(ctx)
+			record("W")
+		})
+		follower = tm.CreateTask(ctx, "follower", func(ctx context.Context) {
+			_ = b.Wait(ctx)
+			record("Y")
+		})
+	})
+	<-cleaner.Done()
+	<-follower.Done()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"A", "B", "Y", "W"}; !slices.Equal(order, want) {
+		t.Errorf("order = %v, want %v", order, want)
+	}
+}

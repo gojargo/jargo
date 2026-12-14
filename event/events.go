@@ -304,10 +304,8 @@ func (r *Registry) Cleanup(ctx context.Context) {
 	r.mu.Unlock()
 	if len(running) > 0 {
 		slog.Debug("waiting on event handlers to finish", "events", names)
-		for _, task := range running {
-			if task.Wait(ctx) != nil {
-				return
-			}
+		if !tasks.Wait(ctx, 0, running...) {
+			return
 		}
 	}
 	r.closeOwnLoop(current)
