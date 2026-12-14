@@ -210,6 +210,7 @@ func AcceptConn(w http.ResponseWriter, r *http.Request, params Params) (*websock
 func NewTransport(c *websocket.Conn, ser Serializer, params Params) *Transport {
 	c.SetReadLimit(readLimit)
 	sess := &Session{conn: c, done: make(chan struct{}), closeTimeout: defaultCloseTimeout}
+	sess.readCtx, sess.cancelRead = context.WithCancel(context.Background())
 	if params.CloseTimeout != nil {
 		sess.closeTimeout = *params.CloseTimeout
 	}
@@ -310,17 +311,57 @@ type Session struct {
 	// closeTimeout bounds the wait for the client's half of the close
 	// handshake.
 	closeTimeout time.Duration
+
+	// readCtx is the context the connection is read under, and cancelRead ends
+	// it. It is the session's own and not the receive task's: canceling a read
+	// closes the connection underneath, so a receive task canceled while the
+	// close is still on its way out must not take the read with it.
+	readCtx    context.Context
+	cancelRead context.CancelFunc
+	// reading is the read under way, nil when there is none.
+	reading chan readResult
 }
 
-// read returns the next message, waiting for it off the loop.
+// readResult is what one read of the connection returned.
+type readResult struct {
+	msg Message
+	err error
+}
+
+// read returns the next message, waiting for it off the loop. When ctx ends
+// first it returns ctx's error and leaves the read under way: the next call
+// picks it up, and closing the session ends it.
 func (s *Session) read(ctx context.Context) (Message, error) {
+	s.mu.Lock()
+	pending := s.reading
+	if pending == nil {
+		pending = make(chan readResult, 1)
+		s.reading = pending
+		go func() {
+			typ, data, err := s.conn.Read(s.readCtx)
+			pending <- readResult{msg: Message{Data: data, Binary: typ == websocket.MessageBinary}, err: err}
+		}()
+	}
+	s.mu.Unlock()
+
 	var (
-		typ  websocket.MessageType
-		data []byte
-		err  error
+		res readResult
+		got bool
 	)
-	tasks.Await(func() { typ, data, err = s.conn.Read(ctx) })
-	return Message{Data: data, Binary: typ == websocket.MessageBinary}, err
+	tasks.Await(func() {
+		select {
+		case res = <-pending:
+			got = true
+		case <-ctx.Done():
+		}
+	})
+	if !got {
+		return Message{}, ctx.Err()
+	}
+	s.mu.Lock()
+	s.reading = nil
+	s.mu.Unlock()
+	return res.msg, res.err
 }
 
 // write sends one message. The WebSocket library closes the whole connection
@@ -378,15 +419,23 @@ func (s *Session) setStopRead(stop func()) {
 	s.mu.Unlock()
 }
 
-// endRead ends the receive task and waits for it, so nothing is still reading
-// the connection by the time it is closed. It does nothing for a session that
-// never started reading.
+// endRead ends the receive task and the read under way, and waits for both, so
+// nothing is still reading the connection by the time it is closed. It does
+// nothing for a session that never started reading.
 func (s *Session) endRead() {
 	s.mu.Lock()
 	stop := s.stopRead
 	s.mu.Unlock()
 	if stop != nil {
 		stop()
+	}
+	s.cancelRead()
+	s.mu.Lock()
+	pending := s.reading
+	s.reading = nil
+	s.mu.Unlock()
+	if pending != nil {
+		<-pending
 	}
 }
 
