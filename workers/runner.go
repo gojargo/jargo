@@ -76,18 +76,18 @@ type RunOptions struct {
 // workerEntry is one worker registered on the runner, and the task running it.
 type workerEntry struct {
 	worker Worker
-	// done is closed when the worker's run returns, and is nil until it has
-	// been started.
-	done <-chan struct{}
+	// task is the task running the worker, and is nil until it has been
+	// started.
+	task *tasks.Task
 }
 
 // running reports whether the worker is still going.
 func (e *workerEntry) running() bool {
-	if e.done == nil {
+	if e.task == nil {
 		return false
 	}
 	select {
-	case <-e.done:
+	case <-e.task.Done():
 		return false
 	default:
 		return true
@@ -98,7 +98,7 @@ func (e *workerEntry) running() bool {
 // started has not finished either, so it is still owed the message that tells it
 // to wind down.
 func (e *workerEntry) finished() bool {
-	return e.done != nil && !e.running()
+	return e.task != nil && !e.running()
 }
 
 // Runner runs workers to completion. It owns the bus they talk over, the
@@ -147,10 +147,10 @@ type Runner struct {
 	// cancelReason is why the runner was canceled, carried on the messages the
 	// exit path sends out.
 	cancelReason string
-	// shuttingDown is closed when the runner is asked to stop, whichever way,
+	// shutdownEvent is set when the runner is asked to stop, whichever way,
 	// and shutdown records that it has been.
-	shuttingDown chan struct{}
-	shutdown     bool
+	shutdownEvent tasks.Event
+	shutdown      bool
 }
 
 // NewRunner builds a runner.
@@ -165,7 +165,6 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		handleTerminate:    cfg.HandleTerminate,
 		entries:            make(map[string]*workerEntry),
 		knownRunners:       make(map[string]struct{}),
-		shuttingDown:       make(chan struct{}),
 		autoEnd:            true,
 	}
 	if r.name == "" {
@@ -276,11 +275,8 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	// is forgotten: the runner can be run again.
 	r.mu.Lock()
 	r.autoEnd = opts.AutoEnd == nil || *opts.AutoEnd
-	if r.shutdown {
-		r.shutdown = false
-		r.shuttingDown = make(chan struct{})
-	}
-	shuttingDown := r.shuttingDown
+	r.shutdown = false
+	r.shutdownEvent.Clear()
 	r.mu.Unlock()
 
 	// The bus and the workers outlive ctx until the teardown below is done:
@@ -300,10 +296,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 
 	r.Call(ctx, EventRunnerReady, r)
 
-	select {
-	case <-shuttingDown:
-	case <-ctx.Done():
-	}
+	// Wait for shutdown. With AutoEnd, the last root worker to finish sets the
+	// event.
+	r.shutdownEvent.Wait(ctx, tasks.Current())
 
 	r.stopRemainingWorkers(runCtx)
 	r.Registry.Cleanup(runCtx) // the event registry, not the worker one
@@ -321,7 +316,10 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	// Reported once everything has been torn down, so only what was truly left
 	// behind is named.
 	r.printDanglingTasks()
+	// Shut a loop the runner built down as asyncio.run does: whatever is still
+	// on it is canceled and waited for, then it is closed.
 	if r.ownsLoop {
+		r.tm.CancelAll(runCtx)
 		r.tm.EventLoop().Close()
 	}
 
@@ -490,20 +488,21 @@ func (r *Runner) startWorker(ctx context.Context, entry *workerEntry) {
 	slog.Debug("runner starting a worker", "runner", r.name, "worker", entry.worker.Name())
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	task := r.tm.CreateTask(ctx, "task_"+entry.worker.Name(), func(context.Context) {
 		defer r.maybeAutoEnd(entry)
-		// The worker's own tasks take turns on the loop while it runs; its Run
-		// waits for them, so it lets the loop go meanwhile.
-		var err error
-		tasks.Await(func() { err = entry.worker.Run(ctx, Params{TaskManager: r.tm}) })
-		if err != nil {
+		// The worker runs on the loop, as one of its tasks; what it waits for,
+		// it waits for on the loop too.
+		if err := entry.worker.Run(ctx, Params{TaskManager: r.tm}); err != nil {
 			slog.Error("worker stopped with an error",
 				"runner", r.name, "worker", entry.worker.Name(), "error", err)
 			r.Call(ctx, EventRunnerError, r, entry.worker.Name(), err)
 		}
 	})
-	entry.done = task.Done()
+	entry.task = task
+	r.mu.Unlock()
+	// The worker task gets its first turn now, rather than whenever the caller
+	// next waits.
+	tasks.Current().Yield()
 }
 
 // maybeAutoEnd ends the runner once the last root worker has finished, when it
@@ -539,22 +538,19 @@ func (r *Runner) stopRemainingWorkers(ctx context.Context) {
 		reason = "runner exiting"
 	}
 
+	var running []*tasks.Task
 	for _, entry := range r.finishRunningWorkers(ctx, func(target string) bus.Message {
 		m := &bus.CancelWorkerMessage{Reason: reason}
 		m.From = r.name
 		m.To = target
 		return m
 	}) {
-		if entry.done == nil {
-			// Never started, so there is nothing to wait for.
-			continue
-		}
-		select {
-		case <-entry.done:
-		case <-ctx.Done():
-			return
+		// One never started has nothing to wait for.
+		if entry.task != nil {
+			running = append(running, entry.task)
 		}
 	}
+	tasks.Wait(ctx, 0, running...)
 }
 
 // printDanglingTasks warns about the tasks left on the runner's task manager:
@@ -654,7 +650,7 @@ func (r *Runner) beginShutdown(record func()) bool {
 		record()
 	}
 	r.shutdown = true
-	close(r.shuttingDown)
+	r.shutdownEvent.Set()
 	return true
 }
 

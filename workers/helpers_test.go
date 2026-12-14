@@ -75,7 +75,8 @@ func newLoopEnv(t *testing.T) *loopEnv {
 func (e *loopEnv) setup(w interface {
 	workers.Worker
 	SetupTaskManager(params workers.Params)
-}) {
+},
+) {
 	w.SetupTaskManager(workers.Params{TaskManager: e.tm})
 	e.testEnv.setup(w)
 }

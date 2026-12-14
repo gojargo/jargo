@@ -636,6 +636,14 @@ func (w *Base) Stop(ctx context.Context) {
 	for _, task := range w.takeRunningJobs() {
 		_ = w.TaskManager().CancelTask(ctx, task, 0)
 	}
+	w.SetFinished()
+}
+
+// SetFinished marks the worker finished, which releases Run, Wait and
+// Finished, without stopping anything. A worker with a runtime of its own calls
+// it once that runtime is done, as a pipeline worker does once its pipeline
+// has ended. Calling it again does nothing.
+func (w *Base) SetFinished() {
 	w.finishOnce.Do(func() {
 		close(w.finishedCh)
 		w.finished.Set()
