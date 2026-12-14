@@ -17,12 +17,6 @@ import (
 	"github.com/gojargo/jargo/tasks"
 )
 
-// observerDrainTimeout bounds how long the pipeline waits, once it has stopped,
-// for an observer to work through what is still queued for it. An observer that
-// has not finished by then is dropped where it stands rather than holding up the
-// shutdown for good.
-const observerDrainTimeout = 5 * time.Second
-
 // observerProxy stands in for the observers a task runs with. It is the one
 // observer handed to the processors; every frame reported to it is passed on to
 // each of the real observers.
@@ -89,10 +83,6 @@ type setupStarted struct{ at time.Time }
 // setupSignal is queued first to an observer added after the proxy started, so
 // it is set up on its own task before it gets any report.
 type setupSignal struct{}
-
-// finishReports is queued behind everything else when the pipeline stops: the
-// task delivers what is ahead of it and then ends.
-type finishReports struct{}
 
 func newObserverWorker(o processor.Observer) *observerWorker {
 	return &observerWorker{
@@ -186,16 +176,8 @@ func (p *observerProxy) createProxyTask(w *observerWorker) {
 	w.task = p.tm.CreateTask(context.Background(), "observer_proxy::proxy_task_handler", w.run)
 }
 
-// stop ends the observer tasks and waits for them to finish.
-//
-// What is still queued is delivered first. An observer runs behind the frames,
-// so at the moment the pipeline stops it is typically still working through the
-// end of the conversation, and the reports it has not reached yet are the ones
-// that say how the conversation ended. Dropping them loses exactly the part a
-// stateful observer needs to close its books.
-//
-// The wait is bounded by observerDrainTimeout, so an observer that cannot keep
-// up does not hold the shutdown open for good.
+// stop cancels the observer tasks and waits for them to finish. What is still
+// queued for an observer is not delivered.
 func (p *observerProxy) stop() {
 	p.mu.Lock()
 	if p.stopped || !p.started {
@@ -208,23 +190,10 @@ func (p *observerProxy) stop() {
 	p.mu.Unlock()
 
 	for _, w := range workers {
-		w.queue.Put(finishReports{})
-	}
-	for _, w := range workers {
-		p.finish(w)
+		_ = p.tm.CancelTask(context.Background(), w.task, processor.DefaultCancelTaskTimeout)
 	}
 	for _, w := range workers {
 		cleanupObserver(w.observer)
-	}
-}
-
-// finish waits for a worker to deliver what is left, giving up after
-// observerDrainTimeout and canceling its task where it stands.
-func (p *observerProxy) finish(w *observerWorker) {
-	ctx, cancel := context.WithTimeout(context.Background(), observerDrainTimeout)
-	defer cancel()
-	if w.task.Wait(ctx) != nil {
-		_ = p.tm.CancelTask(context.Background(), w.task, processor.DefaultCancelTaskTimeout)
 	}
 }
 
@@ -362,18 +331,14 @@ func (p *observerProxy) send(data any) {
 	}
 }
 
-// run delivers this observer's reports, in order, until its task is canceled,
-// the observer is removed, or everything queued before the pipeline stopped has
-// been delivered.
+// run delivers this observer's reports, in order, until its task is canceled or
+// the observer is removed.
 func (w *observerWorker) run(ctx context.Context) {
 	t := tasks.Current()
 	w.self.Store(t)
 	for {
 		data, ok := w.queue.Get(ctx, t)
 		if !ok {
-			return
-		}
-		if _, done := data.(finishReports); done {
 			return
 		}
 		w.deliver(ctx, data)

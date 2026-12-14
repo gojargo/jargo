@@ -29,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whether the task was still running, `Task.Canceling` counts the cancels a task
   has been sent, and `Manager.WaitCanceled` waits like `CancelTask` for a task
   already canceled.
+- **Breaking:** a pipeline that stops cancels its observers' tasks where they
+  stand. The reports still queued for an observer are no longer delivered
+  first, for up to five seconds.
 - The timeout of a pipeline's setup and of `PauseProcessingAllFramesUntil` is
   one of the loop's, observed where an iteration ends, rather than the deadline
   of a context, which was noticed whenever it passed. `tasks.WaitFor` runs a
