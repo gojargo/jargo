@@ -461,7 +461,7 @@ func (r *Reader) readClip(i int, state map[string]any, clip classifier.Audio) *r
 		if earlier != nil {
 			// A wait that doesn't cancel the earlier read, nor fails when a mute
 			// cancels it.
-			if earlier.task.Wait(ctx) != nil {
+			if !tasks.Wait(ctx, 0, earlier.task) {
 				return result{}
 			}
 			r.mu.Lock()
@@ -828,22 +828,11 @@ type heldTranscription struct {
 }
 
 // waitDone waits up to d for task to finish, or until ctx ends, letting the
-// other tasks of the session run, and reports whether it finished.
+// other tasks of the session run, and reports whether it finished. A deadline
+// already passed still waits for the loop to take its turn, as asyncio.wait
+// does with a timeout of zero.
 func waitDone(ctx context.Context, task *tasks.Task, d time.Duration) bool {
-	finished := false
-	tasks.Await(func() {
-		timer := time.NewTimer(max(d, 0))
-		defer timer.Stop()
-		select {
-		case <-task.Done():
-			finished = true
-		case <-timer.C:
-		case <-ctx.Done():
-		}
-	})
-	if finished {
-		return true
-	}
+	tasks.Wait(ctx, max(d, time.Nanosecond), task)
 	select {
 	case <-task.Done():
 		return true
