@@ -1089,17 +1089,10 @@ func (s *StreamService) drainSession() {
 	if window <= 0 {
 		return
 	}
-	timedOut := false
-	tasks.Await(func() {
-		timer := time.NewTimer(window)
-		defer timer.Stop()
-		select {
-		case <-task.Done():
-		case <-timer.C:
-			timedOut = true
-		}
-	})
-	if !timedOut {
+	// Shielded: the window running out leaves the read loop to disconnect,
+	// which ends it. Woken a turn after the loop ends, as a wait on a shielded
+	// task is.
+	if tasks.Wait(context.Background(), window, task) {
 		return
 	}
 	if r, ok := stream.(DrainTimeoutReporter); ok {
