@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/frames"
 )
 
 // startFilter builds and starts a filter at the given rate, skipping the test
@@ -94,6 +95,23 @@ func TestFilterReducesNoise(t *testing.T) {
 	}
 }
 
+// Switched off, the filter returns its input exactly.
+func TestFilterPassesThroughWhenDisabled(t *testing.T) {
+	f, ctx := startFilter(t, 48000)
+	if err := f.ProcessFrame(ctx, frames.NewFilterEnableFrame(false)); err != nil {
+		t.Fatalf("ProcessFrame: %v", err)
+	}
+
+	in := randomPCM(rand.New(rand.NewPCG(3, 4)), 480) //nolint:gosec // test audio
+	out, err := f.Filter(ctx, in)
+	if err != nil {
+		t.Fatalf("Filter: %v", err)
+	}
+	if !bytes.Equal(out, in) {
+		t.Error("disabled filter changed the audio")
+	}
+}
+
 // Less than a frame is held back; once a frame is complete it comes out.
 func TestFilterBuffersIncompleteFrames(t *testing.T) {
 	f, ctx := startFilter(t, 48000)
@@ -133,6 +151,48 @@ func TestDenoiseResamplesOtherRate(t *testing.T) {
 	}
 	if total == 0 {
 		t.Fatal("no audio emitted across thirty 16 kHz chunks")
+	}
+}
+
+// muteResampler stands in for the input resampler: it gives nothing for
+// silence and passes anything else through.
+type muteResampler struct{}
+
+func (muteResampler) Process(pcm []byte) ([]byte, error) {
+	for _, b := range pcm {
+		if b != 0 {
+			return pcm, nil
+		}
+	}
+	return []byte{}, nil
+}
+
+func (muteResampler) Clear() {}
+func (muteResampler) Close() {}
+
+// When the input resampler gives nothing, the filter gives nothing, without an
+// error.
+func TestFilterHandlesEmptyResamplerOutput(t *testing.T) {
+	stubDenoiser(t)
+	f := newFilter()
+	ctx := t.Context()
+	if err := f.Start(ctx, 16000); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = f.Stop(ctx) })
+	if err := f.ProcessFrame(ctx, frames.NewFilterEnableFrame(true)); err != nil {
+		t.Fatalf("ProcessFrame: %v", err)
+	}
+	f.up.Close()
+	f.up = muteResampler{}
+
+	// 10 ms of silence at 16 kHz.
+	out, err := f.Filter(ctx, make([]byte, 2*160))
+	if err != nil {
+		t.Fatalf("Filter: %v", err)
+	}
+	if len(out) != 0 {
+		t.Errorf("Filter gave %d bytes, want none when the resampler gives none", len(out))
 	}
 }
 
