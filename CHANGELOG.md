@@ -480,6 +480,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   fires. `Cleanup` waits up to the cleanup timeout
   (`recording.DefaultCleanupTimeout`, 60 s, or `WithCleanupTimeout`), then
   aborts what is left. `recording.WAVHeader` builds a 16-bit PCM WAV header.
+- **`provider/aws/s3`**: `s3.New` builds a recording storage that stores each
+  recording as one WAV object in an S3 bucket, uploaded in 5 MiB parts with a
+  multipart upload as the call runs. The part holding the WAV header is
+  uploaded last, once the size is known, and a recording smaller than a part
+  is a single `PutObject`. Keys follow `Config.Key`, with `{start_time}` (UTC,
+  `YYYYMMDDTHHMMSSZ`) and `{recording_id}` (`recordings/{start_time}-{recording_id}.wav`
+  by default). `Config.EndpointURL` points it at an S3-compatible store.
+  Credentials and region come from the config, then the default AWS chain,
+  and the region falls back to us-east-1. An aborted recording's uploaded
+  parts are removed, and a failure to remove them is logged.
 - `mixer.Config.SoundFiles` loads the background mixer's sounds from WAV files,
   by name, when the mixer starts. A file that cannot be read or is not mono is
   logged as an error, one at another rate than the transport's is logged as a

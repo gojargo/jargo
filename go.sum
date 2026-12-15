@@ -50,10 +50,16 @@ github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.65.0 h1:nW8KQxV2bHVnrH5wH
 github.com/aws/aws-sdk-go-v2/service/bedrockruntime v1.65.0/go.mod h1:hXwfheG7PoG2R1AEHXR5pser5gflS4inHRKoHKzPp9Y=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28 h1:Bqcy3mjd+odq9I2eupgD+ICrIPVY3v4q+n6pulp4Ds0=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.28/go.mod h1:buocnz+pLwGovtCwIB8EMt8Rw1InFc7eyl9XlcYN+po=
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.17 h1:UC3RTm5SoUh4V9zTglVKTP5dJw2MMUuF3t1Bfb0YTGQ=
+github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.17/go.mod h1:PP5+xWUyISjtpSIXfqWbv7LnbNaSvOgT5VZ9fLQqPx8=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 h1:x0qO3JZt4/+vpTkPmiJb9QF9ObbZI2HqERz/ICq+MD8=
 github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16/go.mod h1:8lRrVGhop7/iHvI4dXzEbar88aruEv1dMSdzoC+noQ0=
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16 h1:GKg9uZFENcaQvQIr+1+qqTi/4+e6J/IQRXVYlEZpNJI=
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16/go.mod h1:cDIIFdJj5KFfQ4Mhq+GRxFKmCdF7+3ryQ0GdIhbh+IY=
 github.com/aws/aws-sdk-go-v2/service/polly v1.70.0 h1:mGRpiPyb2ttAJnlgv3OMJsBz5WsHJE2xFnO3+G7ZwgA=
 github.com/aws/aws-sdk-go-v2/service/polly v1.70.0/go.mod h1:c70f7J28+ChNh+bAy5B2+ZjcBi+ZW3pbkbRJURYFwyo=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1 h1:R0Xnivzu7mXHaadWNKV356uX3dEjmIVrMMGDtSKifu0=
+github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1/go.mod h1:qoe00IK5vVqQ3IwUN/99OS93RSzSRsD2WfT5jU7Q47I=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0 h1:KLnCFWwJU61kKbyd/iNjVmAGGLrDfgNoaK1M2S7Mrpw=
 github.com/aws/aws-sdk-go-v2/service/signin v1.15.0/go.mod h1:3nsTvOqid4yHSqnhz5ltbyH/bcXUjpLp7r+OIllaZuA=
 github.com/aws/aws-sdk-go-v2/service/sso v1.40.0 h1:7pvc0y5rv+mtnHgeN+hFBOOoHQxFsc+gb/3VNpkUbt4=

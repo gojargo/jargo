@@ -191,6 +191,37 @@ task.QueueFrame(frames.NewAudioBufferStartRecordingFrame())
 task.QueueFrame(frames.NewAudioBufferStopRecordingFrame())
 ```
 
+The recording is handed over through the processor's events
+(`audiobuffer.EventAudioData`, `EventTrackAudioData`). To store each recording
+while the call runs instead, give the processor a storage:
+
+```go
+storage, err := s3.New(s3.Config{Bucket: "my-recordings"}) // provider/aws/s3
+if err != nil {
+    return err
+}
+rec := audiobuffer.New(audiobuffer.Config{Storage: storage, AutoStart: true})
+event.On(rec.Events(), audiobuffer.EventRecordingStored,
+    func(ctx context.Context, location string) { slog.Info("stored", "at", location) })
+```
+
+The processor hands the storage the audio every `BufferSize` bytes (30 seconds
+of audio when `BufferSize` is 0), and the storage uploads it in the background,
+so stopping a recording does not wait for the upload. A storage that fails
+discards that recording and the processor pushes a non-fatal error upstream.
+When the pipeline ends, cleanup waits up to the storage's cleanup timeout (60 s
+by default) for the last recording, then aborts it. Give each processor its own
+storage.
+
+The S3 storage uploads each recording as one WAV object, in 5 MiB parts as the
+call runs, and works with S3-compatible stores through `Config.EndpointURL`. Its
+credentials come from the config, then the default AWS chain; they need
+`s3:PutObject` and `s3:AbortMultipartUpload` on the bucket. A process that stops
+before a recording finishes leaves its uploaded parts in the bucket: add a
+lifecycle rule that aborts incomplete multipart uploads. Another storage is
+written by embedding a `recording.Base` (package `audio/recording`) and giving it
+a `recording.Backend`.
+
 Recording a call usually has legal consequences. Get consent, and be aware the
 buffer holds audio in memory.
 
