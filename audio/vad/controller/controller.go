@@ -124,11 +124,12 @@ func (c *Controller) Params() vad.Params { return c.analyzer.Params() }
 
 // ProcessFrame drives the detector from one frame. It acts on incoming audio and
 // on a request to change the parameters; anything else it ignores. Its owner
-// starts and stops it around the session with Start and Stop.
+// starts and stops it around the session with Start and Stop. It returns the
+// error of an analysis that failed, with nothing reported for that audio.
 func (c *Controller) ProcessFrame(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case frames.InputAudioFrame:
-		c.handleAudio(ctx, fr.AudioData())
+		return c.handleAudio(ctx, fr.AudioData())
 	case *frames.VADParamsUpdateFrame:
 		c.analyzer.SetParams(fr.Params)
 		c.ReportParams(ctx)
@@ -201,8 +202,11 @@ func (c *Controller) Setup(s processor.Setup) error {
 }
 
 // handleAudio runs detection over one chunk and reports what it heard.
-func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
-	state := c.analyzer.AnalyzeAudio(f.Audio)
+func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) error {
+	state, err := c.analyzer.AnalyzeAudio(f.Audio)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now()
 
@@ -238,6 +242,7 @@ func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
 	if activityDue && c.handlers.OnSpeechActivity != nil {
 		c.handlers.OnSpeechActivity(ctx)
 	}
+	return nil
 }
 
 // createAudioIdleTask starts the audio idle task, unless it is turned off or

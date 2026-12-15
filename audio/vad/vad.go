@@ -102,8 +102,9 @@ type Analyzer interface {
 	SetSampleRate(sampleRate int) error
 	// AnalyzeAudio feeds a chunk of mono 16-bit PCM and returns the resulting
 	// state. Chunks need not align to the analyzer's frame size; audio is
-	// buffered internally.
-	AnalyzeAudio(buffer []byte) State
+	// buffered internally. It fails when SetSampleRate has not set a rate, since
+	// there is then no frame size to analyze the audio in.
+	AnalyzeAudio(buffer []byte) (State, error)
 	// Params returns the detection parameters.
 	Params() Params
 	// SetParams applies new detection parameters at runtime and resets the
@@ -276,21 +277,28 @@ func (m *Base) advance(speaking bool) {
 }
 
 // AnalyzeAudio buffers the chunk and advances the state machine over every
-// complete frame it now holds, returning the resulting state.
+// complete frame it now holds, returning the resulting state. Before
+// SetSampleRate has set a rate the chunk is buffered and the analysis fails.
 //
 // The analysis runs a model, so a task of a session that calls this lets the
 // session's other tasks run until it returns.
-func (m *Base) AnalyzeAudio(buffer []byte) State {
-	var state State
-	tasks.Await(func() { state = m.runAnalyzer(buffer) })
-	return state
+func (m *Base) AnalyzeAudio(buffer []byte) (State, error) {
+	var (
+		state State
+		err   error
+	)
+	tasks.Await(func() { state, err = m.runAnalyzer(buffer) })
+	return state, err
 }
 
 // runAnalyzer is the analysis AnalyzeAudio waits for.
-func (m *Base) runAnalyzer(buffer []byte) State {
+func (m *Base) runAnalyzer(buffer []byte) (State, error) {
 	m.buf = append(m.buf, buffer...)
+	if m.frameNumBytes == 0 {
+		return m.state, errNoSampleRate
+	}
 	if len(m.buf) < m.frameNumBytes {
-		return m.state
+		return m.state, nil
 	}
 
 	for len(m.buf) >= m.frameNumBytes {
@@ -315,5 +323,5 @@ func (m *Base) runAnalyzer(buffer []byte) State {
 	if len(m.buf) == 0 {
 		m.buf = m.buf[:0]
 	}
-	return m.state
+	return m.state, nil
 }

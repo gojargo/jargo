@@ -2,6 +2,7 @@ package vad
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"testing"
 )
@@ -34,18 +35,29 @@ func newTestMachine(confs []float64) *Base {
 
 const frameBytes = 1600 * 2
 
-func feed(m *Base) State { return m.AnalyzeAudio(make([]byte, frameBytes)) }
+func feed(t *testing.T, m *Base) State { t.Helper(); return analyze(t, m, make([]byte, frameBytes)) }
+
+// analyze runs AnalyzeAudio on an analyzer whose rate is set, which does not
+// fail.
+func analyze(t *testing.T, m *Base, buffer []byte) State {
+	t.Helper()
+	state, err := m.AnalyzeAudio(buffer)
+	if err != nil {
+		t.Fatalf("AnalyzeAudio: %v", err)
+	}
+	return state
+}
 
 func TestStateMachineConfirmsSpeechAfterStartFrames(t *testing.T) {
 	m := newTestMachine([]float64{0.9, 0.9, 0.9})
 
-	if got := feed(m); got != StateStarting {
+	if got := feed(t, m); got != StateStarting {
 		t.Fatalf("frame 1 state = %v, want starting", got)
 	}
-	if got := feed(m); got != StateSpeaking {
+	if got := feed(t, m); got != StateSpeaking {
 		t.Fatalf("frame 2 state = %v, want speaking (start needs 2 frames)", got)
 	}
-	if got := feed(m); got != StateSpeaking {
+	if got := feed(t, m); got != StateSpeaking {
 		t.Fatalf("frame 3 state = %v, want speaking", got)
 	}
 }
@@ -54,17 +66,17 @@ func TestStateMachineConfirmsSilenceAfterStopFrames(t *testing.T) {
 	// Two speaking frames confirm speech, then silence must persist 3 frames.
 	m := newTestMachine([]float64{0.9, 0.9, 0.1, 0.1, 0.1})
 
-	feed(m) // starting
-	if got := feed(m); got != StateSpeaking {
+	feed(t, m) // starting
+	if got := feed(t, m); got != StateSpeaking {
 		t.Fatalf("want speaking after 2 frames, got %v", got)
 	}
-	if got := feed(m); got != StateStopping {
+	if got := feed(t, m); got != StateStopping {
 		t.Fatalf("first silent frame state = %v, want stopping", got)
 	}
-	if got := feed(m); got != StateStopping {
+	if got := feed(t, m); got != StateStopping {
 		t.Fatalf("second silent frame state = %v, want stopping", got)
 	}
-	if got := feed(m); got != StateQuiet {
+	if got := feed(t, m); got != StateQuiet {
 		t.Fatalf("third silent frame state = %v, want quiet (stop needs 3 frames)", got)
 	}
 }
@@ -73,10 +85,10 @@ func TestStateMachineDebouncesBriefSpeech(t *testing.T) {
 	// A single speaking frame followed by silence must not confirm speech.
 	m := newTestMachine([]float64{0.9, 0.1})
 
-	if got := feed(m); got != StateStarting {
+	if got := feed(t, m); got != StateStarting {
 		t.Fatalf("frame 1 state = %v, want starting", got)
 	}
-	if got := feed(m); got != StateQuiet {
+	if got := feed(t, m); got != StateQuiet {
 		t.Fatalf("frame 2 state = %v, want quiet (brief speech debounced)", got)
 	}
 }
@@ -84,11 +96,11 @@ func TestStateMachineDebouncesBriefSpeech(t *testing.T) {
 func TestStateMachineBuffersPartialFrames(t *testing.T) {
 	m := newTestMachine([]float64{0.9})
 	// Less than one frame: no analysis yet, stays quiet.
-	if got := m.AnalyzeAudio(make([]byte, frameBytes/2)); got != StateQuiet {
+	if got := analyze(t, m, make([]byte, frameBytes/2)); got != StateQuiet {
 		t.Fatalf("partial frame state = %v, want quiet", got)
 	}
 	// The remaining half completes one frame and is analyzed.
-	if got := m.AnalyzeAudio(make([]byte, frameBytes/2)); got != StateStarting {
+	if got := analyze(t, m, make([]byte, frameBytes/2)); got != StateStarting {
 		t.Fatalf("completed frame state = %v, want starting", got)
 	}
 }
@@ -119,7 +131,7 @@ func TestStateMachineGatesOnVolume(t *testing.T) {
 	t.Run("silence stays quiet however confident", func(t *testing.T) {
 		m := confident()
 		for i := range 5 {
-			if got := m.AnalyzeAudio(make([]byte, frameBytes)); got != StateQuiet {
+			if got := analyze(t, m, make([]byte, frameBytes)); got != StateQuiet {
 				t.Fatalf("frame %d state = %v, want quiet: silence passed the volume gate", i+1, got)
 			}
 		}
@@ -136,7 +148,7 @@ func TestStateMachineGatesOnVolume(t *testing.T) {
 		var frames int
 		for range 20 {
 			frames++
-			if m.AnalyzeAudio(frame) == StateSpeaking {
+			if analyze(t, m, frame) == StateSpeaking {
 				break
 			}
 		}
@@ -154,7 +166,7 @@ func TestStateMachineGatesOnVolume(t *testing.T) {
 		m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
 		_ = m.SetSampleRate(16000)
 		for range 3 {
-			m.AnalyzeAudio(make([]byte, frameBytes))
+			analyze(t, m, make([]byte, frameBytes))
 		}
 		if m.state != StateSpeaking {
 			t.Fatalf("state = %v, want speaking with no minimum volume set", m.state)
@@ -173,7 +185,7 @@ func TestSetParamsKeepsBufferedAudio(t *testing.T) {
 
 	// Half an analysis frame, which stays buffered because it cannot be decided.
 	half := make([]byte, frameBytes/2)
-	if got := m.AnalyzeAudio(half); got != StateQuiet {
+	if got := analyze(t, m, half); got != StateQuiet {
 		t.Fatalf("state = %v, want quiet with only half a frame in", got)
 	}
 	if len(m.buf) != frameBytes/2 {
@@ -192,7 +204,7 @@ func TestSetParamsKeepsBufferedAudio(t *testing.T) {
 	}
 
 	// The other half completes the frame that was waiting.
-	m.AnalyzeAudio(make([]byte, frameBytes/2))
+	analyze(t, m, make([]byte, frameBytes/2))
 	if len(m.buf) != 0 {
 		t.Errorf("buffered %d bytes, want the completed frame consumed", len(m.buf))
 	}
@@ -245,5 +257,29 @@ func TestFrameCountsRoundHalfToEven(t *testing.T) {
 			t.Errorf("%v s at %d Hz: start %d, stop %d frames, want %d",
 				c.secs, c.rate, m.startFrames, m.stopFrames, c.want)
 		}
+	}
+}
+
+// TestAnalyzeAudioFailsBeforeTheSampleRateIsSet checks an analysis asked for
+// before SetSampleRate fails rather than spinning: with no rate there is no
+// frame size to cut the audio into. The audio is kept, and analyzed once the
+// rate is set.
+func TestAnalyzeAudioFailsBeforeTheSampleRateIsSet(t *testing.T) {
+	fc := &fakeConfidencer{frameSamples: 1600, confs: []float64{0.9}}
+	m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: 0.2, StopSecs: 0.3})
+
+	state, err := m.AnalyzeAudio(make([]byte, frameBytes))
+	if !errors.Is(err, errNoSampleRate) {
+		t.Fatalf("AnalyzeAudio err = %v, want %v", err, errNoSampleRate)
+	}
+	if state != StateQuiet {
+		t.Errorf("state = %v, want quiet", state)
+	}
+
+	if err := m.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+	if got := analyze(t, m, nil); got != StateStarting {
+		t.Errorf("state = %v once the rate is set, want starting on the audio kept", got)
 	}
 }

@@ -37,12 +37,12 @@ func newScriptedVAD(states ...vad.State) *scriptedVAD {
 
 func (f *scriptedVAD) SetSampleRate(int) error { return nil }
 
-func (f *scriptedVAD) AnalyzeAudio([]byte) vad.State {
+func (f *scriptedVAD) AnalyzeAudio([]byte) (vad.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := f.states[min(f.i, len(f.states)-1)]
 	f.i++
-	return s
+	return s, nil
 }
 
 func (f *scriptedVAD) Params() vad.Params     { return f.params }

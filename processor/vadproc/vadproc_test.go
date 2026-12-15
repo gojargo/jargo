@@ -30,10 +30,10 @@ func newFakeVAD(states ...vad.State) *fakeVAD {
 }
 
 func (f *fakeVAD) SetSampleRate(int) error { return nil }
-func (f *fakeVAD) AnalyzeAudio([]byte) vad.State {
+func (f *fakeVAD) AnalyzeAudio([]byte) (vad.State, error) {
 	s := f.states[min(f.i, len(f.states)-1)]
 	f.i++
-	return s
+	return s, nil
 }
 func (f *fakeVAD) Params() vad.Params     { return f.params }
 func (f *fakeVAD) SetParams(p vad.Params) { f.params = p }

@@ -206,7 +206,11 @@ func (ls *longStream) analyze(audio []float64) []State {
 	var states []State
 	for start := 0; start+frameBytes <= len(pcm); start += frameBytes {
 		before := ls.analyzer.windowsSinceReset
-		states = append(states, ls.analyzer.AnalyzeAudio(pcm[start:start+frameBytes]))
+		state, err := ls.analyzer.AnalyzeAudio(pcm[start : start+frameBytes])
+		if err != nil {
+			ls.t.Fatalf("AnalyzeAudio: %v", err)
+		}
+		states = append(states, state)
 		if ls.analyzer.windowsSinceReset < before {
 			ls.resetPositions = append(ls.resetPositions, float64(start/2)/float64(ls.sampleRate))
 		}

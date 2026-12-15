@@ -18,6 +18,7 @@ var (
 	errInvalidSampleRate     = errors.New("vad: the sample rate must be positive")
 	errUnexpectedTensor      = errors.New("vad: unexpected output tensor type")
 	errClosedModel           = errors.New("vad: shared SileroModel is closed or uninitialized")
+	errNoSampleRate          = errors.New("vad: no sample rate set; call SetSampleRate before AnalyzeAudio")
 )
 
 // Model state resets.

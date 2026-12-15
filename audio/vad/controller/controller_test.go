@@ -35,6 +35,8 @@ type mockAnalyzer struct {
 	accept int
 	// analyzed is how many bytes of audio have reached the detector in total.
 	analyzed int
+	// err is what the analysis fails with, nil for one that succeeds.
+	err error
 }
 
 func newMockAnalyzer() *mockAnalyzer {
@@ -58,11 +60,11 @@ func (m *mockAnalyzer) SetSampleRate(rate int) error {
 	return nil
 }
 
-func (m *mockAnalyzer) AnalyzeAudio(buffer []byte) vad.State {
+func (m *mockAnalyzer) AnalyzeAudio(buffer []byte) (vad.State, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.analyzed += len(buffer)
-	return m.next
+	return m.next, m.err
 }
 
 func (m *mockAnalyzer) Params() vad.Params {
@@ -531,5 +533,28 @@ func TestControllerLeavesQuietAloneWhenAudioStops(t *testing.T) {
 
 	if _, stopped, _ := r.counts(); stopped != 0 {
 		t.Errorf("a quiet line reported speech stopping %d times, want 0", stopped)
+	}
+}
+
+// errAnalysis stands in for a detector failing to analyze a chunk.
+var errAnalysis = errors.New("analysis failed")
+
+// TestControllerReturnsAFailedAnalysis checks an analysis that fails is
+// returned from ProcessFrame, for the processor hosting the controller to
+// report, and that nothing is reported for the audio it failed on.
+func TestControllerReturnsAFailedAnalysis(t *testing.T) {
+	a := newMockAnalyzer()
+	r := newRecorder()
+	c := newTestController(t, a, r, controller.Config{})
+
+	a.setNextState(vad.StateSpeaking)
+	a.mu.Lock()
+	a.err = errAnalysis
+	a.mu.Unlock()
+	if err := c.ProcessFrame(context.Background(), audioChunk()); !errors.Is(err, errAnalysis) {
+		t.Fatalf("ProcessFrame err = %v, want %v", err, errAnalysis)
+	}
+	if started, _, activity := r.counts(); started != 0 || activity != 0 {
+		t.Errorf("a failed analysis reported %d starts and %d activity, want none", started, activity)
 	}
 }

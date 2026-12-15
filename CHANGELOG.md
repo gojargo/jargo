@@ -259,6 +259,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Use `turn.DefaultSmartTurnParams()` (a pointer) for `turn.DefaultParams()`;
   `turn.WithParams` and `turn.HTTPConfig.Params` take a `*turn.SmartTurnParams`.
   The parameters cross a bus as `SmartTurnParams`.
+- **Breaking:** `vad.Analyzer.AnalyzeAudio` returns `(vad.State, error)`. An
+  analysis asked for before `SetSampleRate` has set a rate fails, where it spun
+  forever on a frame size of zero. The VAD controller returns the error from
+  `ProcessFrame`, so the processor hosting it (`vadproc.Processor`, the user
+  aggregator) reports it as an error frame. An analyzer of your own that
+  overrides `AnalyzeAudio` returns a nil error.
 
 ### Fixed
 

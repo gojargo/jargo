@@ -836,11 +836,11 @@ type energyVAD struct {
 
 func (*energyVAD) SetSampleRate(int) error { return nil }
 
-func (*energyVAD) AnalyzeAudio(buffer []byte) vad.State {
+func (*energyVAD) AnalyzeAudio(buffer []byte) (vad.State, error) {
 	if slices.ContainsFunc(buffer, func(b byte) bool { return b != 0 }) {
-		return vad.StateSpeaking
+		return vad.StateSpeaking, nil
 	}
-	return vad.StateQuiet
+	return vad.StateQuiet, nil
 }
 
 func (v *energyVAD) Params() vad.Params     { return v.params }
