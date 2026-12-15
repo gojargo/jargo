@@ -1,11 +1,14 @@
 package nvidia
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -319,4 +322,62 @@ func TestTextWithoutLettersOrDigitsIsNotSent(t *testing.T) {
 	if calls := rec.snapshot(); len(calls) != 0 {
 		t.Errorf("calls = %+v, want none", calls)
 	}
+}
+
+// A StopFrame ends the run and leaves the service as it is, so a stitched
+// stream the server has not finished is still being read when the worker shuts
+// its loop down. The loop cancels the tasks left on it and waits for them, so
+// the cancel has to end the read.
+//
+// The canceled read is not a failed synthesis, and nothing is reported for it.
+func TestLoopShutdownEndsTheReadOfAStitchedStreamLeftOpen(t *testing.T) {
+	logs := &lockedBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	rec, addr := startCallRecorder(t, true)
+	r := runTTSPipeline(t, stitchedTTS(addr, SynthesisModeStitched))
+
+	r.task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+	r.task.QueueFrame(frames.NewLLMTextFrame("A long answer. "))
+	r.task.QueueFrame(frames.NewLLMTextFrame("And"))
+	waitUntil(t, "the sentence never reached the server", func() bool {
+		calls := rec.snapshot()
+		return len(calls) == 1 && len(calls[0].texts) == 1
+	})
+	r.task.QueueFrame(frames.NewStopFrame())
+
+	select {
+	case err := <-r.done:
+		// Handed back for the cleanup, which waits for the run as well.
+		r.done <- err
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pipeline did not shut down with a stitched stream left open")
+	}
+	waitUntil(t, "the stream was never canceled", func() bool {
+		calls := rec.snapshot()
+		return len(calls) == 1 && calls[0].canceled
+	})
+	if out := logs.String(); strings.Contains(out, "NvidiaTTS synthesis error") {
+		t.Errorf("the canceled read was reported as a synthesis error:\n%s", out)
+	}
+}
+
+// lockedBuffer is a log sink several goroutines write to.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
