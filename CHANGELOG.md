@@ -402,6 +402,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   they were asked for. Two callers sharing an analyzer (two controllers, or two
   sessions) analyzed at once, reading and writing the same buffered audio,
   detection state, volume window and model state.
+- Silero logs, as an error, every window it fails to score, and checks each
+  window before running the model on it: the rate must be 8000 or 16000 Hz and
+  the window 256 or 512 samples to match. A failed inference read as silence
+  with nothing in the logs, and an analyzer built `WithSampleRate` at a rate the
+  model does not run at fed the model that rate. Such a window now scores 0.
 
 ### Added
 

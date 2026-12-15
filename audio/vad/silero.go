@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/internal/onnxrt"
 )
@@ -19,6 +20,9 @@ var (
 	errUnexpectedTensor      = errors.New("vad: unexpected output tensor type")
 	errClosedModel           = errors.New("vad: shared SileroModel is closed or uninitialized")
 	errNoSampleRate          = errors.New("vad: no sample rate set; call SetSampleRate before AnalyzeAudio")
+	errModelSampleRate       = errors.New("vad: supported sampling rates: [8000, 16000]")
+	errChunkTooShort         = errors.New("vad: input audio chunk is too short")
+	errModelWindowLength     = errors.New("vad: supported values: 256 for 8000 sample rate, 512 for 16000")
 )
 
 // Model state resets.
@@ -203,8 +207,26 @@ func (s *Silero) NumFramesRequired() int {
 // VoiceConfidence runs the model over one frame and returns its speech
 // probability in [0,1]. buffer is exactly numFramesRequired samples of mono
 // 16-bit PCM.
+//
+// A frame the model cannot score (one at a rate the model does not run at, or
+// of the wrong length) or an inference that fails is logged as an error and
+// scores 0, so the state machine errs toward quiet.
 func (s *Silero) VoiceConfidence(buffer []byte) float64 {
-	samples := pcmToFloat32(buffer)
+	conf, err := s.score(pcmToFloat32(buffer))
+	if err != nil {
+		slog.Error(fmt.Sprintf("Error analyzing audio with Silero VAD: %v", err))
+		return 0
+	}
+	s.maybeResetModel(conf)
+	return conf
+}
+
+// score validates one frame of samples and runs the model over it, carrying
+// the model's input context from one frame to the next.
+func (s *Silero) score(samples []float32) (float64, error) {
+	if err := validateModelInput(samples, s.sampleRate); err != nil {
+		return 0, err
+	}
 
 	// The model expects the previous trailing context prepended to the frame;
 	// the new context is the trailing samples of this combined input.
@@ -214,15 +236,30 @@ func (s *Silero) VoiceConfidence(buffer []byte) float64 {
 
 	conf, err := s.run(input)
 	if err != nil {
-		// An inference failure should not crash the pipeline; treat the frame
-		// as silence so the state machine errs toward quiet.
-		return 0
+		return 0, err
 	}
 
 	s.context = append(s.context[:0], input[len(input)-s.contextSize:]...)
+	return conf, nil
+}
 
-	s.maybeResetModel(conf)
-	return conf
+// validateModelInput checks a frame is one the model scores: a rate of 8000 or
+// 16000 Hz, and a window of 256 samples at 8 kHz or 512 at 16 kHz.
+func validateModelInput(samples []float32, sampleRate int) error {
+	if sampleRate != 8000 && sampleRate != 16000 {
+		return errModelSampleRate
+	}
+	if len(samples) == 0 || float64(sampleRate)/float64(len(samples)) > 31.25 {
+		return errChunkTooShort
+	}
+	numSamples := 256
+	if sampleRate == 16000 {
+		numSamples = 512
+	}
+	if len(samples) != numSamples {
+		return fmt.Errorf("%w; provided number of samples is %d", errModelWindowLength, len(samples))
+	}
+	return nil
 }
 
 // maybeResetModel resets the model's state once a reset is due and the user is
