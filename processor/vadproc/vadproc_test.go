@@ -36,10 +36,13 @@ func (f *fakeVAD) AnalyzeAudio([]byte) (vad.State, error) {
 	f.i++
 	return s, nil
 }
-func (f *fakeVAD) Params() vad.Params     { return f.params }
-func (f *fakeVAD) SetParams(p vad.Params) { f.params = p }
-func (f *fakeVAD) Reset()                 {}
-func (f *fakeVAD) Close() error           { return nil }
+func (f *fakeVAD) Params() vad.Params { return f.params }
+func (f *fakeVAD) SetParams(p vad.Params) error {
+	f.params = p
+	return nil
+}
+func (f *fakeVAD) Reset()       {}
+func (f *fakeVAD) Close() error { return nil }
 
 // runVAD drives a VAD processor with the scripted states (one per 20 ms frame at
 // 16 kHz) and returns the ordered names of the VAD frames it emitted. period is

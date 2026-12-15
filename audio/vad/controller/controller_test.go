@@ -80,10 +80,11 @@ func (m *mockAnalyzer) Params() vad.Params {
 	return m.params
 }
 
-func (m *mockAnalyzer) SetParams(p vad.Params) {
+func (m *mockAnalyzer) SetParams(p vad.Params) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.params = p
+	return m.err
 }
 
 func (m *mockAnalyzer) Reset() {}
@@ -597,4 +598,28 @@ func TestControllerKeepsSpeechWhileAChunkIsAnalyzed(t *testing.T) {
 		}
 		c.Stop()
 	})
+}
+
+// TestControllerReturnsParamsTheDetectorRefuses checks a parameter update the
+// detector fails on is returned from ProcessFrame and not reported.
+func TestControllerReturnsParamsTheDetectorRefuses(t *testing.T) {
+	a := newMockAnalyzer()
+	r := newRecorder()
+	c := newTestController(t, a, r, controller.Config{})
+	r.mu.Lock()
+	reported := len(r.broadcast)
+	r.mu.Unlock()
+
+	a.mu.Lock()
+	a.err = errAnalysis
+	a.mu.Unlock()
+	err := c.ProcessFrame(context.Background(), frames.NewVADParamsUpdateFrame(vad.DefaultParams()))
+	if !errors.Is(err, errAnalysis) {
+		t.Fatalf("ProcessFrame err = %v, want %v", err, errAnalysis)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.broadcast) != reported {
+		t.Errorf("%d frames broadcast after the refused update, want none", len(r.broadcast)-reported)
+	}
 }

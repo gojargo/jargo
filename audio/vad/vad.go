@@ -109,8 +109,10 @@ type Analyzer interface {
 	Params() Params
 	// SetParams applies new detection parameters at runtime and resets the
 	// detection state, so a change takes effect from the next chunk rather than
-	// part-way through the one being decided.
-	SetParams(params Params)
+	// part-way through the one being decided. Before SetSampleRate has set a
+	// rate the parameters are kept but nothing can be sized from them, and it
+	// fails.
+	SetParams(params Params) error
 	// Reset clears all internal state.
 	Reset()
 	// Close releases any resources (for example a model session).
@@ -200,12 +202,14 @@ func (m *Base) Params() Params { return m.params }
 
 // SetParams implements part of Analyzer. It recomputes the frame counts the
 // parameters size and resets the detection state, so the new values apply from
-// a clean start rather than to a decision already part-way made.
-func (m *Base) SetParams(params Params) {
+// a clean start rather than to a decision already part-way made. Before a
+// sample rate is set it keeps the parameters and fails.
+func (m *Base) SetParams(params Params) error {
 	m.params = params
-	if m.sampleRate > 0 {
-		_ = m.SetSampleRate(m.sampleRate)
+	if m.sampleRate <= 0 {
+		return errNoSampleRate
 	}
+	return m.SetSampleRate(m.sampleRate)
 }
 
 // SetSampleRate sets the stream sample rate, recomputes the frame size and the

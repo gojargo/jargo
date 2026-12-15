@@ -196,7 +196,9 @@ func TestSetParamsKeepsBufferedAudio(t *testing.T) {
 		t.Fatalf("buffered %d bytes, want the half frame held", len(m.buf))
 	}
 
-	m.SetParams(Params{Confidence: 0.5, StartSecs: 0.2, StopSecs: 0.3})
+	if err := m.SetParams(Params{Confidence: 0.5, StartSecs: 0.2, StopSecs: 0.3}); err != nil {
+		t.Fatal(err)
+	}
 
 	if len(m.buf) != frameBytes/2 {
 		t.Errorf("buffered %d bytes after a parameter change, want the half frame kept", len(m.buf))
@@ -354,5 +356,19 @@ func TestAnalyzeAudioFailsWhenTheVolumeCannotBeMeasured(t *testing.T) {
 	}
 	if _, err := m.AnalyzeAudio(make([]byte, 16)); !errors.Is(err, loudness.ErrSampleRateOutOfRange) {
 		t.Errorf("AnalyzeAudio err = %v, want %v", err, loudness.ErrSampleRateOutOfRange)
+	}
+}
+
+// TestSetParamsFailsBeforeTheSampleRateIsSet checks parameters set before a
+// sample rate is known are kept, but fail: nothing can be sized from them yet.
+func TestSetParamsFailsBeforeTheSampleRateIsSet(t *testing.T) {
+	fc := &fakeConfidencer{frameSamples: 1600, confs: []float64{0}}
+	m := NewBase(fc, 0, DefaultParams())
+	params := Params{Confidence: 0.5, StartSecs: 0.4, StopSecs: 0.4}
+	if err := m.SetParams(params); !errors.Is(err, errNoSampleRate) {
+		t.Fatalf("SetParams err = %v, want %v", err, errNoSampleRate)
+	}
+	if got := m.Params(); got != params {
+		t.Errorf("Params() = %+v, want the parameters kept: %+v", got, params)
 	}
 }

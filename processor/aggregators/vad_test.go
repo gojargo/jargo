@@ -45,10 +45,13 @@ func (f *scriptedVAD) AnalyzeAudio([]byte) (vad.State, error) {
 	return s, nil
 }
 
-func (f *scriptedVAD) Params() vad.Params     { return f.params }
-func (f *scriptedVAD) SetParams(p vad.Params) { f.params = p }
-func (f *scriptedVAD) Reset()                 {}
-func (f *scriptedVAD) Close() error           { return nil }
+func (f *scriptedVAD) Params() vad.Params { return f.params }
+func (f *scriptedVAD) SetParams(p vad.Params) error {
+	f.params = p
+	return nil
+}
+func (f *scriptedVAD) Reset()       {}
+func (f *scriptedVAD) Close() error { return nil }
 
 // audioChunk is 20 ms of silence at 16 kHz, which is what a transport delivers.
 func audioChunk() *frames.InputAudioRawFrame {

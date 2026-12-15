@@ -843,10 +843,13 @@ func (*energyVAD) AnalyzeAudio(buffer []byte) (vad.State, error) {
 	return vad.StateQuiet, nil
 }
 
-func (v *energyVAD) Params() vad.Params     { return v.params }
-func (v *energyVAD) SetParams(p vad.Params) { v.params = p }
-func (*energyVAD) Reset()                   {}
-func (*energyVAD) Close() error             { return nil }
+func (v *energyVAD) Params() vad.Params { return v.params }
+func (v *energyVAD) SetParams(p vad.Params) error {
+	v.params = p
+	return nil
+}
+func (*energyVAD) Reset()       {}
+func (*energyVAD) Close() error { return nil }
 
 // cannedTranscriber hears the same words in every segment.
 type cannedTranscriber struct{ text string }

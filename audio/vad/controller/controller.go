@@ -125,13 +125,16 @@ func (c *Controller) Params() vad.Params { return c.analyzer.Params() }
 // ProcessFrame drives the detector from one frame. It acts on incoming audio and
 // on a request to change the parameters; anything else it ignores. Its owner
 // starts and stops it around the session with Start and Stop. It returns the
-// error of an analysis that failed, with nothing reported for that audio.
+// error of an analysis that failed, with nothing reported for that audio, and
+// of parameters the detector could not take, which are then not reported.
 func (c *Controller) ProcessFrame(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case frames.InputAudioFrame:
 		return c.handleAudio(ctx, fr.AudioData())
 	case *frames.VADParamsUpdateFrame:
-		c.analyzer.SetParams(fr.Params)
+		if err := c.analyzer.SetParams(fr.Params); err != nil {
+			return err
+		}
 		c.ReportParams(ctx)
 	}
 	return nil

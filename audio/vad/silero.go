@@ -19,7 +19,7 @@ var (
 	errInvalidSampleRate     = errors.New("vad: the sample rate must be positive")
 	errUnexpectedTensor      = errors.New("vad: unexpected output tensor type")
 	errClosedModel           = errors.New("vad: shared SileroModel is closed or uninitialized")
-	errNoSampleRate          = errors.New("vad: no sample rate set; call SetSampleRate before AnalyzeAudio")
+	errNoSampleRate          = errors.New("vad: no sample rate set; call SetSampleRate first")
 	errModelSampleRate       = errors.New("vad: supported sampling rates: [8000, 16000]")
 	errChunkTooShort         = errors.New("vad: input audio chunk is too short")
 	errModelWindowLength     = errors.New("vad: supported values: 256 for 8000 sample rate, 512 for 16000")

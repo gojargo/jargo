@@ -287,6 +287,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after speech before a sample rate is set, where they ended the turn at once.
   `TurnAnalyzerStop` returns the error, so the processor running it reports it.
   An analyzer of your own returns a nil error.
+- **Breaking:** `vad.Analyzer.SetParams` returns an `error`. Parameters set
+  before `SetSampleRate` has set a rate are kept but fail, since nothing can be
+  sized from them yet; they were taken silently. The VAD controller returns the
+  error from `ProcessFrame` on a `VADParamsUpdateFrame` and does not report the
+  parameters. An analyzer of your own that overrides `SetParams` returns a nil
+  error.
 
 ### Fixed
 
