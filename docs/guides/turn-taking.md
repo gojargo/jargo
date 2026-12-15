@@ -146,7 +146,9 @@ agg := aggregators.New(convo, aggregators.WithVAD(aggregators.VADConfig{Analyzer
 The start/stop chains are pluggable (`turns.StartStrategy` / `turns.StopStrategy`):
 VAD, transcription, min-words and wake-phrase starts; Smart-Turn, speech-timeout,
 external and eager stops. Smart Turn runs locally by default
-(`turn.NewSmartTurnV3`); `turn.NewHTTPSmartTurn` asks a remote service for the
+(`turn.NewSmartTurnV3`, which can load another compatible model with
+`turn.WithModelPath`, run on more threads with `turn.WithCPUCount`, and save the
+audio of every analyzed turn with `turn.WithLogData`); `turn.NewHTTPSmartTurn` asks a remote service for the
 same verdict instead, for a deployment that scores turns somewhere other than in
 the bot. An analyzer of your own embeds `turn.BaseSmartTurn`
 (`turn.NewBaseSmartTurn`), which buffers and segments the user's audio, and

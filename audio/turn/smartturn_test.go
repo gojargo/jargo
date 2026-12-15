@@ -1,7 +1,11 @@
 package turn
 
 import (
+	"encoding/binary"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -121,6 +125,78 @@ func TestSmartTurnAnalyzesAgainAfterCleanup(t *testing.T) {
 			if err := s.Cleanup(); err != nil {
 				t.Fatalf("Cleanup %d: %v", i+1, err)
 			}
+		}
+	})
+}
+
+// A model can be loaded from a file rather than the one built in. It needs the
+// ONNX runtime.
+func TestSmartTurnLoadsAModelFromAPath(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if !onnxrt.Available() {
+			t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+		}
+		path := filepath.Join(t.TempDir(), "model.onnx")
+		if err := os.WriteFile(path, smartTurnModel, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		s, err := NewSmartTurnV3(WithModelPath(path), WithCPUCount(2))
+		if err != nil {
+			t.Fatalf("NewSmartTurnV3: %v", err)
+		}
+		if _, err := s.runModel(logmel.Features(refAudio())); err != nil {
+			t.Errorf("the model loaded from %s does not run: %v", path, err)
+		}
+
+		if _, err := NewSmartTurnV3(WithModelPath(filepath.Join(t.TempDir(), "missing.onnx"))); err == nil {
+			t.Error("a model path that does not exist loaded")
+		}
+	})
+}
+
+// With the audio log on, every analyzed segment is written to a WAV file at
+// the rate the analyzer was given it, named for the prediction. It needs the
+// ONNX runtime.
+func TestSmartTurnLogsTheAnalyzedAudio(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	t.Chdir(t.TempDir())
+	synctest.Test(t, func(t *testing.T) {
+		s, err := NewSmartTurnV3(WithLogData(true))
+		if err != nil {
+			t.Fatalf("NewSmartTurnV3: %v", err)
+		}
+		s.SetSampleRate(48000)
+
+		audio := sine(440, 48000, 1)
+		pred, err := s.predictEndpoint(audio)
+		if err != nil {
+			t.Fatalf("predictEndpoint: %v", err)
+		}
+		synctest.Wait() // the file is written in the background
+
+		files, err := filepath.Glob(filepath.Join("smart_turn_audio_log", "*.wav"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("logged %v (%v), want one WAV file", files, err)
+		}
+		want := "_incomplete.wav"
+		if pred.Complete {
+			want = "_complete.wav"
+		}
+		if !strings.HasSuffix(files[0], want) {
+			t.Errorf("logged %s, want a name ending in %s", files[0], want)
+		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rate := binary.LittleEndian.Uint32(data[24:28]); rate != 48000 {
+			t.Errorf("the log is at %d Hz, want the analyzer's 48000", rate)
+		}
+		if samples := (len(data) - 44) / 2; samples != len(audio) {
+			t.Errorf("the log holds %d samples, want the %d analyzed", samples, len(audio))
 		}
 	})
 }

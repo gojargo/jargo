@@ -1,16 +1,21 @@
 package turn
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"runtime"
+	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/internal/logmel"
 	"github.com/gojargo/jargo/internal/onnxrt"
+	"github.com/gojargo/jargo/internal/wavenc"
 )
 
 //go:embed smart-turn-v3.2-cpu.onnx
@@ -29,54 +34,100 @@ type SmartTurnV3 struct {
 	// long as the analyzer lives: Cleanup leaves it, and it is released when the
 	// analyzer is garbage collected.
 	session *onnxrt.Session
+	// logData writes every analyzed segment to a WAV file.
+	logData bool
+}
+
+// smartTurnV3Config is what the options of NewSmartTurnV3 set.
+type smartTurnV3Config struct {
+	SmartTurnConfig
+	modelPath string
+	cpuCount  int
+	logData   bool
 }
 
 // Option configures a SmartTurnV3 analyzer.
-type Option func(*SmartTurnConfig)
+type Option func(*smartTurnV3Config)
 
 // WithParams sets the analysis parameters; nil keeps the defaults.
 func WithParams(p *SmartTurnParams) Option {
-	return func(cfg *SmartTurnConfig) { cfg.Params = p }
+	return func(cfg *smartTurnV3Config) { cfg.Params = p }
 }
 
 // WithSampleRate fixes the rate of the audio the analyzer is given, in Hz,
 // over the one the pipeline sets.
 func WithSampleRate(sampleRate int) Option {
-	return func(cfg *SmartTurnConfig) { cfg.SampleRate = sampleRate }
+	return func(cfg *smartTurnV3Config) { cfg.SampleRate = sampleRate }
 }
 
-// NewSmartTurnV3 loads the embedded smart-turn-v3 model and returns an analyzer.
-// It requires the ONNX runtime to be locatable (see the onnxrt package).
+// WithModelPath loads the model from an ONNX file compatible with
+// smart-turn-v3 rather than the one built into the package. An empty path keeps
+// the built-in smart-turn-v3.2-cpu model.
+func WithModelPath(path string) Option {
+	return func(cfg *smartTurnV3Config) { cfg.modelPath = path }
+}
+
+// WithCPUCount sets the number of CPUs the model runs on, its intra-op
+// threads. The default is 1; zero leaves the runtime's own default of about one
+// per core.
+func WithCPUCount(n int) Option {
+	return func(cfg *smartTurnV3Config) { cfg.cpuCount = n }
+}
+
+// WithLogData writes every segment the model analyzes to a WAV file, at the
+// rate the analyzer was given it, under smart_turn_audio_log in the working
+// directory. Each file is named for the time of the analysis and ends in
+// _complete or _incomplete for the prediction. It is for collecting the audio
+// turns are decided on, to examine or to train on.
+func WithLogData(enabled bool) Option {
+	return func(cfg *smartTurnV3Config) { cfg.logData = enabled }
+}
+
+// NewSmartTurnV3 loads the smart-turn-v3 model, the built-in one unless
+// WithModelPath names another, and returns an analyzer. It requires the ONNX
+// runtime to be locatable (see the onnxrt package).
 func NewSmartTurnV3(opts ...Option) (*SmartTurnV3, error) {
-	var cfg SmartTurnConfig
+	cfg := smartTurnV3Config{cpuCount: 1}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
 
-	slog.Debug(fmt.Sprintf("Loading Local Smart Turn v3.x model from %s...", embeddedModelName))
-	session, err := newSmartTurnSession()
+	model, name := smartTurnModel, embeddedModelName
+	if cfg.modelPath != "" {
+		name = cfg.modelPath
+	}
+	slog.Debug(fmt.Sprintf("Loading Local Smart Turn v3.x model from %s...", name))
+	if cfg.modelPath != "" {
+		var err error
+		if model, err = os.ReadFile(cfg.modelPath); err != nil {
+			return nil, fmt.Errorf("turn: load Smart Turn model: %w", err)
+		}
+	}
+	session, err := newSmartTurnSession(model, cfg.cpuCount)
 	if err != nil {
 		return nil, err
 	}
 	slog.Debug("Loaded Local Smart Turn v3.x")
 
-	s := &SmartTurnV3{session: session}
+	s := &SmartTurnV3{session: session, logData: cfg.logData}
 	// Nothing closes the session while the analyzer is in use, since a cleaned
 	// up analyzer goes on analyzing. It is the analyzer becoming unreachable
 	// that ends the session's use.
 	runtime.AddCleanup(s, func(session *onnxrt.Session) { _ = session.Close() }, session)
-	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), cfg)
+	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), cfg.SmartTurnConfig)
 	return s, nil
 }
 
-// newSmartTurnSession opens a session on the embedded model.
-func newSmartTurnSession() (*onnxrt.Session, error) {
-	// One thread per Run, for the reason given in the VAD analyzer: this model
-	// runs only at the end of an utterance, so a spinning pool sized to the host
-	// burns cores between inferences without making any of them faster.
-	session, err := onnxrt.NewWithOptions(smartTurnModel,
+// newSmartTurnSession opens a session on a smart-turn-v3 model, running on the
+// given number of intra-op threads.
+//
+// One thread per Run is the default, for the reason given in the VAD analyzer:
+// this model runs only at the end of an utterance, so a spinning pool sized to
+// the host burns cores between inferences without making any of them faster.
+func newSmartTurnSession(model []byte, cpuCount int) (*onnxrt.Session, error) {
+	session, err := onnxrt.NewWithOptions(model,
 		[]string{"input_features"}, []string{"logits"},
-		onnxrt.Options{IntraOpThreads: 1})
+		onnxrt.Options{IntraOpThreads: cpuCount})
 	if err != nil {
 		return nil, fmt.Errorf("turn: load Smart Turn model: %w", err)
 	}
@@ -87,6 +138,9 @@ func newSmartTurnSession() (*onnxrt.Session, error) {
 // the segment and runs the model, returning whether the turn is complete and
 // the completion probability.
 func (s *SmartTurnV3) predictEndpoint(audio []float32) (Prediction, error) {
+	analyzed := audio
+	actualRate := cmp.Or(s.sampleRate, logmel.SampleRate)
+
 	audio, err := resampleToModelRate(audio, s.sampleRate)
 	if err != nil {
 		return Prediction{}, err
@@ -97,7 +151,46 @@ func (s *SmartTurnV3) predictEndpoint(audio []float32) (Prediction, error) {
 	if err != nil {
 		return Prediction{}, err
 	}
-	return Prediction{Complete: prob > 0.5, Probability: prob}, nil
+	pred := Prediction{Complete: prob > 0.5, Probability: prob}
+
+	if s.logData {
+		suffix := "_incomplete"
+		if pred.Complete {
+			suffix = "_complete"
+		}
+		if err := writeAudioLog(analyzed, actualRate, suffix); err != nil {
+			return Prediction{}, err
+		}
+	}
+	return pred, nil
+}
+
+// audioLogDir is where WithLogData writes the analyzed segments, under the
+// working directory.
+const audioLogDir = "smart_turn_audio_log"
+
+// writeAudioLog writes a segment to a WAV file named for the current time,
+// with the given suffix, under audioLogDir. The directory is made at once; the
+// file is written in the background, and how that went is logged.
+func writeAudioLog(audio []float32, sampleRate int, suffix string) error {
+	timestamp := time.Now().Format("2006-01-02__15:04:05.000")
+	if err := os.MkdirAll(audioLogDir, 0o750); err != nil {
+		return fmt.Errorf("turn: make the audio log directory: %w", err)
+	}
+	filename := filepath.Join(".", audioLogDir, timestamp+suffix+".wav")
+
+	pcm := make([]byte, len(audio)*2)
+	for i, v := range audio {
+		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(int16(v*32767)))
+	}
+	go func() {
+		if err := os.WriteFile(filename, wavenc.Encode(pcm, sampleRate, 1), 0o600); err != nil {
+			slog.Error(fmt.Sprintf("Failed to write audio to %s: %v", filename, err))
+			return
+		}
+		slog.Debug("Wrote audio to " + filename)
+	}()
+	return nil
 }
 
 // runModel runs the model on a precomputed [80*800] feature matrix and returns

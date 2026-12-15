@@ -446,6 +446,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   overrides the pipeline's: `turn.NewBase(rate)` for an analyzer of your own,
   `turn.WithSampleRate` for `turn.NewSmartTurnV3`, and `SampleRate` in
   `turn.SmartTurnConfig` and `turn.HTTPConfig`.
+- `turn.NewSmartTurnV3` takes `turn.WithModelPath`, which loads a compatible
+  ONNX model from a file instead of the built-in smart-turn-v3.2-cpu one;
+  `turn.WithCPUCount`, the number of threads the model runs on (1 by default);
+  and `turn.WithLogData`, which writes every analyzed segment to a WAV file
+  under `smart_turn_audio_log` in the working directory, named for the time and
+  the prediction. The audio log is an option rather than an environment
+  variable, since library packages read none.
 
 ## [1.8.0] - 2026-12-10
 
