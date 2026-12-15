@@ -82,7 +82,7 @@ func (s *Serializer) Close() { s.codec.Close() }
 // Serialize converts an outbound frame to a Vonage message: audio as raw PCM in
 // a binary message, and the clear command and application messages as JSON
 // text.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	case *frames.InterruptionFrame:
 		s.codec.ResetOut()
@@ -97,11 +97,11 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		// as a notify command. RTVI is dropped here: it is the protocol a
 		// browser client speaks, and the connector has no use for it.
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		return wsserver.TextMessage(json.Marshal(fr.TransportMessage()))
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
@@ -219,14 +219,14 @@ func digitText(digit any) string {
 
 // media converts outgoing audio to the wire rate and sends it as raw PCM in a
 // binary message, which is how the connector takes it.
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
+func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 	pcm, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	if len(pcm) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.BinaryMessage(pcm, nil)
 }

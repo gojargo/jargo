@@ -175,11 +175,11 @@ func (s *Serializer) Close() { s.codec.Close() }
 
 // Serialize converts an outbound frame to a Telnyx message. Audio fails with
 // ErrUnsupportedEncoding when the inbound encoding is neither PCMU nor PCMA.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.hangup()
-		return wsserver.Message{}, nil
+		return nil, nil
 	case *frames.InterruptionFrame:
 		s.codec.ResetOut()
 		return wsserver.TextMessage(json.Marshal(event{Event: "clear"}))
@@ -192,11 +192,11 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		// dropped here: it is the protocol a browser client speaks, and a
 		// provider expecting its own control messages has no use for it.
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		return wsserver.TextMessage(json.Marshal(fr.TransportMessage()))
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
@@ -282,14 +282,14 @@ func deserializeDTMF(message map[string]any) (frames.Frame, error) {
 	return frames.NewInputDTMFFrame(key), nil
 }
 
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
+func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 	data, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingLinear)
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	if len(data) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	var serialized []byte
 	switch s.inboundEncoding {
@@ -298,10 +298,10 @@ func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
 	case EncodingPCMA:
 		serialized, err = g711.EncodeALaw(data)
 	default:
-		return wsserver.Message{}, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, s.inboundEncoding)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, s.inboundEncoding)
 	}
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	out := mediaOut{Event: eventMedia}
 	out.Media.Payload = base64.StdEncoding.EncodeToString(serialized)

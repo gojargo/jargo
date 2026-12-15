@@ -3,14 +3,18 @@ package frames
 // MixerControlFrame is the base for the frames that drive an output transport's
 // audio mixer at runtime. Assert this interface to test whether a frame is a
 // mixer control; embed MixerControlBase to define one. It is a control frame, so
-// a mixer change is ordered against the audio around it.
+// a mixer change takes effect in order with the audio before it, and it is
+// uninterruptible: an interruption does not drop it.
 type MixerControlFrame interface {
 	ControlFrame
 	isMixerControlFrame()
 }
 
 // MixerControlBase is embedded by mixer control frames.
-type MixerControlBase struct{ BaseControlFrame }
+type MixerControlBase struct {
+	BaseControlFrame
+	UninterruptibleMixin
+}
 
 func (*MixerControlBase) isMixerControlFrame() {}
 
@@ -26,7 +30,7 @@ type MixerUpdateSettingsFrame struct {
 // NewMixerUpdateSettingsFrame builds a MixerUpdateSettingsFrame carrying settings.
 func NewMixerUpdateSettingsFrame(settings map[string]any) *MixerUpdateSettingsFrame {
 	return &MixerUpdateSettingsFrame{
-		MixerControlBase: MixerControlBase{NewBaseControlFrame("MixerUpdateSettingsFrame")},
+		BaseControlFrame: NewBaseControlFrame("MixerUpdateSettingsFrame"),
 		Settings:         settings,
 	}
 }
@@ -42,7 +46,7 @@ type MixerEnableFrame struct {
 // NewMixerEnableFrame builds a MixerEnableFrame.
 func NewMixerEnableFrame(enable bool) *MixerEnableFrame {
 	return &MixerEnableFrame{
-		MixerControlBase: MixerControlBase{NewBaseControlFrame("MixerEnableFrame")},
+		BaseControlFrame: NewBaseControlFrame("MixerEnableFrame"),
 		Enable:           enable,
 	}
 }

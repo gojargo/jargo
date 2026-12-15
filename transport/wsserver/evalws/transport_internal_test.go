@@ -149,10 +149,14 @@ func TestCaptureFlagsReachTheSerializer(t *testing.T) {
 	}
 
 	// Captured, the bot's audio goes out as eval-bot-audio.
-	out, err := s.Serialize(frames.NewOutputAudioRawFrame([]byte{1, 2}, 24000, 1))
+	payloads, err := s.Serialize(frames.NewOutputAudioRawFrame([]byte{1, 2}, 24000, 1))
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(payloads) != 1 {
+		t.Fatalf("bot audio serialized to %d payloads, want one", len(payloads))
+	}
+	out := payloads[0]
 	want := `{"label":"rtvi-ai","type":"eval-bot-audio","data":{"audio":"AQI=","sampleRate":24000}}`
 	if string(out.Data) != want {
 		t.Fatalf("bot audio = %s, want %s", out.Data, want)

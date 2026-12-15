@@ -48,7 +48,7 @@ func (*Serializer) Setup(processor.Setup) error { return nil }
 // Serialize encodes an outbound frame. A frame this format has no message for
 // is logged and dropped: the transport hands audio over as an
 // OutputAudioRawFrame, so any other frame is one the client has no use for.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	out := &framepb.Frame{}
 	switch fr := f.(type) {
 	case *frames.TranscriptionFrame:
@@ -74,18 +74,18 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		}}
 	case frames.OutputTransportMessage:
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		// The payload travels as its JSON inside a message frame, which is what
 		// makes this the wire the RTVI protocol is carried on.
 		data, err := json.Marshal(fr.TransportMessage())
 		if err != nil {
-			return wsserver.Message{}, err
+			return nil, err
 		}
 		out.Frame = &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: string(data)}}
 	default:
 		slog.Warn("protobuf: frame type is not serializable", "type", fmt.Sprintf("%T", f))
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.BinaryMessage(proto.Marshal(out))
 }

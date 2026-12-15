@@ -42,6 +42,7 @@ type FileRawData struct {
 // It is a system frame.
 type InputFileRawFrame struct {
 	BaseSystemFrame
+	InputFrameMixin
 	FileRawData
 }
 

@@ -311,11 +311,20 @@ func (o *ClientOutputTransport) Cleanup(ctx context.Context) error {
 	return o.OutputTransport.Cleanup(ctx)
 }
 
-// WriteAudio queues the user audio for the send task.
+// WriteFrame queues the user audio for the send task and writes every other
+// frame as the WebSocket client output writes it.
+func (o *ClientOutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if af, ok := f.(frames.OutputAudioFrame); ok {
+		return o.writeAudioFrame(af)
+	}
+	return o.OutputTransport.WriteFrame(ctx, f)
+}
+
+// writeAudioFrame queues the user audio for the send task.
 //
 // It reports the audio as not sent, so the output does not push this unpaced
 // frame downstream; the send task pushes the paced frames instead.
-func (o *ClientOutputTransport) WriteAudio(_ context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *ClientOutputTransport) writeAudioFrame(f frames.OutputAudioFrame) (bool, error) {
 	session := o.Session()
 	if session.IsClosing() || !session.IsConnected() {
 		return false, nil
@@ -393,7 +402,7 @@ func (o *ClientOutputTransport) sendToBot(ctx context.Context, f *frames.OutputA
 	if session.IsClosing() || !session.IsConnected() {
 		return
 	}
-	_, _ = o.WriteFrame(ctx, f)
+	_, _ = o.SendFrame(ctx, f)
 }
 
 // ClientInputTransport feeds the bot's audio to the harness's VAD and STT as a
@@ -420,11 +429,18 @@ func newClientInputTransport(t *wsclient.Transport, recorder *ClientRecorder) *C
 	return in
 }
 
-// StopReading stops the gap-fill stream as an end or a cancel stops the input,
-// then disconnects the session.
-func (i *ClientInputTransport) StopReading(ctx context.Context) error {
+// StopReading stops the gap-fill stream as an end stops the input, then
+// disconnects the session.
+func (i *ClientInputTransport) StopReading(ctx context.Context, f *frames.EndFrame) error {
 	i.cancelFillTask(ctx)
-	return i.RTVIInputTransport.StopReading(ctx)
+	return i.RTVIInputTransport.StopReading(ctx, f)
+}
+
+// CancelReading stops the gap-fill stream as a cancel stops the input, then
+// disconnects the session.
+func (i *ClientInputTransport) CancelReading(ctx context.Context, f *frames.CancelFrame) error {
+	i.cancelFillTask(ctx)
+	return i.RTVIInputTransport.CancelReading(ctx, f)
 }
 
 // ProcessFrame passes a frame on. When audio is enabled the start begins the

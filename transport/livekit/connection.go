@@ -43,6 +43,20 @@ type Config struct {
 	RoomName string `validate:"required_without=Token"`
 	// Identity is this participant's identity. Required without Token.
 	Identity string `validate:"required_without=Token"`
+	// RoomOptions are the options the room is joined with
+	// (lksdk.WithAutoSubscribe, lksdk.WithICETransportPolicy, ...). Unset, the
+	// bot subscribes to every track automatically. With auto subscribe off it
+	// hears a participant only once it subscribes to their tracks itself.
+	RoomOptions []lksdk.ConnectOption
+}
+
+// roomOptions are the options the room is joined with: the configured ones,
+// or automatic subscription when none are.
+func (c Config) roomOptions() []lksdk.ConnectOption {
+	if c.RoomOptions != nil {
+		return c.RoomOptions
+	}
+	return []lksdk.ConnectOption{lksdk.WithAutoSubscribe(true)}
 }
 
 // Joining the room is tried connectAttempts times, waiting between attempts
@@ -119,6 +133,10 @@ type Connection struct {
 	pendingAudio []remoteAudio
 	unsubHandler func(participant string)
 	pendingUnsub []string
+	// audioTracks is the SID of each participant's current audio track. A
+	// participant who publishes again is subscribed to the new track before
+	// the old one is unsubscribed.
+	audioTracks map[string]string
 
 	speakerMu      sync.Mutex
 	speakerHandler func(identity string)
@@ -139,19 +157,22 @@ func newConnection(cfg Config, audioOutChannels int) *Connection {
 	}
 
 	cb := lksdk.NewRoomCallback()
-	cb.OnTrackSubscribed = func(track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant) {
-		if track.Kind() != webrtc.RTPCodecTypeAudio {
-			return
-		}
-		c.subscribedAudio(track, rp.Identity())
-	}
-	cb.OnTrackUnsubscribed = func(
-		track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
+	cb.OnTrackSubscribed = func(
+		track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
 	) {
 		if track.Kind() != webrtc.RTPCodecTypeAudio {
 			return
 		}
-		c.deliverAudioUnsubscribed(rp.Identity())
+		c.subscribedAudio(track, pub.SID(), rp.Identity())
+	}
+	cb.OnTrackUnsubscribed = func(
+		track *webrtc.TrackRemote, pub *lksdk.RemoteTrackPublication, rp *lksdk.RemoteParticipant,
+	) {
+		slog.Info("livekit: track unsubscribed", "track", pub.SID(), "participant", rp.Identity())
+		if track.Kind() != webrtc.RTPCodecTypeAudio {
+			return
+		}
+		c.unsubscribedAudio(pub.SID(), rp.Identity())
 	}
 	cb.OnDataPacket = func(data lksdk.DataPacket, params lksdk.DataReceiveParams) {
 		switch p := data.(type) {
@@ -183,14 +204,14 @@ func newConnection(cfg Config, audioOutChannels int) *Connection {
 		room := lksdk.NewRoom(c.cb)
 		var err error
 		if cfg.Token != "" {
-			err = room.JoinWithToken(cfg.URL, cfg.Token)
+			err = room.JoinWithToken(cfg.URL, cfg.Token, cfg.roomOptions()...)
 		} else {
 			err = room.Join(cfg.URL, lksdk.ConnectInfo{
 				APIKey:              cfg.APIKey,
 				APISecret:           cfg.APISecret,
 				RoomName:            cfg.RoomName,
 				ParticipantIdentity: cfg.Identity,
-			})
+			}, cfg.roomOptions()...)
 		}
 		if err != nil {
 			return err
@@ -338,7 +359,13 @@ type remoteAudio struct {
 
 // subscribedAudio records a remote audio track the room subscribed to and
 // hands it on.
-func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, participant string) {
+func (c *Connection) subscribedAudio(track *webrtc.TrackRemote, sid, participant string) {
+	c.audioMu.Lock()
+	if c.audioTracks == nil {
+		c.audioTracks = make(map[string]string)
+	}
+	c.audioTracks[participant] = sid
+	c.audioMu.Unlock()
 	c.mu.Lock()
 	c.remoteAudio = track
 	c.mu.Unlock()
@@ -391,6 +418,21 @@ func (c *Connection) OnAudioTrackUnsubscribed(h func(participant string)) {
 	for _, p := range pending {
 		h(p)
 	}
+}
+
+// unsubscribedAudio handles a participant's audio track being unsubscribed.
+// The unsubscribe of a track a republish already replaced is ignored: the
+// participant's audio is still there, on the new track.
+func (c *Connection) unsubscribedAudio(sid, participant string) {
+	c.audioMu.Lock()
+	if current, ok := c.audioTracks[participant]; ok && current != sid {
+		c.audioMu.Unlock()
+		slog.Debug("livekit: ignoring unsubscribe of replaced audio track", "track", sid)
+		return
+	}
+	delete(c.audioTracks, participant)
+	c.audioMu.Unlock()
+	c.deliverAudioUnsubscribed(participant)
 }
 
 // deliverAudioUnsubscribed reports one unsubscription to the handler, holding
@@ -677,12 +719,25 @@ func (c *Connection) activeSpeakersChanged(identities []string) {
 	}
 }
 
-// SendMessage publishes an application message to the room, reliably, so the
-// messages arrive, and in the order they were sent.
-func (c *Connection) SendMessage(data []byte) error {
-	return c.Room().LocalParticipant.PublishDataPacket(
-		&lksdk.UserDataPacket{Payload: data}, lksdk.WithDataPublishReliable(true),
-	)
+// SendMessage publishes an application message, reliably, so the messages
+// arrive, and in the order they were sent: to the participant whose identity
+// is participantID, or to the whole room when it is "". Nothing is sent while
+// the bot is not in the room, and a publish that fails is logged, not
+// returned.
+func (c *Connection) SendMessage(data []byte, participantID string) {
+	c.disconnectMu.Lock()
+	connected := c.connected
+	c.disconnectMu.Unlock()
+	if !connected {
+		return
+	}
+	opts := []lksdk.DataPublishOption{lksdk.WithDataPublishReliable(true)}
+	if participantID != "" {
+		opts = append(opts, lksdk.WithDataPublishDestination([]string{participantID}))
+	}
+	if err := c.Room().LocalParticipant.PublishDataPacket(&lksdk.UserDataPacket{Payload: data}, opts...); err != nil {
+		slog.Error("livekit: error sending data", "err", err)
+	}
 }
 
 // Done returns a channel closed when the room disconnects or the bot leaves it.

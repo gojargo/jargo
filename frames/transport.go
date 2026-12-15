@@ -7,6 +7,7 @@ import "fmt"
 // channel. It is a system frame so it is handled with priority and in order.
 type InputTransportMessageFrame struct {
 	BaseSystemFrame
+	InputFrameMixin
 	// Message is the raw message payload as received (typically JSON).
 	Message []byte
 	// ParticipantID identifies who sent the message. Only a transport that
@@ -67,6 +68,7 @@ func NewInputTransportStartAudioStreamingFrame() *InputTransportStartAudioStream
 // immediately, ahead of any queued audio, use OutputTransportMessageUrgentFrame.
 type OutputTransportMessageFrame struct {
 	BaseDataFrame
+	OutputFrameMixin
 	// Message is the message payload to send; the transport serializes it.
 	Message any
 }
@@ -90,6 +92,7 @@ func (f *OutputTransportMessageFrame) String() string {
 // with the bot's speech.
 type OutputTransportMessageUrgentFrame struct {
 	BaseSystemFrame
+	OutputFrameMixin
 	// Message is the message payload to send; the transport serializes it.
 	Message any
 }

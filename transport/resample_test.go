@@ -188,7 +188,7 @@ func minLevel(pcm []byte, skip int) int {
 func TestBaseOutputKeepsSpeechIntactAcrossAPauseBetweenChunks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
-		params.AudioOutSampleRate = 48000 // 1920-byte chunks
+		params.AudioOutSampleRate = 48000 // 3840-byte chunks
 		// The closing silence is silence on purpose, and would fail the check below.
 		params.AudioOutEndSilenceSecs = new(0)
 
@@ -216,8 +216,8 @@ func TestBaseOutputKeepsSpeechIntactAcrossAPauseBetweenChunks(t *testing.T) {
 		// working, not audio lost, so the first and last chunks are skipped and
 		// everything between has to hold the level.
 		const (
-			skipFirstChunk = 1920
-			skipLastChunk  = 1920
+			skipFirstChunk = 3840
+			skipLastChunk  = 3840
 			level          = 16384
 		)
 		if len(got) <= skipFirstChunk+skipLastChunk {

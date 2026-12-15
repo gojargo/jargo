@@ -44,6 +44,7 @@ func (e KeypadEntry) Valid() bool {
 // priority and in order.
 type InputDTMFFrame struct {
 	BaseSystemFrame
+	InputFrameMixin
 	// Button is the key that was pressed.
 	Button KeypadEntry
 }
@@ -67,6 +68,7 @@ func (f *InputDTMFFrame) String() string {
 // rather than over whatever is still being said.
 type OutputDTMFFrame struct {
 	BaseDataFrame
+	OutputFrameMixin
 	// Buttons are the keys to emit, in order.
 	Buttons []KeypadEntry
 }
@@ -115,6 +117,7 @@ func (f *OutputDTMFFrame) String() string {
 // keypress that answers a prompt still playing.
 type OutputDTMFUrgentFrame struct {
 	BaseSystemFrame
+	OutputFrameMixin
 	// Buttons are the keys to emit, in order.
 	Buttons []KeypadEntry
 }

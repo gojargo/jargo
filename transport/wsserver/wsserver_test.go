@@ -30,6 +30,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/workers"
 )
@@ -74,7 +75,7 @@ func (s *testSerializer) Setup(st processor.Setup) error {
 	return s.setupErr
 }
 
-func (s *testSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *testSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	s.mu.Lock()
 	serErr, drop := s.serializeErr, s.dropAudio
 	s.mu.Unlock()
@@ -84,10 +85,10 @@ func (s *testSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 	case frames.OutputAudioFrame:
 		if drop {
 			// The provider is not ready for audio yet.
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		if serErr != nil {
-			return wsserver.Message{}, serErr
+			return nil, serErr
 		}
 		m = message{Kind: "audio", Payload: string(fr.AudioData().Audio)}
 	case *frames.InterruptionFrame:
@@ -100,12 +101,12 @@ func (s *testSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		// The message path a provider serializer takes: drop what this wire does
 		// not carry, and send the rest as the provider's own JSON.
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		return wsserver.TextMessage(json.Marshal(fr.TransportMessage()))
 	default:
 		// Frame not sent on this transport.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	s.serialized = append(s.serialized, m.Kind)
@@ -595,7 +596,7 @@ type audioFrameSerializer struct {
 	audio chan frames.Frame
 }
 
-func (s audioFrameSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s audioFrameSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	if _, ok := f.(frames.OutputAudioFrame); ok {
 		s.audio <- f
 	}
@@ -692,17 +693,17 @@ type bufferingSerializer struct {
 
 func (s *bufferingSerializer) Setup(processor.Setup) error { return nil }
 
-func (s *bufferingSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *bufferingSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	af, ok := f.(frames.OutputAudioFrame)
 	if !ok {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pending = append(s.pending, af.AudioData().Audio...)
 	if len(s.pending) < s.perMessage {
 		// The chunk was taken; it goes out inside a later message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	payload := string(s.pending[:s.perMessage])
 	s.pending = s.pending[s.perMessage:]
@@ -772,9 +773,9 @@ type failingClearSerializer struct {
 	*testSerializer
 }
 
-func (s failingClearSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s failingClearSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	if _, ok := f.(*frames.InterruptionFrame); ok {
-		return wsserver.Message{}, errSerialize
+		return nil, errSerialize
 	}
 	return s.testSerializer.Serialize(f)
 }
@@ -798,6 +799,77 @@ func TestAControlFrameThatFailsToSendIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs(), "level=ERROR") {
 		t.Errorf("logged %q, want it at error level", logs())
+	}
+}
+
+// failingMessageSerializer fails on every transport message.
+type failingMessageSerializer struct {
+	*testSerializer
+}
+
+func (s failingMessageSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
+	if _, ok := f.(frames.OutputTransportMessage); ok {
+		return nil, errSerialize
+	}
+	return s.testSerializer.Serialize(f)
+}
+
+// TestAMessageThatFailsToSendIsNotAnError checks a message the transport could
+// not send is logged and not reported as an error. Anything that reports errors
+// to the client would turn the report into another message to send, and with
+// the connection failing the pipeline would feed itself errors without end.
+func TestAMessageThatFailsToSendIsNotAnError(t *testing.T) {
+	logs := capturedLogs(t)
+	errs := make(chan string, 8)
+	c := dialTuned(t, failingMessageSerializer{&testSerializer{}}, params(), func(cfg *pipeline.WorkerConfig) {
+		cfg.ReachedUpstreamFilter = pipeline.AnyFrame
+	})
+	defer c.shutdown(t)
+	event.On(&c.task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		if fr, ok := f.(*frames.ErrorFrame); ok {
+			select {
+			case errs <- fr.Error:
+			default:
+			}
+		}
+	})
+
+	c.ready(t)
+	c.task.QueueFrame(frames.NewOutputTransportMessageUrgentFrame(map[string]any{"hello": "world"}))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs(), "exception sending data") {
+		if time.Now().After(deadline) {
+			t.Fatalf("logged %q, want the failed send", logs())
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case got := <-errs:
+		t.Fatalf("a failed send produced an error frame (%q); it would feed itself", got)
+	default:
+	}
+}
+
+// TestAnInterruptionFromUpstreamClearsTheClient checks an interruption pushed
+// upstream into the output, by a processor after the transport, is sent to the
+// client like one from upstream of it.
+func TestAnInterruptionFromUpstreamClearsTheClient(t *testing.T) {
+	t.Parallel()
+	ser := &testSerializer{}
+	c := dial(t, ser, params())
+	defer c.shutdown(t)
+
+	c.ready(t)
+	c.task.QueueFrame(frames.NewInterruptionFrame(), processor.Upstream)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !ser.sent("clear") {
+		if time.Now().After(deadline) {
+			t.Fatal("the interruption from upstream never reached the serializer")
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -1190,6 +1262,32 @@ func TestSessionTimeoutFires(t *testing.T) {
 	}
 }
 
+// TestSessionTimeoutStopsWithTheInput checks the timeout is over once the
+// input has stopped: a call that is ending, its goodbye still playing out, is
+// not reported as running too long.
+func TestSessionTimeoutStopsWithTheInput(t *testing.T) {
+	t.Parallel()
+	p := params()
+	p.SessionTimeout = 300 * time.Millisecond
+	c := dial(t, &testSerializer{}, p)
+	defer c.shutdown(t)
+
+	fired := make(chan struct{}, 1)
+	event.On(c.tr.Events(), wsserver.EventSessionTimeout,
+		func(context.Context, struct{}) { fired <- struct{}{} })
+
+	c.ready(t)
+	// A second of goodbye, then the end: the input stops at once, while the
+	// output takes the second to play the audio out.
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 16000), 8000, 1))
+	c.task.QueueFrame(frames.NewEndFrame())
+	select {
+	case <-fired:
+		t.Error("the session timed out after its input had stopped")
+	case <-time.After(800 * time.Millisecond):
+	}
+}
+
 // TestSessionTimeoutDoesNotFireEarly checks a session inside its allowance is
 // left alone, so the event means what it says.
 func TestSessionTimeoutDoesNotFireEarly(t *testing.T) {
@@ -1356,10 +1454,10 @@ func TestTheInputAloneEndsTheSession(t *testing.T) {
 // one carrying protobuf is. It sends audio as its raw bytes and nothing else.
 type binarySerializer struct{ testSerializer }
 
-func (s *binarySerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *binarySerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	af, ok := f.(frames.OutputAudioFrame)
 	if !ok {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.BinaryMessage(af.AudioData().Audio, nil)
 }
@@ -1454,6 +1552,71 @@ func TestTheClientHangingUpIsReported(t *testing.T) {
 	}
 }
 
+// TestAFailedSendDoesNotHideTheHangUp checks a send that fails before the read
+// sees the client leave leaves the session open to the hang-up: it is still
+// reported, once, because this side did not start the close.
+func TestAFailedSendDoesNotHideTheHangUp(t *testing.T) {
+	t.Parallel()
+	c := dial(t, &payloadSerializer{audioErr: errSerialize}, params())
+	defer c.shutdown(t)
+
+	var hangups atomic.Int32
+	gone := make(chan struct{}, 1)
+	event.On(c.tr.Events(), wsserver.EventClientDisconnected,
+		func(context.Context, struct{}) {
+			hangups.Add(1)
+			gone <- struct{}{}
+		})
+
+	c.ready(t)
+	// The send fails while the read is still waiting on the client.
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 160), 8000, 1))
+	time.Sleep(100 * time.Millisecond)
+	_ = c.client.CloseNow()
+
+	select {
+	case <-gone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the client hung up after a failed send and nothing was reported")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := hangups.Load(); got != 1 {
+		t.Errorf("the hang-up was reported %d times, want once", got)
+	}
+}
+
+// TestTheInputAndOutputProcessorsTakeTheirOwnNames checks the names the
+// transport is given reach its processors.
+func TestTheInputAndOutputProcessorsTakeTheirOwnNames(t *testing.T) {
+	t.Parallel()
+	checked := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(checked)
+		tr, err := wsserver.Accept(w, r, &testSerializer{}, params(),
+			transport.WithInputName("ws-in"), transport.WithOutputName("ws-out"))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if got := tr.Input().Name(); got != "ws-in" {
+			t.Errorf("input name = %q, want ws-in", got)
+		}
+		if got := tr.Output().Name(); got != "ws-out" {
+			t.Errorf("output name = %q, want ws-out", got)
+		}
+	}))
+	defer srv.Close()
+	c, resp, err := websocket.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-checked
+	_ = c.CloseNow()
+}
+
 // TestEndingTheSessionIsNotAHangUp checks the event means what it says. A
 // pipeline that ends its own session has not been hung up on, and an endpoint
 // that treated the two alike would report every ordinary shutdown as one.
@@ -1539,10 +1702,10 @@ type capturingSerializer struct {
 	audio [][]byte
 }
 
-func (s *capturingSerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *capturingSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	af, ok := f.(frames.OutputAudioFrame)
 	if !ok {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	s.mu.Lock()
 	s.audio = append(s.audio, bytes.Clone(af.AudioData().Audio))
@@ -1656,6 +1819,126 @@ func TestAPartialPacketIsDroppedOnABargeIn(t *testing.T) {
 	}
 }
 
+// payloadSerializer serializes a text frame as the payloads it holds, and
+// audio as one binary payload of its bytes, or as audioErr when that is set.
+type payloadSerializer struct {
+	testSerializer
+	payloads []wsserver.Message
+	audioErr error
+}
+
+func (s *payloadSerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
+	switch fr := f.(type) {
+	case *frames.TextFrame:
+		return s.payloads, nil
+	case frames.OutputAudioFrame:
+		if s.audioErr != nil {
+			return nil, s.audioErr
+		}
+		return wsserver.BinaryMessage(fr.AudioData().Audio, nil)
+	}
+	return nil, nil
+}
+
+// TestEveryPayloadOfAListIsSentInOrder checks a frame that serializes to
+// several payloads has each of them sent, in order and framed as each says.
+func TestEveryPayloadOfAListIsSentInOrder(t *testing.T) {
+	t.Parallel()
+	ser := &payloadSerializer{payloads: []wsserver.Message{
+		{Data: []byte("first")},
+		{Data: []byte("second"), Binary: true},
+	}}
+	c := dial(t, ser, params())
+	defer c.shutdown(t)
+
+	c.task.QueueFrame(frames.NewTextFrame("hello"))
+
+	for _, want := range []struct {
+		typ  websocket.MessageType
+		data string
+	}{{websocket.MessageText, "first"}, {websocket.MessageBinary, "second"}} {
+		typ, data := c.readTyped(t)
+		if typ != want.typ || string(data) != want.data {
+			t.Fatalf("payload = %v %q, want %v %q", typ, data, want.typ, want.data)
+		}
+	}
+}
+
+// TestPayloadsAreCutIntoFixedSizePackets checks each payload of a list goes
+// through the fixed-size packets on its own, the remainder of one carried into
+// the next.
+func TestPayloadsAreCutIntoFixedSizePackets(t *testing.T) {
+	t.Parallel()
+	p := params()
+	p.FixedAudioPacketSize = 4
+	ser := &payloadSerializer{payloads: []wsserver.Message{
+		{Data: bytes.Repeat([]byte{0x01}, 6), Binary: true},
+		{Data: bytes.Repeat([]byte{0x02}, 2), Binary: true},
+	}}
+	c := dial(t, ser, p)
+	defer c.shutdown(t)
+
+	c.task.QueueFrame(frames.NewTextFrame("hello"))
+
+	for _, want := range [][]byte{{1, 1, 1, 1}, {1, 1, 2, 2}} {
+		if _, got := c.readTyped(t); !bytes.Equal(got, want) {
+			t.Fatalf("packet = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestOtherFramesGoToTheSerializerUnpaced checks a frame that is not audio is
+// sent as the serializer encodes it, at once rather than at the audio's pace.
+func TestOtherFramesGoToTheSerializerUnpaced(t *testing.T) {
+	t.Parallel()
+	p := params()
+	p.AudioOut10msChunks = 50 // half a second a chunk, if a text frame were paced
+	ser := &payloadSerializer{payloads: []wsserver.Message{{Data: []byte("hello")}}}
+	c := dial(t, ser, p)
+	defer c.shutdown(t)
+
+	start := time.Now()
+	for range 4 {
+		c.task.QueueFrame(frames.NewTextFrame("hello"))
+	}
+	for range 4 {
+		if typ, data := c.readTyped(t); typ != websocket.MessageText || string(data) != "hello" {
+			t.Fatalf("payload = %v %q, want the text hello", typ, data)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("four text frames took %v to arrive: they were paced like audio", elapsed)
+	}
+}
+
+// TestAFrameThatFailsToSerializeIsNotWrittenOrPaced checks audio the
+// serializer fails on is left unwritten and costs no playout time: what the
+// pipeline sends after it goes out at once.
+func TestAFrameThatFailsToSerializeIsNotWrittenOrPaced(t *testing.T) {
+	t.Parallel()
+	p := params()
+	p.AudioOut10msChunks = 50 // half a second a chunk, if a failed one were paced
+	ser := &payloadSerializer{
+		payloads: []wsserver.Message{{Data: []byte("after")}},
+		audioErr: errSerialize,
+	}
+	c := dial(t, ser, p)
+	defer c.shutdown(t)
+
+	start := time.Now()
+	// Four chunks: two seconds of playout, were they paced.
+	c.task.QueueFrame(frames.NewTTSAudioRawFrame(make([]byte, 8000*4), 8000, 1))
+	c.task.QueueFrame(frames.NewTextFrame("after"))
+
+	typ, data := c.readTyped(t)
+	if typ != websocket.MessageText || string(data) != "after" {
+		t.Fatalf("first message = %v %q, want the text after: audio that failed to serialize was sent", typ, data)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("the frame after the failed audio took %v to arrive: the failed audio was paced", elapsed)
+	}
+}
+
 // bulkySerializer turns each audio chunk into a message far larger than the
 // socket buffers, so a write blocks for as long as the client is slow to read,
 // the way it does on a congested link.
@@ -1663,11 +1946,11 @@ type bulkySerializer struct{ wsserver.BaseSerializer }
 
 func (bulkySerializer) Setup(processor.Setup) error { return nil }
 
-func (bulkySerializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (bulkySerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	if _, ok := f.(frames.OutputAudioFrame); ok {
-		return wsserver.Message{Data: make([]byte, 32<<20), Binary: true}, nil
+		return wsserver.BinaryMessage(make([]byte, 32<<20), nil)
 	}
-	return wsserver.Message{}, nil
+	return nil, nil
 }
 
 // Deserialize is never reached: the client in the test sends nothing.

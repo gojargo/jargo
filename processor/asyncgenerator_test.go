@@ -2,6 +2,7 @@ package processor_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,11 +15,48 @@ import (
 // is enough to tell a frame that was serialized from one that was skipped.
 type textEncoder struct{}
 
-func (textEncoder) Serialize(f frames.Frame) ([]byte, error) {
+func (textEncoder) Serialize(f frames.Frame) ([][]byte, error) {
 	if tf, ok := f.(*frames.TextFrame); ok {
-		return []byte(tf.Text), nil
+		return [][]byte{[]byte(tf.Text)}, nil
 	}
 	return nil, nil
+}
+
+// splittingEncoder serializes a text frame as one payload per word.
+type splittingEncoder struct{}
+
+func (splittingEncoder) Serialize(f frames.Frame) ([][]byte, error) {
+	tf, ok := f.(*frames.TextFrame)
+	if !ok {
+		return nil, nil
+	}
+	var payloads [][]byte
+	for word := range strings.FieldsSeq(tf.Text) {
+		payloads = append(payloads, []byte(word))
+	}
+	return payloads, nil
+}
+
+// Every payload a frame serializes to is yielded, in order.
+func TestAsyncGeneratorYieldsEveryPayloadOfAListInOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := processor.NewAsyncGeneratorProcessor("Gen", splittingEncoder{})
+		_, down := linkAndStart(t, p)
+
+		ctx := context.Background()
+		for _, text := range []string{"hello there", "world"} {
+			if err := p.QueueFrame(ctx, frames.NewTextFrame(text), processor.Downstream); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		got := collect(t, p, 3)
+		if len(got) != 3 || string(got[0]) != "hello" || string(got[1]) != "there" || string(got[2]) != "world" {
+			t.Errorf("serialized = %q, want hello, there, world", got)
+		}
+		mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+		mustReceive[*frames.TextFrame](t, down.got, "TextFrame")
+	})
 }
 
 // The point of the processor: the pipeline is unaffected and a reader outside it

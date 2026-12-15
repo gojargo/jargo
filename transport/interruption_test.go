@@ -45,7 +45,11 @@ func newGatedOutput(p transport.Params) *gatedOutput {
 	return o
 }
 
-func (o *gatedOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *gatedOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	select {
 	case o.entered <- struct{}{}:
 	default:
@@ -150,13 +154,13 @@ func waitEntered(t *testing.T, entered <-chan struct{}) {
 func TestBaseOutputUninterruptibleWriteFinishesAfterInterruption(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		params := transport.DefaultParams()
-		params.AudioOutSampleRate = 16000 // 640-byte chunks
+		params.AudioOutSampleRate = 16000 // 1280-byte chunks
 
 		o := newGatedOutput(params)
 		task, _, stop := runLogged(t, o)
 		defer stop()
 
-		f := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 640), 16000, 1)
+		f := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1280), 16000, 1)
 		f.SetInterruptible(false)
 		task.QueueFrame(f)
 		waitEntered(t, o.entered)
@@ -186,14 +190,14 @@ func TestBaseOutputInterruptionWithoutMixerKeepsAudioLoop(t *testing.T) {
 		logged := captureErrorLogs(t)
 
 		params := transport.DefaultParams()
-		params.AudioOutSampleRate = 16000 // 640-byte chunks
+		params.AudioOutSampleRate = 16000 // 1280-byte chunks
 
 		o := newGatedOutput(params)
 		task, _, stop := runLogged(t, o)
 		defer stop()
 
 		// Interruptible audio: the first chunk blocks in the write, the rest queues.
-		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 640*4), 16000, 1))
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x01}, 1280*4), 16000, 1))
 		waitEntered(t, o.entered)
 
 		task.QueueFrame(frames.NewInterruptionFrame())
@@ -212,7 +216,7 @@ func TestBaseOutputInterruptionWithoutMixerKeepsAudioLoop(t *testing.T) {
 		}
 
 		// The loop is the same one, still running: the next turn goes out.
-		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x02}, 640), 16000, 1))
+		task.QueueFrame(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{0x02}, 1280), 16000, 1))
 		deadline := time.Now().Add(3 * time.Second)
 		for o.finished.Load() < 2 {
 			if time.Now().After(deadline) {

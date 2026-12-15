@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"sync"
@@ -35,6 +36,7 @@ type Transport struct {
 // options are the LiveKit-specific settings of a Transport.
 type options struct {
 	audioInUserTracks bool
+	base              []transport.Option
 }
 
 // Option sets a LiveKit-specific setting of a Transport.
@@ -50,6 +52,16 @@ type Option func(*options)
 // participants publish a microphone.
 func WithAudioInUserTracks(enabled bool) Option {
 	return func(o *options) { o.audioInUserTracks = enabled }
+}
+
+// WithInputName names the transport's input processor.
+func WithInputName(name string) Option {
+	return func(o *options) { o.base = append(o.base, transport.WithInputName(name)) }
+}
+
+// WithOutputName names the transport's output processor.
+func WithOutputName(name string) Option {
+	return func(o *options) { o.base = append(o.base, transport.WithOutputName(name)) }
 }
 
 // The participant events a LiveKit transport raises, with the participant's
@@ -122,11 +134,10 @@ func newTransport(conn *Connection, params transport.Params, opts ...Option) *Tr
 	for _, opt := range opts {
 		opt(&o)
 	}
-	t := &Transport{
-		Name: "LiveKitTransport",
-		in:   newInput(conn, params, o),
-		out:  newOutput(conn, params),
-	}
+	t := &Transport{Name: "LiveKitTransport"}
+	t.Apply(o.base...)
+	t.in = newInput(conn, params, o, t.InputName)
+	t.out = newOutput(conn, params, t.OutputName)
 	ev := t.in.Events()
 	for _, name := range []string{
 		EventParticipantConnected, EventParticipantDisconnected, EventParticipantLeft,
@@ -171,6 +182,53 @@ func (t *Transport) GetClientID(client any) string {
 
 // Output returns the output processor.
 func (t *Transport) Output() processor.Processor { return t.out }
+
+// ParticipantID is the bot's own identity in the room, "" before it joined.
+func (t *Transport) ParticipantID() string { return t.in.conn.ParticipantID() }
+
+// GetParticipants returns the identities of the other participants in the
+// room.
+func (t *Transport) GetParticipants() []string { return t.in.conn.GetParticipants() }
+
+// GetParticipantMetadata returns what the room says about a participant, and
+// the zero value for one not in it.
+func (t *Transport) GetParticipantMetadata(participantID string) ParticipantMetadata {
+	return t.in.conn.GetParticipantMetadata(participantID)
+}
+
+// SetMetadata sets the bot's own metadata in the room.
+func (t *Transport) SetMetadata(metadata string) { t.in.conn.SetParticipantMetadata(metadata) }
+
+// MuteParticipant stops the bot hearing a participant.
+func (t *Transport) MuteParticipant(participantID string) error {
+	return t.in.conn.MuteParticipant(participantID)
+}
+
+// UnmuteParticipant lets the bot hear a participant again.
+func (t *Transport) UnmuteParticipant(participantID string) error {
+	return t.in.conn.UnmuteParticipant(participantID)
+}
+
+// SendAudio queues audio on the output, to be played after what is queued
+// already.
+func (t *Transport) SendAudio(ctx context.Context, f *frames.OutputAudioRawFrame) error {
+	var err error
+	t.out.EventLoop().Run(func() { err = t.out.QueueFrame(ctx, f, processor.Downstream) })
+	return err
+}
+
+// SendMessage sends message to the participant whose identity is
+// participantID, or to the whole room when it is "", writing it right away.
+func (t *Transport) SendMessage(ctx context.Context, message any, participantID string) error {
+	_, err := t.out.WriteFrame(ctx, NewLiveKitOutputTransportMessageFrame(message, participantID))
+	return err
+}
+
+// SendMessageUrgent is SendMessage with an urgent message frame.
+func (t *Transport) SendMessageUrgent(ctx context.Context, message any, participantID string) error {
+	_, err := t.out.WriteFrame(ctx, NewLiveKitOutputTransportMessageUrgentFrame(message, participantID))
+	return err
+}
 
 func channels(n int) int {
 	if n == 0 {
@@ -235,9 +293,9 @@ type inputTransport struct {
 	readerTasks []*tasks.Task
 }
 
-func newInput(conn *Connection, params transport.Params, opts options) *inputTransport {
+func newInput(conn *Connection, params transport.Params, opts options, name string) *inputTransport {
 	in := &inputTransport{conn: conn, opts: opts, participants: map[string]struct{}{}}
-	in.BaseInput = transport.NewBaseInput("LiveKitInput", params, in)
+	in.BaseInput = transport.NewBaseInput("LiveKitInput", params, in, processor.WithName(name))
 	return in
 }
 
@@ -403,13 +461,31 @@ func (in *inputTransport) dataReceived(ctx context.Context, raw []byte, sender s
 	in.Events().Call(ctx, EventDataReceived, in, raw, sender)
 }
 
-// StopReading lets go of the room, then stops the reading tasks and waits for
-// them. The base calls it as an end or a cancel stops the input, and again at
-// cleanup; the room is left once the output has let go of it too.
+// StopReading tears the input down on a graceful end (see teardown).
+func (in *inputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	return in.teardown(ctx)
+}
+
+// CancelReading tears the input down on a cancel (see teardown).
+func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
+	return in.teardown(ctx)
+}
+
+// Cleanup cleans the input up, then tears it down for a pipeline that never
+// delivered an end or cancel frame (see teardown).
+func (in *inputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
+	return err
+}
+
+// teardown lets go of the room, then stops the reading tasks and waits for
+// them. It runs as an end or a cancel stops the input, and again at cleanup;
+// the room is left once the output has let go of it too.
 //
 // The audio task is waited for without a bound, since the resamplers it uses
 // are closed right after; it ends as soon as it is canceled.
-func (in *inputTransport) StopReading(ctx context.Context) error {
+func (in *inputTransport) teardown(ctx context.Context) error {
 	ctx = context.WithoutCancel(ctx)
 	_ = in.conn.disconnect()
 	in.mu.Lock()
@@ -612,9 +688,9 @@ type outputTransport struct {
 	nextSend   time.Time
 }
 
-func newOutput(conn *Connection, params transport.Params) *outputTransport {
+func newOutput(conn *Connection, params transport.Params, name string) *outputTransport {
 	out := &outputTransport{conn: conn}
-	out.BaseOutput = transport.NewBaseOutput("LiveKitOutput", params, out)
+	out.BaseOutput = transport.NewBaseOutput("LiveKitOutput", params, out, processor.WithName(name))
 	return out
 }
 
@@ -649,26 +725,45 @@ func (out *outputTransport) Cleanup(ctx context.Context) error {
 	return err
 }
 
-// SendMessage publishes an application message to the room. The payload is
+// WriteFrame writes the frames the room carries: audio on the bot's track,
+// transport messages as data packets, and DTMF as SIP telephone events. It
+// reports any other frame as not written.
+func (out *outputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	switch fr := f.(type) {
+	case frames.OutputAudioFrame:
+		return out.writeAudioFrame(ctx, fr)
+	case frames.OutputTransportMessage:
+		return true, out.sendMessage(ctx, fr)
+	case frames.DTMFOutput:
+		out.writeDTMF(ctx, fr)
+		return true, nil
+	}
+	return false, nil
+}
+
+// sendMessage publishes an application message to the room. The payload is
 // encoded here rather than by the base, because what a wire carries is the
 // transport's own business: a message that is already text is published as it
 // is, and anything else is marshaled to JSON.
-func (out *outputTransport) SendMessage(_ context.Context, f frames.OutputTransportMessage) error {
+func (out *outputTransport) sendMessage(_ context.Context, f frames.OutputTransportMessage) error {
 	data, err := encodeMessage(f.TransportMessage())
 	if err != nil {
 		return err
 	}
 	// Publishing waits off the loop.
-	tasks.Await(func() { err = out.conn.SendMessage(data) })
-	return err
+	destination := messageDestination(f)
+	tasks.Await(func() { out.conn.SendMessage(data, destination) })
+	return nil
 }
 
 // SupportsNativeDTMF reports that LiveKit carries keypresses itself, as SIP
 // telephone events.
 func (out *outputTransport) SupportsNativeDTMF() bool { return true }
 
-// WriteDTMFNative presses each key in order on the room's SIP legs.
-func (out *outputTransport) WriteDTMFNative(_ context.Context, f frames.DTMFOutput) error {
+// writeDTMF presses each key in order on the room's SIP legs. LiveKit sends a
+// single tone per call, so each key is published in turn; a failure is
+// reported as an error and the remaining keys are not sent.
+func (out *outputTransport) writeDTMF(ctx context.Context, f frames.DTMFOutput) {
 	var err error
 	// Publishing waits off the loop.
 	tasks.Await(func() {
@@ -678,7 +773,9 @@ func (out *outputTransport) WriteDTMFNative(_ context.Context, f frames.DTMFOutp
 			}
 		}
 	})
-	return err
+	if err != nil {
+		out.PushError(ctx, fmt.Sprintf("Error sending DTMF: %v", err), err)
+	}
 }
 
 // encodeMessage encodes an application message for the room.
@@ -689,13 +786,13 @@ func encodeMessage(message any) ([]byte, error) {
 	return json.Marshal(message)
 }
 
-// WriteAudio encodes PCM at the output sample rate into 20 ms Opus frames and
+// writeAudioFrame encodes PCM at the output sample rate into 20 ms Opus frames and
 // sends them, paced to
 // wall-clock time. LiveKit's sample track packetizes and sends a frame the
 // instant it is called, so writing a whole utterance back-to-back floods the
 // client's jitter buffer; we pace explicitly, exactly as the Pion transport
 // does. Audio that does not fill a whole frame is held until the next call.
-func (out *outputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (out *outputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	pcm := f.AudioData().Audio
 	ch := channels(out.Params().AudioOutChannels)
 	if out.enc == nil {

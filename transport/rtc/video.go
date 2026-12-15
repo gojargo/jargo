@@ -256,6 +256,51 @@ type client struct {
 	videoInputTrack  videoInputTrack
 	screenVideoTrack videoInputTrack
 	videoOutputTrack *rawVideoTrack
+	// clientConnected is set once the client first connects. A restart moves
+	// the media to a new peer connection, but it is still the same client.
+	clientConnected bool
+	// audioInput is set while the client's audio is to be read: from the
+	// client connecting until the peer disconnects. audioInputReady is closed
+	// while it is set.
+	audioInput      bool
+	audioInputReady chan struct{}
+	// dropAudioOutput drops the bot's audio as the peer disconnects, when set.
+	dropAudioOutput func()
+
+	disconnectOnce sync.Once
+}
+
+// disconnect tells the client the bot has left and closes the connection,
+// once. The output calls it once its audio has drained, and both processors
+// again at cleanup, for a pipeline torn down without an end or cancel frame
+// reaching the output.
+//
+// Closing the connection waits off the loop.
+func (c *client) disconnect() {
+	c.disconnectOnce.Do(func() {
+		select {
+		case <-c.conn.Done():
+			// The client is already gone.
+			return
+		default:
+		}
+		slog.Info("rtc: disconnecting from the peer")
+		c.closing.Store(true)
+		tasks.Await(func() { _ = c.conn.Disconnect() })
+		c.handlePeerDisconnected()
+	})
+}
+
+// connect tells the connection the pipeline is ready for it, unless the
+// client is connected already. The connected event is raised now if the peer
+// is connected, or when it connects, and the client's messages held until
+// then are released.
+func (c *client) connect() {
+	if c.conn.IsConnected() {
+		return
+	}
+	slog.Info("rtc: connecting to the client")
+	c.conn.Connect()
 }
 
 // track is the input track of a video source.
@@ -407,8 +452,9 @@ func (c *client) canSend() bool {
 }
 
 // handleClientConnected picks up the client's video tracks, and starts the
-// bot's own video when the transport sends video.
-func (c *client) handleClientConnected() {
+// bot's own video when the transport sends video. It reports whether the
+// client connected for the first time.
+func (c *client) handleClientConnected() (first bool) {
 	videoInputTrack := inputTrack(c.conn.VideoInputTrack())
 	screenVideoTrack := inputTrack(c.conn.ScreenVideoInputTrack())
 	var output *rawVideoTrack
@@ -427,23 +473,61 @@ func (c *client) handleClientConnected() {
 	c.videoInputTrack = videoInputTrack
 	c.screenVideoTrack = screenVideoTrack
 	c.videoOutputTrack = output
+	first = !c.clientConnected
+	c.clientConnected = true
+	if !c.audioInput {
+		c.audioInput = true
+		close(c.audioInputReadyLocked())
+	}
 	c.mu.Unlock()
 	if previous != nil {
 		previous.stopTrack()
 	}
+	return first
 }
 
-// handlePeerDisconnected forgets the client's tracks and stops the bot's
-// video.
+// handlePeerDisconnected forgets the client's tracks, stops the bot's video
+// and drops its audio.
 func (c *client) handlePeerDisconnected() {
 	c.mu.Lock()
 	output := c.videoOutputTrack
 	c.videoInputTrack = nil
 	c.screenVideoTrack = nil
 	c.videoOutputTrack = nil
+	if c.audioInput {
+		c.audioInput = false
+		c.audioInputReady = nil
+	}
+	dropAudio := c.dropAudioOutput
 	c.mu.Unlock()
 	if output != nil {
 		output.stopTrack()
+	}
+	if dropAudio != nil {
+		dropAudio()
+	}
+}
+
+// audioInputReadyLocked is the channel closed while the audio is to be read.
+// c.mu must be held.
+func (c *client) audioInputReadyLocked() chan struct{} {
+	if c.audioInputReady == nil {
+		c.audioInputReady = make(chan struct{})
+	}
+	return c.audioInputReady
+}
+
+// waitAudioInput waits until the client's audio is to be read, or ctx is
+// done.
+func (c *client) waitAudioInput(ctx context.Context) error {
+	c.mu.Lock()
+	ready := c.audioInputReadyLocked()
+	c.mu.Unlock()
+	select {
+	case <-ready:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

@@ -128,12 +128,14 @@ func connect(t *testing.T) *session {
 // send encodes a frame the way a client does and writes it as a binary message.
 func (s *session) send(t *testing.T, f frames.Frame) {
 	t.Helper()
-	msg, err := protobuf.New().Serialize(f)
+	payloads, err := protobuf.New().Serialize(f)
 	if err != nil {
 		t.Fatalf("encode %T: %v", f, err)
 	}
-	if err := s.client.Write(t.Context(), websocket.MessageBinary, msg.Data); err != nil {
-		t.Fatalf("client write: %v", err)
+	for _, msg := range payloads {
+		if err := s.client.Write(t.Context(), websocket.MessageBinary, msg.Data); err != nil {
+			t.Fatalf("client write: %v", err)
+		}
 	}
 }
 

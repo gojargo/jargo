@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/gojargo/jargo/audio/g711"
@@ -300,9 +301,22 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 	}
 }
 
-// serialized unwraps a serializer result to the bytes it produced. These tests
-// are about the wire format, not about how the message carrying it is framed.
-func serialized(m wsserver.Message, err error) ([]byte, error) { return m.Data, err }
+// errSeveralPayloads is a frame serialized to more payloads than the one a
+// test expects.
+var errSeveralPayloads = errors.New("serialized to several payloads, want one")
+
+// serialized unwraps a serializer result to the bytes of its one payload, nil
+// for none. These tests are about the wire format, not about how the message
+// carrying it is framed.
+func serialized(payloads []wsserver.Message, err error) ([]byte, error) {
+	if err != nil || len(payloads) == 0 {
+		return nil, err
+	}
+	if len(payloads) > 1 {
+		return nil, fmt.Errorf("%w: %d", errSeveralPayloads, len(payloads))
+	}
+	return payloads[0].Data, nil
+}
 
 // TestSerializeOutputTransportMessageIsPassedThrough checks a message the
 // pipeline addresses to the client reaches the socket as its own JSON, whether

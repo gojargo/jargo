@@ -62,9 +62,9 @@ func TestRawAudioCarriesBarePCM(t *testing.T) {
 	out.session = connectedSession(t, srv)
 	setUpOutput(t, out, 16000)
 
-	written, err := out.WriteAudio(t.Context(), frames.NewOutputAudioRawFrame(pcm, 16000, 1))
+	written, err := out.WriteFrame(t.Context(), frames.NewOutputAudioRawFrame(pcm, 16000, 1))
 	if err != nil || !written {
-		t.Fatalf("WriteAudio = %v, %v; want true", written, err)
+		t.Fatalf("WriteFrame = %v, %v; want true", written, err)
 	}
 
 	var sent struct {

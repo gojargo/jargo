@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -24,10 +25,10 @@ import (
 // written.
 
 // filterTestRate gives one-chunk frames of filterChunk bytes: 10 ms at 48 kHz
-// is 960 bytes, written two at a time.
+// is 960 bytes, written four at a time.
 const (
 	filterTestRate = 48000
-	filterChunk    = 1920
+	filterChunk    = 3840
 )
 
 // invertingFilter inverts every byte and records its calls in order: a chunk
@@ -284,6 +285,8 @@ type filterRun struct {
 	audio  []string
 	errors []*frames.ErrorFrame
 	usable bool
+	// inFilter is the input's filter once the audio went through.
+	inFilter audio.Filter
 }
 
 // runFilteredInput runs an input transport with filter, feeds it chunks of
@@ -295,7 +298,12 @@ func runFilteredInput(
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = 16000
 	params.AudioInFilter = filter
-	in := newFakeInput(params, 0)
+	return runInputWithFilter(t, newFakeInput(params, 0), chunks, after...)
+}
+
+// runInputWithFilter runs in, feeds it chunks of audio, then sends after.
+func runInputWithFilter(t *testing.T, in *fakeInput, chunks [][]byte, after ...frames.Frame) filterRun {
+	t.Helper()
 
 	var (
 		mu  sync.Mutex
@@ -327,6 +335,7 @@ func runFilteredInput(
 	task.QueueFrames(after)
 	time.Sleep(100 * time.Millisecond)
 	run.usable = in.Usable()
+	run.inFilter = in.AudioInFilter()
 
 	task.StopWhenDone()
 	select {
@@ -410,6 +419,59 @@ func TestAFailingInputFilterIsReportedAndAudioPassesThrough(t *testing.T) {
 			t.Errorf("audio pushed = %q, want the audio received %q", run.audio, want)
 		}
 		checkFilterFailureReported(t, run)
+		if run.inFilter != nil {
+			t.Error("the failed filter is still the input's filter")
+		}
+	})
+}
+
+// A filter set after the input was built filters the audio, and is stopped
+// with the transport.
+func TestAnInputFilterSetAfterConstructionFiltersAudio(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &failingFilter{}
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 16000
+		in := newFakeInput(params, 0)
+		in.SetAudioInFilter(filter)
+		chunk := bytes.Repeat([]byte{1, 0}, 160)
+
+		run := runInputWithFilter(t, in, [][]byte{chunk})
+
+		if filter.rate.Load() == 0 {
+			t.Error("the filter was not started")
+		}
+		if want := []string{fingerprint(inverted(chunk))}; !slices.Equal(run.audio, want) {
+			t.Errorf("audio pushed = %q, want the filtered %q", run.audio, want)
+		}
+		if run.inFilter != audio.Filter(filter) {
+			t.Error("the filter set is not the input's filter")
+		}
+		if filter.stops.Load() != 1 {
+			t.Errorf("filter stopped %d times, want once", filter.stops.Load())
+		}
+	})
+}
+
+// A filter set in place of another is the one the control frames reach.
+func TestSetAudioInFilterReplacesTheFilter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioInSampleRate = 16000
+		params.AudioInFilter = &failingFilter{}
+		in := newFakeInput(params, 0)
+		filter := &failingFilter{}
+		in.SetAudioInFilter(filter)
+		if in.AudioInFilter() != audio.Filter(filter) {
+			t.Fatal("AudioInFilter is not the filter set")
+		}
+		control := frames.NewFilterEnableFrame(false)
+
+		runInputWithFilter(t, in, nil, control)
+
+		if got := filter.recorded(); !slices.Contains(got, control.Name()) {
+			t.Errorf("filter calls = %q, want the control frame", got)
+		}
 	})
 }
 

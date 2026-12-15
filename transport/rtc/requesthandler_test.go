@@ -127,7 +127,7 @@ func request(o webrtc.SessionDescription) rtc.Request {
 }
 
 // runEcho runs the echo pipeline over conn until the test ends.
-func runEcho(t *testing.T, conn *rtc.Connection) {
+func runEcho(t *testing.T, conn *rtc.Connection) *rtc.Transport {
 	t.Helper()
 	params := transport.DefaultParams()
 	params.AudioInSampleRate = opus.SampleRate
@@ -147,6 +147,7 @@ func runEcho(t *testing.T, conn *rtc.Connection) {
 			t.Error("task did not shut down")
 		}
 	})
+	return tr
 }
 
 func waitFor(t *testing.T, ch <-chan struct{}, what string) {
@@ -193,14 +194,19 @@ func TestRenegotiationReusesTheConnection(t *testing.T) {
 // TestRestartKeepsTheSession covers restart_pc: the client replaces its peer
 // connection, the server answers on a new one under a new pc_id, and the same
 // session carries on. The reader parks on the old, dead track and resumes on
-// the fresh one, so audio still makes the round trip.
+// the fresh one, so audio still makes the round trip. The client is the same
+// one: it is reported connected once, and never disconnected.
 func TestRestartKeepsTheSession(t *testing.T) {
 	h := rtc.NewRequestHandler(rtc.RequestHandlerConfig{})
 	t.Cleanup(func() { _ = h.Close() })
-	var sessions atomic.Int32
+	var sessions, connected, disconnected atomic.Int32
 	onConn := func(c *rtc.Connection) error {
 		sessions.Add(1)
-		runEcho(t, c)
+		tr := runEcho(t, c)
+		tr.Events().Add(transport.EventClientConnected, func(context.Context, any, ...any) { connected.Add(1) })
+		tr.Events().Add(transport.EventClientDisconnected, func(context.Context, any, ...any) {
+			disconnected.Add(1)
+		})
 		return nil
 	}
 
@@ -238,6 +244,12 @@ func TestRestartKeepsTheSession(t *testing.T) {
 
 	if n := sessions.Load(); n != 1 {
 		t.Fatalf("connection callback ran %d times, want 1", n)
+	}
+	if n := connected.Load(); n != 1 {
+		t.Errorf("client connected %d times, want once", n)
+	}
+	if n := disconnected.Load(); n != 0 {
+		t.Errorf("client disconnected %d times, want never", n)
 	}
 }
 
@@ -392,6 +404,60 @@ func TestMessagesSentBeforeTheChannelOpensAreFlushedInOrder(t *testing.T) {
 	defer mu.Unlock()
 	if strings.Join(got, ",") != "user-mute-started,metrics,bot-ready" {
 		t.Fatalf("messages = %v, want them in the order sent", got)
+	}
+}
+
+// TestAMessageAfterTheClientClosedTheChannelIsNotAnError checks a send reads
+// whether the data channel is open from the channel itself: one the client has
+// closed falls back to queueing rather than failing every send.
+func TestAMessageAfterTheClientClosedTheChannelIsNotAnError(t *testing.T) {
+	conn, client := connectedPair(t, nil, nil)
+	closed := make(chan struct{})
+	client.dc.OnClose(func() { close(closed) })
+	if err := client.dc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, closed, "the client's data channel to close")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := conn.SendAppMessage(map[string]string{"type": "server-message"})
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sending after the client closed the data channel failed: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// Once the bot's side has seen the close, every send is taken.
+	time.Sleep(300 * time.Millisecond)
+	for range 3 {
+		if err := conn.SendAppMessage(map[string]string{"type": "server-message"}); err != nil {
+			t.Fatalf("a send after the data channel closed failed: %v", err)
+		}
+	}
+}
+
+// TestCleanupDisconnectsThePeer checks a transport whose pipeline is torn down
+// without an end or cancel frame reaching it still leaves the call: the
+// cleanup of either processor tells the client and closes the connection.
+func TestCleanupDisconnectsThePeer(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cleanup func(*rtc.Transport) error
+	}{
+		{"input", func(tr *rtc.Transport) error { return tr.Input().Cleanup(context.Background()) }},
+		{"output", func(tr *rtc.Transport) error { return tr.Output().Cleanup(context.Background()) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _ := connectedPair(t, nil, nil)
+			tr := rtc.NewTransport(conn, transport.DefaultParams())
+			if err := tc.cleanup(tr); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, conn.Done(), "the connection to close")
+		})
 	}
 }
 

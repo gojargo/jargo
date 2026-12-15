@@ -616,7 +616,7 @@ func (s *Serializer) CreateErrorMessage(code int, message string, retryable bool
 // interruption sends a barge-in event; and an application message goes out as
 // JSON text when it is an AudioHook message, a map with a "version" key, and is
 // dropped otherwise, RTVI included.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch f.(type) {
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.mu.Lock()
@@ -637,7 +637,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		return wsserver.TextMessage(json.Marshal(msg))
 	case frames.OutputTransportMessage:
 		if s.ShouldIgnoreFrame(f) {
-			return wsserver.Message{}, nil
+			return nil, nil
 		}
 		// Only an AudioHook message, which states the protocol version, goes on
 		// this wire.
@@ -646,32 +646,32 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 				return wsserver.TextMessage(json.Marshal(m))
 			}
 		}
-		return wsserver.Message{}, nil
+		return nil, nil
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
 // media converts outgoing audio to the wire rate and sends it as PCMU in a
 // binary message. Audio is dropped while the session is closed or paused.
-func (s *Serializer) media(a *frames.AudioRawData) (wsserver.Message, error) {
+func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 	s.mu.Lock()
 	live := s.isOpen && !s.isPaused
 	s.mu.Unlock()
 	if !live {
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	if s.cfg.MediaFormat != MediaFormatPCMU {
 		slog.Warn("genesys: L16 format not yet fully implemented")
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	ulaw, err := s.codec.Encode(a.Audio, a.SampleRate, wsserver.EncodingULaw)
 	if err != nil {
-		return wsserver.Message{}, err
+		return nil, err
 	}
 	if len(ulaw) == 0 {
 		// The conversion has nothing to emit yet; no audio, no message.
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 	return wsserver.BinaryMessage(ulaw, nil)
 }

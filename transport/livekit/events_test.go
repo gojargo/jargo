@@ -12,6 +12,8 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
+	lksdk "github.com/livekit/server-sdk-go/v2"
+	"github.com/pion/webrtc/v4"
 )
 
 // TestOnParticipantDisconnectedDeliversWhoLeftFirst checks a departure before
@@ -306,4 +308,93 @@ func TestRoomEventsAreRaised(t *testing.T) {
 		t.Errorf("unexpected event %q after the disconnect", e)
 	case <-time.After(100 * time.Millisecond):
 	}
+}
+
+// TestLateUnsubscribeOfAReplacedAudioTrackIsIgnored covers a participant who
+// publishes again: the new track is subscribed before the old one's
+// unsubscribe arrives, which must leave the participant's audio as it is.
+// Only the unsubscribe of the current track is reported.
+func TestLateUnsubscribeOfAReplacedAudioTrackIsIgnored(t *testing.T) {
+	t.Parallel()
+	conn := &Connection{remoteCh: make(chan *webrtc.TrackRemote, 1), closed: make(chan struct{})}
+	conn.OnAudioTrack(func(*webrtc.TrackRemote, string) {})
+	var unsubscribed []string
+	conn.OnAudioTrackUnsubscribed(func(participant string) { unsubscribed = append(unsubscribed, participant) })
+
+	conn.subscribedAudio(nil, "audio-track-old", "caller")
+	conn.subscribedAudio(nil, "audio-track-new", "caller")
+
+	conn.unsubscribedAudio("audio-track-old", "caller")
+	if len(unsubscribed) != 0 {
+		t.Fatalf("the replaced track's unsubscribe was reported: %q", unsubscribed)
+	}
+
+	conn.unsubscribedAudio("audio-track-new", "caller")
+	if len(unsubscribed) != 1 || unsubscribed[0] != "caller" {
+		t.Errorf("unsubscribed = %q, want the current track's, once", unsubscribed)
+	}
+}
+
+// TestRoomOptionsReachTheRoomConnection checks the room is joined with the
+// options configured, and subscribes automatically when none are.
+func TestRoomOptionsReachTheRoomConnection(t *testing.T) {
+	t.Parallel()
+	configured := []lksdk.ConnectOption{
+		lksdk.WithAutoSubscribe(false),
+		lksdk.WithICETransportPolicy(webrtc.ICETransportPolicyRelay),
+	}
+	if got := (Config{RoomOptions: configured}).roomOptions(); len(got) != len(configured) {
+		t.Errorf("joined with %d options, want the %d configured", len(got), len(configured))
+	}
+	if got := (Config{}).roomOptions(); len(got) != 1 {
+		t.Errorf("joined with %d options by default, want automatic subscription alone", len(got))
+	}
+}
+
+// TestMessageFramesCarryTheirParticipant checks a LiveKit message frame is
+// sent to the participant it names, a plain message frame to the whole room,
+// and that the urgent one is written ahead of the queue like any urgent
+// message.
+func TestMessageFramesCarryTheirParticipant(t *testing.T) {
+	t.Parallel()
+	queued := NewLiveKitOutputTransportMessageFrame(map[string]any{"hello": "world"}, "participant-1")
+	urgent := NewLiveKitOutputTransportMessageUrgentFrame("hello", "participant-2")
+	for f, want := range map[frames.OutputTransportMessage]string{
+		queued: "participant-1",
+		urgent: "participant-2",
+		frames.NewOutputTransportMessageFrame("hello"): "",
+	} {
+		if got := messageDestination(f); got != want {
+			t.Errorf("%s is for %q, want %q", f.Name(), got, want)
+		}
+	}
+	if _, ok := frames.Frame(urgent).(frames.SystemFrame); !ok {
+		t.Error("the urgent message is not a system frame")
+	}
+	if _, ok := frames.Frame(queued).(frames.OutputFrame); !ok {
+		t.Error("the message is not an output frame")
+	}
+}
+
+// TestParticipantAPIBeforeJoining checks the participant calls are harmless
+// before the bot is in the room: there is nobody to list, describe or mute.
+func TestParticipantAPIBeforeJoining(t *testing.T) {
+	t.Parallel()
+	conn := &Connection{}
+	if id := conn.ParticipantID(); id != "" {
+		t.Errorf("ParticipantID = %q before joining, want none", id)
+	}
+	if ids := conn.GetParticipants(); len(ids) != 0 {
+		t.Errorf("GetParticipants = %q before joining, want none", ids)
+	}
+	if md := conn.GetParticipantMetadata("caller"); md != (ParticipantMetadata{}) {
+		t.Errorf("GetParticipantMetadata = %+v before joining, want the zero value", md)
+	}
+	if err := conn.MuteParticipant("caller"); err != nil {
+		t.Errorf("MuteParticipant: %v", err)
+	}
+	if err := conn.UnmuteParticipant("caller"); err != nil {
+		t.Errorf("UnmuteParticipant: %v", err)
+	}
+	conn.SetParticipantMetadata("{}")
 }

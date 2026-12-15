@@ -62,7 +62,21 @@ func serialize(t *testing.T, s *Serializer, f frames.Frame) wsserver.Message {
 	if err != nil {
 		t.Fatalf("Serialize: %v", err)
 	}
-	return m
+	return onePayload(t, m)
+}
+
+// onePayload is the single payload of a frame serialized to at most one: the
+// zero Message for none.
+func onePayload(t *testing.T, payloads []wsserver.Message) wsserver.Message {
+	t.Helper()
+	switch len(payloads) {
+	case 0:
+		return wsserver.Message{}
+	case 1:
+		return payloads[0]
+	}
+	t.Fatalf("serialized to %d payloads, want at most one", len(payloads))
+	return wsserver.Message{}
 }
 
 // reply is the AudioHook message an urgent frame carries.

@@ -3,14 +3,19 @@ package frames
 // FilterControlFrame is the base for the frames that drive an input transport's
 // audio filter at runtime. Assert this interface to test whether a frame is a
 // filter control; embed FilterControlBase to define one. It is a control frame,
-// so a filter change is ordered against the audio around it.
+// so a filter change is ordered against the audio around it, and it is
+// uninterruptible: a filter setting holds until the next one changes it, so an
+// interruption does not drop the frame.
 type FilterControlFrame interface {
 	ControlFrame
 	isFilterControlFrame()
 }
 
 // FilterControlBase is embedded by filter control frames.
-type FilterControlBase struct{ BaseControlFrame }
+type FilterControlBase struct {
+	BaseControlFrame
+	UninterruptibleMixin
+}
 
 func (*FilterControlBase) isFilterControlFrame() {}
 
@@ -27,8 +32,8 @@ type FilterUpdateSettingsFrame struct {
 // settings.
 func NewFilterUpdateSettingsFrame(settings map[string]any) *FilterUpdateSettingsFrame {
 	return &FilterUpdateSettingsFrame{
-		FilterControlBase: FilterControlBase{NewBaseControlFrame("FilterUpdateSettingsFrame")},
-		Settings:          settings,
+		BaseControlFrame: NewBaseControlFrame("FilterUpdateSettingsFrame"),
+		Settings:         settings,
 	}
 }
 
@@ -43,8 +48,8 @@ type FilterEnableFrame struct {
 // NewFilterEnableFrame builds a FilterEnableFrame.
 func NewFilterEnableFrame(enable bool) *FilterEnableFrame {
 	return &FilterEnableFrame{
-		FilterControlBase: FilterControlBase{NewBaseControlFrame("FilterEnableFrame")},
-		Enable:            enable,
+		BaseControlFrame: NewBaseControlFrame("FilterEnableFrame"),
+		Enable:           enable,
 	}
 }
 

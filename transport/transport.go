@@ -92,12 +92,15 @@ type Params struct {
 	// transport that sends several outgoing streams and wants different
 	// auxiliary audio (or none) on each. It takes precedence over AudioOutMixer.
 	AudioOutMixers map[string]audio.Mixer
-	// AudioOutWriteTimeout bounds a single write to the transport before the peer
-	// is taken to be gone. A peer that stops reading blocks the write on buffers
-	// that never drain, which no transport can report as an error, so how long
-	// the write takes is the only signal there is. Zero uses
-	// DefaultAudioOutWriteTimeout.
+	// AudioOutWriteTimeout sets WriteTimeout when WriteTimeout is zero.
+	//
+	// Deprecated: Use WriteTimeout instead.
 	AudioOutWriteTimeout time.Duration
+	// WriteTimeout bounds a single write to the transport before the peer is
+	// taken to be gone. A client that stops reading leaves the write waiting with
+	// nothing to fail, so it would otherwise never return. Zero uses
+	// DefaultWriteTimeout.
+	WriteTimeout time.Duration
 	// AudioOutEndSilenceSecs is how many seconds of silence are sent after the
 	// last of the audio when the pipeline ends, so the closing words are not
 	// clipped by whatever closes on top of them. Nil defaults to 2 seconds, and
@@ -201,6 +204,10 @@ func (p VideoInSourceParams) Rate() int {
 // hold the application's own filters and mixers, which a tag-driven validator
 // would walk into while they are in use.
 func (p Params) Validate() error {
+	if p.AudioOutWriteTimeout > 0 {
+		warnDeprecated("transport: `Params.AudioOutWriteTimeout` is deprecated and will be removed. " +
+			"Use `WriteTimeout` instead.")
+	}
 	if p.VideoOutWidth < 0 || p.VideoOutHeight < 0 || p.VideoOutFramerate < 0 {
 		return errNegativeVideoParam
 	}
@@ -250,33 +257,44 @@ func (p Params) VideoOutFormat() string {
 }
 
 // DefaultParams returns Params with audio input and output enabled and mono
-// audio each way.
-//
-// It asks for 20 ms output chunks rather than leaving the parameter at its own
-// default of 40 ms: it is the shape a WebRTC transport writes in, so the audio
-// is handed over already framed and the transport does not re-split it.
+// audio each way. Everything else keeps its default: output audio is written
+// 40 ms at a time.
 func DefaultParams() Params {
 	return Params{
-		AudioInEnabled:     true,
-		AudioInChannels:    1,
-		AudioOutEnabled:    true,
-		AudioOutChannels:   1,
-		AudioOut10msChunks: 2,
+		AudioInEnabled:   true,
+		AudioInChannels:  1,
+		AudioOutEnabled:  true,
+		AudioOutChannels: 1,
 	}
 }
 
-// DefaultAudioOutWriteTimeout bounds a single write to the transport before the
-// peer is taken to be gone.
-const DefaultAudioOutWriteTimeout = 10 * time.Second
+// DefaultWriteTimeout bounds a single write to the transport before the peer is
+// taken to be gone.
+const DefaultWriteTimeout = 10 * time.Second
 
-// AudioOutWrite is how long one write to the transport may take before the peer
-// is written off, which is the configured value or the default.
-func (p Params) AudioOutWrite() time.Duration {
-	if p.AudioOutWriteTimeout > 0 {
+// DefaultAudioOutWriteTimeout is the former name of DefaultWriteTimeout.
+//
+// Deprecated: Use DefaultWriteTimeout instead.
+const DefaultAudioOutWriteTimeout = DefaultWriteTimeout
+
+// EffectiveWriteTimeout is how long one write to the transport may take before
+// the peer is written off: WriteTimeout, the deprecated AudioOutWriteTimeout
+// when WriteTimeout is zero, or DefaultWriteTimeout.
+func (p Params) EffectiveWriteTimeout() time.Duration {
+	switch {
+	case p.WriteTimeout > 0:
+		return p.WriteTimeout
+	case p.AudioOutWriteTimeout > 0:
 		return p.AudioOutWriteTimeout
+	default:
+		return DefaultWriteTimeout
 	}
-	return DefaultAudioOutWriteTimeout
 }
+
+// AudioOutWrite is the former name of EffectiveWriteTimeout.
+//
+// Deprecated: Use EffectiveWriteTimeout instead.
+func (p Params) AudioOutWrite() time.Duration { return p.EffectiveWriteTimeout() }
 
 // AudioOutStartVolume is the volume the output audio starts at: the configured
 // one, or 1.0.
@@ -369,6 +387,30 @@ const (
 type BaseTransport struct {
 	// Name labels the transport in the warnings the defaults log.
 	Name string
+	// InputName and OutputName name the transport's input and output
+	// processors. Empty keeps the processor's default name, its type and an
+	// instance count.
+	InputName  string
+	OutputName string
+}
+
+// Option sets one of the BaseTransport fields a transport is built with.
+type Option func(*BaseTransport)
+
+// WithName names the transport.
+func WithName(name string) Option { return func(b *BaseTransport) { b.Name = name } }
+
+// WithInputName names the transport's input processor.
+func WithInputName(name string) Option { return func(b *BaseTransport) { b.InputName = name } }
+
+// WithOutputName names the transport's output processor.
+func WithOutputName(name string) Option { return func(b *BaseTransport) { b.OutputName = name } }
+
+// Apply sets the fields opts name, for a transport's constructor.
+func (b *BaseTransport) Apply(opts ...Option) {
+	for _, opt := range opts {
+		opt(b)
+	}
 }
 
 // transportBase seals Transport: a type is a transport by embedding
@@ -402,10 +444,20 @@ func (b BaseTransport) CaptureParticipantVideo(context.Context, string, int, str
 // PushAudioFrame may be called from anywhere: it queues and never blocks.
 type InputDriver interface {
 	processor.Processor
-	// StartReading begins reading media from the transport.
+	// StartReading connects the transport and begins reading media from it.
+	// The base calls it as the StartFrame arrives, once the frame has gone on,
+	// and makes the transport ready for audio (see BaseInput.SetTransportReady)
+	// once it returns. An error is reported as the frame's.
 	StartReading(ctx context.Context) error
-	// StopReading stops reading media from the transport.
-	StopReading(ctx context.Context) error
+	// StopReading stops reading media from the transport on a graceful end.
+	// The base calls it once the EndFrame has gone on and the audio task has
+	// stopped. An error is reported as the frame's. The default does nothing.
+	StopReading(ctx context.Context, f *frames.EndFrame) error
+	// CancelReading stops reading media from the transport on a cancel. The
+	// base calls it once the audio task has stopped, and pushes the
+	// CancelFrame on only after it returns; an error is reported as the
+	// frame's, and the frame is not pushed on. The default does nothing.
+	CancelReading(ctx context.Context, f *frames.CancelFrame) error
 	// StartAudioStreaming begins streaming audio from the transport's source,
 	// for a transport that does not start streaming as soon as it connects. It
 	// is driven by an InputTransportStartAudioStreamingFrame; the default does
@@ -422,7 +474,7 @@ type InputDriver interface {
 }
 
 // OutputDriver is implemented by a concrete output transport so the base can
-// hand it audio chunks and messages to send.
+// hand it the frames to write.
 //
 // The base calls every method from a task of the session's loop (see package
 // tasks): the audio task, the video task, or the output's frame handling. A
@@ -433,48 +485,37 @@ type InputDriver interface {
 // loop, which is what keeps two writes from encoding at the same time.
 type OutputDriver interface {
 	processor.Processor
-	// WriteAudio sends one chunk of audio over the transport. The frame carries
-	// the interleaved S16LE PCM in AudioData, and the outgoing stream it belongs
-	// to in TransportDestination, so a transport serving several streams can
-	// send it on the right one.
+	// WriteFrame writes a frame to the transport.
 	//
-	// It must return once ctx is done, however far it had got. Stopping the
-	// output cancels ctx and then waits for the audio task to finish, and the
-	// task is inside this call whenever it is sending, so a write that blocks
-	// past cancellation holds the pipeline open for good. A transport that
-	// paces its sends, or waits for room downstream, waits on ctx.Done()
-	// alongside whatever else it waits for.
+	// Every frame the output receives arrives here, from either direction,
+	// except input frames and the frames the output acts on itself (StartFrame,
+	// EndFrame, CancelFrame, InterruptionFrame and the mixer, filter and volume
+	// control frames). Output frames from upstream arrive only if they are
+	// system frames, such as urgent transport messages and DTMF: the others are
+	// written in order with the audio going downstream. System frames and frames
+	// from upstream arrive right away, audio and video frames and frames with a
+	// timestamp when they are due to play, and any other frame once the audio
+	// queued before it has been sent. The bot started, stopped and speaking
+	// frames arrive when the output creates them. A transport writes the frames
+	// it supports and reports the others as not written.
 	//
-	// It reports whether the transport took the chunk. A transport with nowhere
-	// to put it returns false and no error: its track is not live yet, or its
-	// stream has closed. Nothing failed, but the audio will not be heard, so the
-	// base does not forward the frame downstream as though it had been. An error
-	// is a genuine failure, which the base logs; audio that errored counts as
-	// not taken either way.
+	// It reports whether the transport wrote the frame. The output passes an
+	// audio frame on only if it was written, and warns when native DTMF is not;
+	// the result is ignored for other frames. A frame a serializer emits no
+	// payload for still counts as written. An error is a genuine failure, which
+	// the output logs; a frame that errored counts as not written.
 	//
-	// Taken is not the same as written. A transport whose wire format buffers
-	// audio across chunks has taken one that produced no payload of its own: the
-	// audio reaches the client inside a later message, so the chunk is still
-	// paced and still travels downstream.
-	WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (sent bool, err error)
-	// SendMessage sends the frame's application message to the client (for
-	// example over a data channel). The transport encodes the payload, because
-	// only it knows what its wire carries: one whose format is supplied as a
-	// serializer hands the frame over and lets the serializer decide, and one
-	// that speaks JSON to its client encodes it here.
-	SendMessage(ctx context.Context, f frames.OutputTransportMessage) error
+	// Each write is bounded by Params.WriteTimeout, through ctx: a write must
+	// return once ctx is done, however far it had got, because a peer that stops
+	// reading would otherwise hold the output, and the frame that ends the
+	// session, for good.
+	WriteFrame(ctx context.Context, f frames.Frame) (written bool, err error)
 	// SupportsNativeDTMF reports whether the transport signals a keypress over
-	// its own protocol. A transport that does overrides this and
-	// WriteDTMFNative; one that does not has its keys sounded as audio, which
-	// is the only way a keypress travels a call that carries nothing but audio.
+	// its own protocol. A transport that does overrides this and writes the DTMF
+	// frames WriteFrame is given; one that does not has its keys sounded as
+	// audio, which is the only way a keypress travels a call that carries
+	// nothing but audio.
 	SupportsNativeDTMF() bool
-	// WriteDTMFNative signals the frame's keys over the transport's protocol.
-	// It is called only when SupportsNativeDTMF reports true.
-	WriteDTMFNative(ctx context.Context, f frames.DTMFOutput) error
-	// WriteTransportFrame handles a queued frame that carries no audio, once the
-	// audio ahead of it has been sent. A transport overrides it to act on frame
-	// types it carries itself; the default does nothing.
-	WriteTransportFrame(ctx context.Context, f frames.Frame) error
 	// StartWriting opens the transport's outgoing media path, so that nothing is
 	// sent before it can carry audio. The base calls it while starting, and only
 	// once it returns does it start the senders and report the transport ready.
@@ -501,11 +542,4 @@ type OutputDriver interface {
 	// entry in Params.VideoOutDestinations when the transport starts. The
 	// default does nothing.
 	RegisterVideoDestination(ctx context.Context, destination string) error
-	// WriteVideoFrame sends one image as a frame of the outgoing video, sized to
-	// the video output size. The frame names the stream it belongs to in
-	// TransportDestination. It reports whether the transport took the image; a
-	// transport that sends no video leaves the default, which takes none.
-	//
-	// Like WriteAudio, it must return once ctx is done.
-	WriteVideoFrame(ctx context.Context, f *frames.OutputImageRawFrame) (sent bool, err error)
 }

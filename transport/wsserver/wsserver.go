@@ -36,9 +36,9 @@ import (
 	"github.com/gojargo/jargo/transport"
 )
 
-// readLimit bounds a single inbound WebSocket message. Telephony media messages
-// are small, but a generous limit keeps any provider's control messages safe.
-const readLimit = 1 << 20
+// readLimit bounds a single inbound WebSocket message, at the 16 MiB an ASGI
+// server allows by default.
+const readLimit = 16 << 20
 
 // Serializer converts between jargo frames and a provider's WebSocket wire
 // format. One Serializer serves one session; it is not safe for concurrent use
@@ -46,14 +46,15 @@ const readLimit = 1 << 20
 type Serializer interface {
 	// Setup captures pipeline configuration from the StartFrame.
 	Setup(s processor.Setup) error
-	// Serialize converts an outbound frame to a wire message, or an empty
-	// Message when there is nothing to send for this frame: the serializer does
-	// not send it at all, or it is holding the frame's audio back and will emit
-	// it on a later call. Interruption, end and cancel frames are passed in so
-	// the serializer can emit a "clear" message or hang up the call, and so are
-	// application messages, which the serializer encodes for its own wire after
-	// asking BaseSerializer.ShouldIgnoreFrame whether they belong on it.
-	Serialize(f frames.Frame) (Message, error)
+	// Serialize converts an outbound frame to the wire messages to send for
+	// it, in order. It returns none when there is nothing to send for this
+	// frame: the serializer does not send it at all, or it is holding the
+	// frame's audio back and will emit it on a later call. Interruption, end
+	// and cancel frames are passed in so the serializer can emit a "clear"
+	// message or hang up the call, and so are application messages, which the
+	// serializer encodes for its own wire after asking
+	// BaseSerializer.ShouldIgnoreFrame whether they belong on it.
+	Serialize(f frames.Frame) ([]Message, error)
 	// Deserialize converts an inbound wire message to a frame, or (nil, nil) for
 	// messages that carry no frame (handshake, marks, stop). A serializer that
 	// needs to know whether the message came as text or as binary implements
@@ -182,12 +183,14 @@ var ErrOriginNotAllowed = errors.New("wsserver: origin not allowed")
 // A request whose origin params.AllowedOrigins does not name is refused before
 // the upgrade, with ErrOriginNotAllowed and no reply written. The caller
 // answers it, so that an endpoint can choose what to tell a rejected client.
-func Accept(w http.ResponseWriter, r *http.Request, ser Serializer, params Params) (*Transport, error) {
+func Accept(
+	w http.ResponseWriter, r *http.Request, ser Serializer, params Params, opts ...transport.Option,
+) (*Transport, error) {
 	c, err := AcceptConn(w, r, params)
 	if err != nil {
 		return nil, err
 	}
-	return NewTransport(c, ser, params), nil
+	return NewTransport(c, ser, params, opts...), nil
 }
 
 // AcceptConn is the upgrade Accept does, origin check included, for a transport
@@ -206,20 +209,23 @@ func AcceptConn(w http.ResponseWriter, r *http.Request, params Params) (*websock
 // NewTransport builds a Transport on a WebSocket that has already been
 // accepted, using ser for the wire format. Messages a server read off the
 // socket before, such as a provider's opening messages it told the provider
-// from, are not handed to the transport.
-func NewTransport(c *websocket.Conn, ser Serializer, params Params) *Transport {
+// from, are not handed to the transport. opts name the transport and its
+// processors (see transport.WithInputName).
+func NewTransport(c *websocket.Conn, ser Serializer, params Params, opts ...transport.Option) *Transport {
 	c.SetReadLimit(readLimit)
 	sess := &Session{conn: c, done: make(chan struct{}), closeTimeout: defaultCloseTimeout}
 	sess.readCtx, sess.cancelRead = context.WithCancel(context.Background())
 	if params.CloseTimeout != nil {
 		sess.closeTimeout = *params.CloseTimeout
 	}
-	return &Transport{
+	t := &Transport{
 		Name:   "WebSocketServerTransport",
 		sess:   sess,
 		ser:    ser,
 		params: params,
 	}
+	t.Apply(opts...)
+	return t
 }
 
 // Input returns the input processor: the InputTransport, or the input built on
@@ -373,6 +379,12 @@ func (s *Session) read(ctx context.Context) (Message, error) {
 //
 // The write waits off the loop, and so does the lock that keeps two writes
 // from going out at once: it is never held by a task that holds the loop.
+//
+// A write that fails is logged as a warning and not returned: the peer can go
+// at any point, including between the check that it is still there and the
+// write itself, and the sends after it are skipped once the session sees it
+// closed. Only the end of ctx is returned, so a write timeout still reaches
+// the base output.
 func (s *Session) write(ctx context.Context, m Message) error {
 	typ := websocket.MessageText
 	if m.Binary {
@@ -384,7 +396,13 @@ func (s *Session) write(ctx context.Context, m Message) error {
 		defer s.writeMu.Unlock()
 		err = s.conn.Write(ctx, typ, m.Data)
 	})
-	return err
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		slog.Warn("wsserver: exception sending data", "err", err, "closed", s.closed())
+	}
+	return nil
 }
 
 // hold registers one side of the transport as a user of the connection. Both
@@ -450,23 +468,6 @@ func (s *Session) closed() bool {
 	}
 }
 
-// gone reports an error from a write that failed because the client is no
-// longer there. It is the ordinary race on a disconnect, not a fault: the peer
-// can go at any point, including between the check that it is still there and
-// the write itself.
-func gone(err error) bool {
-	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
-		return true
-	}
-	if _, ok := errors.AsType[websocket.CloseError](err); ok {
-		return true
-	}
-	// A failed network write on a live session means the connection under it
-	// has gone, which is a reset or a broken pipe.
-	var opErr *net.OpError
-	return errors.As(err, &opErr)
-}
-
 // signalDone reports the call as over to whoever waits on Done. It is
 // idempotent, and separate from Close because the peer hanging up ends the call
 // before the connection is closed: the pipeline is still draining, and waiting
@@ -474,6 +475,25 @@ func gone(err error) bool {
 // start.
 func (s *Session) signalDone() {
 	s.doneOnce.Do(func() { close(s.done) })
+}
+
+// logCloseError reports how closing the connection failed: at debug level a
+// peer already gone, which is the ordinary race on a hang-up, and as an error
+// anything else. A close that went through logs nothing.
+func logCloseError(err error) {
+	if err == nil {
+		return
+	}
+	if ce, ok := errors.AsType[websocket.CloseError](err); ok {
+		slog.Debug(fmt.Sprintf("wsserver: peer already disconnected while closing the websocket: %T (code=%d)",
+			ce, ce.Code))
+		return
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) {
+		slog.Debug(fmt.Sprintf("wsserver: peer already disconnected while closing the websocket: %T (%v)", err, err))
+		return
+	}
+	slog.Error(fmt.Sprintf("wsserver: exception while closing the websocket: %T (%v)", err, err))
 }
 
 // Close sends the client a normal close, ends the receive task, takes the
@@ -499,7 +519,7 @@ func (s *Session) Close() {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
-		_ = s.conn.Close(websocket.StatusNormalClosure, "")
+		logCloseError(s.conn.Close(websocket.StatusNormalClosure, ""))
 		s.endRead()
 		_ = s.conn.CloseNow()
 	}()
@@ -536,6 +556,8 @@ type InputTransport struct {
 	// after it is not delivered and the read ending is not mistaken for the
 	// peer hanging up.
 	stopping bool
+	// monitorTask is the session timeout monitor while the input runs.
+	monitorTask *tasks.Task
 
 	holdOnce sync.Once
 	// released is set by the first release of the input's hold. It is a flag
@@ -552,7 +574,7 @@ func NewInputTransport(t *Transport, self transport.InputDriver) *InputTransport
 	if self == nil {
 		self = in
 	}
-	in.BaseInput = transport.NewBaseInput("WSInput", t.params.Params, self)
+	in.BaseInput = transport.NewBaseInput("WSInput", t.params.Params, self, processor.WithName(t.InputName))
 	in.Events().Register(EventClientConnected, false)
 	in.Events().Register(EventClientDisconnected, false)
 	in.Events().Register(EventSessionTimeout, false)
@@ -565,10 +587,6 @@ func NewInputTransport(t *Transport, self transport.InputDriver) *InputTransport
 // begins carrying conversation rather than from the socket being accepted.
 func (in *InputTransport) monitorWebsocket(ctx context.Context) {
 	if tasks.Sleep(ctx, in.sessionTimeout) != nil {
-		return
-	}
-	if in.sess.closed() {
-		// The session ended as the timeout passed; there is nothing to report.
 		return
 	}
 	in.Events().Call(ctx, EventSessionTimeout, in, struct{}{})
@@ -601,9 +619,14 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 	// send: on a call that ends politely, the goodbye. The read is ended by the
 	// session instead, when the connection is closed.
 	readCtx := context.WithoutCancel(ctx)
+	// The session timeout only runs while the input does: stopping it stops
+	// the monitor.
 	var monitorTask *tasks.Task
 	if in.sessionTimeout > 0 {
-		monitorTask = in.CreateTask(readCtx, "monitor_websocket", in.monitorWebsocket)
+		monitorTask = in.CreateTask(ctx, "monitor_websocket", in.monitorWebsocket)
+		in.mu.Lock()
+		in.monitorTask = monitorTask
+		in.mu.Unlock()
 	}
 
 	// The socket was accepted before the pipeline was built, so the client is
@@ -620,22 +643,47 @@ func (in *InputTransport) StartReading(ctx context.Context) error {
 	return nil
 }
 
-// StopReading stops delivering inbound frames and gives back the input's hold on
-// the connection.
+// StopReading tears the input down on a graceful end (see teardown).
+func (in *InputTransport) StopReading(ctx context.Context, _ *frames.EndFrame) error {
+	in.teardown(ctx)
+	return nil
+}
+
+// CancelReading tears the input down on a cancel (see teardown).
+func (in *InputTransport) CancelReading(ctx context.Context, _ *frames.CancelFrame) error {
+	in.teardown(ctx)
+	return nil
+}
+
+// Cleanup cleans the input up, then tears it down for a pipeline that never
+// delivered an end or cancel frame (see teardown).
+func (in *InputTransport) Cleanup(ctx context.Context) error {
+	err := in.BaseInput.Cleanup(ctx)
+	in.EventLoop().Run(func() { in.teardown(ctx) })
+	return err
+}
+
+// teardown stops delivering inbound frames, stops the session timeout and
+// gives back the input's hold on the connection. It can be called more than
+// once.
 //
 // It neither ends the read nor waits for it. The output may still have audio to
 // send, and ending the read would close the connection out from under it, so
 // that is left to whichever side releases its hold last. On a pipeline built
 // without the output in it that is this call, and the connection closes here as
 // it always did.
-func (in *InputTransport) StopReading(context.Context) error {
+func (in *InputTransport) teardown(ctx context.Context) {
 	in.mu.Lock()
 	in.stopping = true
+	monitorTask := in.monitorTask
+	in.monitorTask = nil
 	in.mu.Unlock()
+	if monitorTask != nil {
+		_ = in.CancelTask(ctx, monitorTask, processor.DefaultCancelTaskTimeout)
+	}
 	if in.released.CompareAndSwap(false, true) {
 		in.sess.release()
 	}
-	return nil
 }
 
 // stopped reports that the pipeline has stopped and the receive task is no
@@ -659,7 +707,10 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 	for {
 		msg, err := in.sess.read(ctx)
 		if err != nil {
-			in.reportPeerGone(ctx) // socket closed or context canceled
+			if !peerDisconnected(ctx, err) {
+				slog.Error(fmt.Sprintf("wsserver: exception receiving data: %T (%v)", err, err), "processor", in.Name())
+			}
+			in.reportPeerGone(ctx)
 			return
 		}
 		if in.stopped() {
@@ -688,6 +739,24 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 		}
 		_ = in.PushFrame(ctx, f, processor.Downstream)
 	}
+}
+
+// peerDisconnected reports a read that ended because the connection did: the
+// peer closing it, or going away without a word, or this side shutting the
+// read down. Any other failure, a message over the read limit say, is worth
+// logging.
+func peerDisconnected(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	if _, ok := errors.AsType[websocket.CloseError](err); ok {
+		return true
+	}
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	_, isNetErr := errors.AsType[*net.OpError](err)
+	return isNetErr
 }
 
 // reportPeerGone ends the call when the read stopped because the peer did. A
@@ -760,15 +829,24 @@ func NewOutputTransport(t *Transport, self transport.OutputDriver) *OutputTransp
 	if self == nil {
 		self = out
 	}
-	out.BaseOutput = transport.NewBaseOutput("WSOutput", t.params.Params, self)
+	out.BaseOutput = transport.NewBaseOutput("WSOutput", t.params.Params, self, processor.WithName(t.OutputName))
 	return out
 }
 
-// WriteAudio serializes a PCM chunk to a provider media message and sends it.
-func (out *OutputTransport) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+// WriteFrame writes a frame to the WebSocket through the serializer. Audio is
+// paced as if played by an audio device; any other frame is handed to the
+// serializer as it arrives.
+func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+	if af, ok := f.(frames.OutputAudioFrame); ok {
+		return out.writeAudioFrame(ctx, af)
+	}
+	return out.SendFrame(ctx, f), nil
+}
+
+// writeAudioFrame serializes a PCM chunk to a provider media message and sends
+// it.
+func (out *OutputTransport) writeAudioFrame(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
 	if out.sess.closed() {
-		// The client is gone. The audio is not heard, but nothing failed, so it
-		// is reported as unsent rather than as an error the pipeline reports on.
 		return false, nil
 	}
 	// The audio goes out as a frame of its own, at the rate and channel count
@@ -780,22 +858,12 @@ func (out *OutputTransport) WriteAudio(ctx context.Context, f frames.OutputAudio
 			audio.PCMToWAV(frame.Audio, frame.SampleRate, frame.NumChannels), frame.SampleRate, frame.NumChannels)
 	}
 
-	msg, err := out.ser.Serialize(frame)
-	if err != nil {
-		return false, err
-	}
 	// A serializer that buffers audio across calls emits nothing on most of
 	// them, and it has still taken the chunk it was given: the audio reaches the
-	// client inside a later message. So the chunk is paced and reported as taken
-	// either way, and only what the serializer never accepts is left unpaced.
-	if !msg.Empty() {
-		if err := out.write(ctx, msg); err != nil {
-			if gone(err) {
-				slog.Debug("wsserver: the client went away while audio was being sent", "err", err)
-				return false, nil
-			}
-			return false, err
-		}
+	// client inside a later message. So the chunk is paced either way, and only
+	// a chunk that failed to send is left unpaced.
+	if !out.SendFrame(ctx, frame) {
+		return false, nil
 	}
 	out.writeAudioSleep(ctx)
 	return true, nil
@@ -871,37 +939,28 @@ func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
 	out.paceMu.Unlock()
 }
 
-// SendMessage hands the message frame to the serializer and writes what it
-// produces. The serializer decides both whether the message belongs on this wire
-// and how it is encoded, which is the same path an audio frame takes.
-func (out *OutputTransport) SendMessage(ctx context.Context, f frames.OutputTransportMessage) error {
-	_, err := out.WriteFrame(ctx, f)
-	return err
-}
-
-// WriteFrame serializes a frame and writes what the serializer produces. It
+// SendFrame serializes a frame and writes what the serializer produces. It
 // reports whether the transport took the frame: a serializer that emits nothing
-// for it has still taken it, while a connection that is closed or goes away
-// while writing has not, without that being an error.
-func (out *OutputTransport) WriteFrame(ctx context.Context, f frames.Frame) (bool, error) {
+// for it has still taken it. A frame that fails to serialize or to send is
+// logged and reported as not taken, never returned as an error: an error is
+// reported to the client as a message, which a connection that failed to carry
+// one would fail to carry too.
+func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) bool {
 	if out.sess.closed() {
-		return false, nil
+		return false
 	}
-	msg, err := out.ser.Serialize(f)
-	if err != nil {
-		return false, err
-	}
-	if msg.Empty() {
-		// The serializer had nothing to send for this frame.
-		return true, nil
-	}
-	if err := out.write(ctx, msg); err != nil {
-		if gone(err) {
-			return false, nil
+	payloads, err := out.ser.Serialize(f)
+	for _, msg := range payloads {
+		if err != nil {
+			break
 		}
-		return false, err
+		err = out.write(ctx, msg)
 	}
-	return true, nil
+	if err != nil {
+		slog.Error("wsserver: exception sending data", "processor", out.Name(), "frame", f.Name(), "err", err)
+		return false
+	}
+	return true
 }
 
 // release gives back the output's hold on the connection, once.
@@ -948,9 +1007,9 @@ func (out *OutputTransport) ProcessFrame(ctx context.Context, f frames.Frame, di
 	if err := out.BaseOutput.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if dir != processor.Downstream {
-		return nil
-	}
+	// An interruption is the output's to act on from either direction, as the
+	// base does: a processor after the transport reaches it by pushing one
+	// upstream.
 	if _, ok := f.(*frames.InterruptionFrame); ok {
 		out.dropBufferedPacket()
 		out.sendControl(ctx, f)
@@ -999,7 +1058,5 @@ func (out *OutputTransport) finish(ctx context.Context, f frames.Frame) {
 // serializer has one for it, and sends it. A failure is logged: the frame goes
 // on through the pipeline either way.
 func (out *OutputTransport) sendControl(ctx context.Context, f frames.Frame) {
-	if _, err := out.WriteFrame(ctx, f); err != nil {
-		slog.Error("wsserver: exception sending data", "processor", out.Name(), "frame", f.Name(), "err", err)
-	}
+	out.SendFrame(ctx, f)
 }

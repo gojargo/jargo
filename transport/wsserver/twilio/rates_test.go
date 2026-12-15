@@ -67,11 +67,11 @@ func sentBytes(t *testing.T, s wsserver.Serializer, f frames.Frame) int {
 	t.Helper()
 	total := 0
 	for range rateChunks {
-		m, err := s.Serialize(f)
+		payloads, err := s.Serialize(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !m.Empty() {
+		for _, m := range payloads {
 			total += len(mediaPayload(t, m))
 		}
 	}
@@ -145,14 +145,17 @@ func TestRatesAnInterruptionDiscardsTheCutOffAudio(t *testing.T) {
 	}
 
 	silence := frames.NewOutputAudioRawFrame(make([]byte, 960), 24000, 1)
-	var m wsserver.Message
-	for i := 0; m.Empty() && i < 10; i++ {
+	var payloads []wsserver.Message
+	for i := 0; len(payloads) == 0 && i < 10; i++ {
 		var err error
-		if m, err = s.Serialize(silence); err != nil {
+		if payloads, err = s.Serialize(silence); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pcm := g711.DecodeULaw(mediaPayload(t, m))
+	if len(payloads) != 1 {
+		t.Fatalf("silence serialized to %d payloads, want one", len(payloads))
+	}
+	pcm := g711.DecodeULaw(mediaPayload(t, payloads[0]))
 	peak := 0
 	for i := 0; i+1 < len(pcm); i += 2 {
 		v := int(int16(binary.LittleEndian.Uint16(pcm[i:])))

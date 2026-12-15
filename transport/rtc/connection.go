@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,6 +69,13 @@ var errConnectionClosed = errors.New("rtc: connection closed")
 
 // ErrNoAnswer is returned when a connection has no SDP answer to give.
 var ErrNoAnswer = errors.New("rtc: connection produced no SDP answer")
+
+// errNoMessageType is a data channel message with no type.
+var errNoMessageType = errors.New("rtc: message has no type")
+
+// errInvalidSignalingMessage is a signaling message that is not a complete
+// track status.
+var errInvalidSignalingMessage = errors.New("rtc: invalid signaling message")
 
 const (
 	// signalingType is the message type that carries signaling over the data
@@ -187,13 +195,21 @@ type Connection struct {
 	// lastReceived is when the client's last keep-alive ping arrived.
 	lastReceived  time.Time
 	renegotiating bool
+	// lapsed is set while the peer connection is disconnected: its
+	// connectivity checks lapsed, and it may yet resume.
+	lapsed bool
 
 	renegotiationTimer *time.Timer
 	connectingTimer    *time.Timer
 	dataChannelTimer   *time.Timer
 
+	// liveTracks are the client's tracks that started and have not ended.
+	liveTracks map[*webrtc.TrackRemote]struct{}
+	// audioInputDisabled is set while the client reports its microphone off.
+	// It goes with the input tracks, so it is cleared along with them.
+	audioInputDisabled bool
+
 	dc                 *webrtc.DataChannel
-	dcOpen             bool
 	dataChannelEnabled bool
 	outgoing           [][]byte
 	pendingApp         [][]byte
@@ -202,6 +218,7 @@ type Connection struct {
 	onNew          []func()
 	onConnecting   []func()
 	onTrackStarted []func(*webrtc.TrackRemote)
+	onTrackEnded   []func(*webrtc.TrackRemote)
 	onConnected    []func()
 	onDisconnected []func()
 	onClosed       []func()
@@ -256,11 +273,22 @@ func (e *serialExecutor) run(fn func()) {
 // Option configures a Connection.
 type Option func(*Connection)
 
-// WithICEServers sets the ICE servers used for connectivity. Passing none (or
-// an empty list) disables STUN, leaving only host candidates (useful for
-// same-host connections and tests).
+// WithICEServers sets the STUN and TURN servers used for connectivity. With
+// none, the default, only host candidates are gathered (enough for same-host
+// connections and tests).
 func WithICEServers(servers ...webrtc.ICEServer) Option {
 	return func(c *Connection) { c.iceServers = servers }
+}
+
+// WithICEServerURLs sets the ICE servers by their URLs alone, one server for
+// each, as WithICEServers does.
+func WithICEServerURLs(urls ...string) Option {
+	return func(c *Connection) {
+		c.iceServers = nil
+		for _, url := range urls {
+			c.iceServers = append(c.iceServers, webrtc.ICEServer{URLs: []string{url}})
+		}
+	}
 }
 
 // WithVideoCodecs locates the native libraries video is decoded and encoded
@@ -275,12 +303,11 @@ func WithConnectionTimeout(d time.Duration) Option {
 	return func(c *Connection) { c.connectionTimeout = d }
 }
 
-// NewConnection creates a peer connection with an outgoing Opus audio track. By
-// default a public STUN server is configured so it works across NATs; override
-// with WithICEServers.
+// NewConnection creates a peer connection with an outgoing Opus audio track. It
+// uses no ICE servers unless WithICEServers names some: a connection across a
+// NAT needs a STUN server, and one through a firewall a TURN server.
 func NewConnection(opts ...Option) (*Connection, error) {
 	c := &Connection{
-		iceServers:        []webrtc.ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}},
 		connectionTimeout: defaultConnectionTimeout,
 		name:              fmt.Sprintf("Connection#%d", connectionCount.Add(1)-1),
 		connected:         make(chan struct{}),
@@ -411,6 +438,8 @@ func (c *Connection) initializeLocked() error {
 		close(c.replaced)
 	}
 	c.stopTracksLocked()
+	c.endTracksLocked()
+	c.liveTracks = map[*webrtc.TrackRemote]struct{}{}
 	c.remoteVideo = map[*webrtc.RTPReceiver]*webrtc.TrackRemote{}
 	c.remoteVideoReady = make(chan struct{})
 	c.replaced = make(chan struct{})
@@ -421,8 +450,8 @@ func (c *Connection) initializeLocked() error {
 	c.remoteAudio = nil
 	c.trackReady = make(chan struct{})
 	c.dc = nil
-	c.dcOpen = false
 	c.renegotiating = false
+	c.lapsed = false
 	c.lastReceived = time.Time{}
 	c.outgoing = nil
 	c.dataChannelEnabled = true
@@ -451,6 +480,7 @@ func (c *Connection) setupListeners(pc *webrtc.PeerConnection, gen int) {
 		if gen != c.gen {
 			return
 		}
+		c.liveTracks[tr] = struct{}{}
 		started := append([]func(*webrtc.TrackRemote){}, c.onTrackStarted...)
 		c.events.run(func() {
 			for _, h := range started {
@@ -742,6 +772,15 @@ func (c *Connection) stopTracksLocked() {
 		t.Stop()
 	}
 	c.trackMap = nil
+	c.audioInputDisabled = false
+}
+
+// AudioInputEnabled reports whether the client's microphone is on, as far as
+// it has said: a client that reported no status has it on.
+func (c *Connection) AudioInputEnabled() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.audioInputDisabled
 }
 
 // remoteVideoTrack waits for the incoming video track of receiver, from the
@@ -912,8 +951,9 @@ func (c *Connection) isConnectedLocked() bool {
 	}
 	if c.lastReceived.IsZero() {
 		// A client that never pings may not have created a data channel at all,
-		// so the peer connection's own state is all there is to go on.
-		return c.pc.ConnectionState() == webrtc.PeerConnectionStateConnected
+		// so the peer connection's own state is all there is to go on. A lapse
+		// in connectivity leaves it connected until it fails.
+		return c.pc.ConnectionState() == webrtc.PeerConnectionStateConnected || c.lapsed
 	}
 	return time.Since(c.lastReceived) < pingWindow
 }
@@ -933,6 +973,10 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 	if s == webrtc.PeerConnectionStateConnected && c.dataChannelTimer == nil {
 		c.startDataChannelTimeoutLocked(gen)
 	}
+	if c.lapseLocked(s) {
+		c.mu.Unlock()
+		return
+	}
 	invoked := c.connectInvoked
 	c.mu.Unlock()
 
@@ -947,8 +991,6 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 	switch s {
 	case webrtc.PeerConnectionStateConnected:
 		c.emit(c.connectedHandlers())
-	case webrtc.PeerConnectionStateDisconnected:
-		c.emit(c.disconnectedHandlers())
 	case webrtc.PeerConnectionStateFailed:
 		c.emit(c.failedHandlers())
 		slog.Warn("rtc: connection failed, closing peer connection")
@@ -962,6 +1004,26 @@ func (c *Connection) handleConnectionState(gen int, s webrtc.PeerConnectionState
 		c.emit(c.handlers(&c.onConnecting))
 	default:
 	}
+}
+
+// lapseLocked tracks a lapse in connectivity, and reports whether state s is
+// part of one. A peer connection whose connectivity checks lapse goes
+// disconnected, then connected again if they resume or failed if they do not.
+// The connection treats the lapse as no change of state: only failing, or the
+// client closing or restarting, ends the connection. c.mu must be held.
+func (c *Connection) lapseLocked(s webrtc.PeerConnectionState) bool {
+	switch {
+	case s == webrtc.PeerConnectionStateDisconnected:
+		c.lapsed = true
+		slog.Debug("rtc: connectivity lapsed, waiting for it to resume or fail")
+		return true
+	case s == webrtc.PeerConnectionStateConnected && c.lapsed:
+		c.lapsed = false
+		slog.Debug("rtc: connectivity resumed")
+		return true
+	}
+	c.lapsed = false
+	return false
 }
 
 // monitorConnectingStateLocked closes the peer connection if it stays in the
@@ -990,7 +1052,7 @@ func (c *Connection) startDataChannelTimeoutLocked(gen int) {
 	c.dataChannelTimer = time.AfterFunc(dataChannelTimeout, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if gen != c.gen || c.dcOpen {
+		if gen != c.gen || c.dataChannelOpenLocked() {
 			return
 		}
 		slog.Warn("rtc: data channel not established after connection, " +
@@ -1028,16 +1090,21 @@ func (c *Connection) handleDataChannelMessage(gen int, msg webrtc.DataChannelMes
 	}
 	c.mu.Unlock()
 
-	var envelope struct {
-		Type    string          `json:"type"`
-		Message json.RawMessage `json:"message"`
-	}
+	// Every message is a JSON object with a type: anything else is dropped.
+	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", err)
 		return
 	}
-	if envelope.Type == signalingType && len(envelope.Message) > 0 && string(envelope.Message) != "null" {
-		c.handleSignalingMessage(envelope.Message)
+	typ, ok := envelope["type"]
+	if !ok {
+		slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", errNoMessageType)
+		return
+	}
+	if string(typ) == `"`+signalingType+`"` && jsonTruthy(envelope["message"]) {
+		if err := c.handleSignalingMessage(envelope["message"]); err != nil {
+			slog.Error("rtc: error parsing JSON message", "message", string(msg.Data), "err", err)
+		}
 		return
 	}
 
@@ -1052,16 +1119,44 @@ func (c *Connection) handleDataChannelMessage(gen int, msg webrtc.DataChannelMes
 	c.emitAppMessage(msg.Data)
 }
 
-// handleSignalingMessage acts on a signaling message from the client.
-func (c *Connection) handleSignalingMessage(raw json.RawMessage) {
+// jsonTruthy reports whether a JSON value is set to something: not absent,
+// null, false, zero, or an empty string, array or object.
+func jsonTruthy(raw json.RawMessage) bool {
+	var v any
+	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil {
+		return false
+	}
+	switch v := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	case float64:
+		return v != 0
+	case string:
+		return v != ""
+	case []any:
+		return len(v) > 0
+	case map[string]any:
+		return len(v) > 0
+	}
+	return true
+}
+
+// handleSignalingMessage acts on a signaling message from the client. The
+// only one a client sends is a track status; anything else fails to parse.
+func (c *Connection) handleSignalingMessage(raw json.RawMessage) error {
 	slog.Debug("rtc: signaling message received", "message", string(raw))
-	var m trackStatusMessage
-	if err := json.Unmarshal(raw, &m); err != nil || m.Type != "trackStatus" {
-		slog.Warn("rtc: unsupported signaling message", "message", string(raw))
-		return
+	m, err := parseTrackStatus(raw)
+	if err != nil {
+		return err
 	}
 	var track *Track
 	switch m.ReceiverIndex {
+	case AudioTransceiverIndex:
+		c.mu.Lock()
+		c.audioInputDisabled = !m.Enabled
+		c.mu.Unlock()
 	case VideoTransceiverIndex:
 		track = c.VideoInputTrack()
 	case ScreenVideoTransceiverIndex:
@@ -1078,6 +1173,24 @@ func (c *Connection) handleSignalingMessage(raw json.RawMessage) {
 			h(m.ReceiverIndex, m.Enabled)
 		}
 	})
+	return nil
+}
+
+// parseTrackStatus parses a track status message, every field of which is
+// required.
+func parseTrackStatus(raw json.RawMessage) (trackStatusMessage, error) {
+	var m struct {
+		Type          *string `json:"type"`
+		ReceiverIndex *int    `json:"receiver_index"`
+		Enabled       *bool   `json:"enabled"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return trackStatusMessage{}, err
+	}
+	if m.Type == nil || *m.Type != "trackStatus" || m.ReceiverIndex == nil || m.Enabled == nil {
+		return trackStatusMessage{}, errInvalidSignalingMessage
+	}
+	return trackStatusMessage{Type: *m.Type, ReceiverIndex: *m.ReceiverIndex, Enabled: *m.Enabled}, nil
 }
 
 // AskToRenegotiate asks the client to send a new offer. A request made while a
@@ -1176,6 +1289,46 @@ func (c *Connection) OnTrackStarted(h func(*webrtc.TrackRemote)) {
 	c.onTrackStarted = append(c.onTrackStarted, h)
 }
 
+// OnTrackEnded registers a handler for a track the client sends ending: its
+// reading stopped, or the peer connection closed or restarted.
+func (c *Connection) OnTrackEnded(h func(*webrtc.TrackRemote)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onTrackEnded = append(c.onTrackEnded, h)
+}
+
+// trackEnded runs the OnTrackEnded handlers for a track of the client that
+// has ended, once.
+func (c *Connection) trackEnded(tr *webrtc.TrackRemote) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endTrackLocked(tr)
+}
+
+// endTrackLocked raises the track-ended handlers for tr if it is live. c.mu
+// must be held.
+func (c *Connection) endTrackLocked(tr *webrtc.TrackRemote) {
+	if _, ok := c.liveTracks[tr]; !ok {
+		return
+	}
+	delete(c.liveTracks, tr)
+	slog.Debug("rtc: track ended", "kind", tr.Kind().String())
+	ended := append([]func(*webrtc.TrackRemote){}, c.onTrackEnded...)
+	c.events.run(func() {
+		for _, h := range ended {
+			h(tr)
+		}
+	})
+}
+
+// endTracksLocked ends every live track, as closing the peer connection
+// stops every receiver. c.mu must be held.
+func (c *Connection) endTracksLocked() {
+	for tr := range c.liveTracks {
+		c.endTrackLocked(tr)
+	}
+}
+
 // OnConnected registers a handler for the peer connection being established,
 // raised once the pipeline has connected (see Connect).
 func (c *Connection) OnConnected(h func()) {
@@ -1184,8 +1337,10 @@ func (c *Connection) OnConnected(h func()) {
 	c.onConnected = append(c.onConnected, h)
 }
 
-// OnDisconnected registers a handler for the peer connection being lost. The
-// session may still recover, through ICE or a restart.
+// OnDisconnected registers a handler for the client restarting its peer
+// connection: the old one is closed, and the session carries on over a new
+// one. A lapse in connectivity that the peer connection recovers from is not
+// reported.
 func (c *Connection) OnDisconnected(h func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1269,7 +1424,7 @@ func (c *Connection) emitAppMessage(m []byte) {
 // messages are discarded.
 func (c *Connection) SendMessage(data []byte) error {
 	c.mu.Lock()
-	if c.dc != nil && c.dcOpen {
+	if c.dataChannelOpenLocked() {
 		dc := c.dc
 		c.mu.Unlock()
 		return dc.SendText(string(data))
@@ -1286,6 +1441,18 @@ func (c *Connection) SendMessage(data []byte) error {
 		slog.Warn("rtc: message queue is full, discarding message", "size", maxMessageQueueSize)
 	}
 	return nil
+}
+
+// dataChannelOpenLocked reports whether the data channel is open now, as the
+// channel itself says: one the client has since closed is not. c.mu must be
+// held.
+func (c *Connection) dataChannelOpenLocked() bool {
+	return c.dc != nil && c.dc.ReadyState() == webrtc.DataChannelStateOpen
+}
+
+// ICEServers returns the STUN and TURN servers the connection uses.
+func (c *Connection) ICEServers() []webrtc.ICEServer {
+	return slices.Clone(c.iceServers)
 }
 
 // SendAppMessage encodes message as JSON and sends it like SendMessage.
@@ -1306,7 +1473,6 @@ func (c *Connection) flushMessageQueue(gen int) {
 		return
 	}
 	c.cancelDataChannelTimerLocked()
-	c.dcOpen = true
 	dc := c.dc
 	out := c.outgoing
 	c.outgoing = nil
@@ -1370,6 +1536,7 @@ func (c *Connection) Close() error {
 		c.renegotiationTimer = nil
 	}
 	c.stopTracksLocked()
+	c.endTracksLocked()
 	c.outgoing = nil
 	c.pendingApp = nil
 	c.mu.Unlock()

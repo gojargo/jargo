@@ -42,7 +42,8 @@ type Config struct {
 	VerifyToken string `validate:"required"`
 	// BaseURL overrides the Graph API base; empty uses the hosted endpoint.
 	BaseURL string
-	// ICEServers configures WebRTC connectivity; empty uses a public STUN server.
+	// ICEServers configures WebRTC connectivity. Nil uses Google's public STUN
+	// server; an empty, non-nil list uses none, leaving only host candidates.
 	ICEServers []webrtc.ICEServer
 }
 
@@ -195,7 +196,7 @@ func (c *Client) validSignature(body []byte, header string) bool {
 // handleConnect answers the offer, accepts the call, and invokes OnCall.
 func (c *Client) handleConnect(call webhookCall, raw json.RawMessage) {
 	ctx := context.Background()
-	conn, err := rtc.NewConnection(rtc.WithICEServers(c.cfg.ICEServers...))
+	conn, err := rtc.NewConnection(iceServerOptions(c.cfg.ICEServers)...)
 	if err != nil {
 		slog.Error("whatsapp: new connection", "call", call.ID, "err", err)
 		return
@@ -324,4 +325,17 @@ type webhookCall struct {
 		SDP     string `json:"sdp"`
 		SDPType string `json:"sdp_type"`
 	} `json:"session"`
+}
+
+// defaultICEServerURL is the public STUN server a call's connection uses when
+// the client is given no ICE servers.
+const defaultICEServerURL = "stun:stun.l.google.com:19302"
+
+// iceServerOptions configures the ICE servers of a call's connection: Google's
+// public STUN server when servers is nil, and exactly servers otherwise.
+func iceServerOptions(servers []webrtc.ICEServer) []rtc.Option {
+	if servers == nil {
+		return []rtc.Option{rtc.WithICEServerURLs(defaultICEServerURL)}
+	}
+	return []rtc.Option{rtc.WithICEServers(servers...)}
 }

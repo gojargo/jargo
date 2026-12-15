@@ -125,6 +125,72 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Gemini Live no longer takes a lock around opening, closing and reopening its
   session.
 
+- The WebRTC transport connects to the client as the pipeline sets it up,
+  from both its input and its output, rather than once the StartFrame reaches
+  the input. A peer already connected is reported then, and the messages it
+  sent are released, before the StartFrame; the frames this pushes wait for
+  it. The audio decoding is built at setup too.
+- A lapse in WebRTC connectivity that recovers (the peer connection going
+  disconnected, then connected again) is no change of state: the connection
+  stays connected and sends on, `rtc.Connection.OnDisconnected` is not run,
+  and the client's tracks are kept. `OnDisconnected` now runs only as the
+  client restarts its peer connection; a lapse that ends in failure still
+  closes the connection.
+- `transport.DefaultParams` (and `wsserver.DefaultParams`) keep the default
+  output chunking: audio is written 40 ms at a time, not 20 ms. Set
+  `AudioOut10msChunks` to 2 for the former size.
+- **Breaking:** `rtc.NewConnection` uses no ICE servers by default, only host
+  candidates; it used Google's public STUN server. Pass
+  `rtc.WithICEServers` or the new `rtc.WithICEServerURLs` for a connection
+  across a NAT. The WhatsApp client keeps the public STUN server as its own
+  default, and `Connection.ICEServers` reports the servers in use.
+- **Breaking:** an input transport stops on an end and on a cancel through
+  separate hooks, `StopReading(ctx, *frames.EndFrame)` and
+  `CancelReading(ctx, *frames.CancelFrame)`, and an error from either is
+  reported as the frame's rather than dropped. `BaseInput` defaults both to
+  doing nothing. The base no longer stops the reading at cleanup: a transport
+  with a connection to tear down then does so in its own `Cleanup`, after
+  `BaseInput.Cleanup`, which now cleans the processor up first. The audio task
+  starts once `StartReading` returns, or when the transport calls the new
+  `BaseInput.SetTransportReady`; audio pushed before then is dropped.
+  The local audio input closes its capture stream at cleanup, not on an end.
+- **Breaking:** `wsserver.Serializer.Serialize` returns the payloads to send
+  for a frame, `[]wsserver.Message`, in order and empty when there is nothing
+  to send, instead of a single `Message`, so a frame can become several wire
+  messages. The WebSocket server and client send each one, and the server cuts
+  each into fixed-size packets on its own, the remainder carried into the
+  next. `wsserver.TextMessage` and `wsserver.BinaryMessage` return a
+  one-payload list, so `return wsserver.TextMessage(json.Marshal(m))` keeps
+  working; a serializer that returned `wsserver.Message{}` returns `nil`.
+  `processor.FrameEncoder.Serialize` returns `[][]byte` the same way, and the
+  async generator yields each payload.
+- **Breaking:** an output transport writes every frame through one hook,
+  `WriteFrame(ctx, frame) (bool, error)`, which reports whether it wrote the
+  frame. `transport.OutputDriver` loses `WriteAudio`, `WriteVideoFrame`,
+  `WriteTransportFrame`, `SendMessage`, `WriteDTMF` and `WriteDTMFNative`, and
+  `BaseOutput` no longer has them: a transport switches on the frame's type in
+  `WriteFrame`. `SupportsNativeDTMF` stays; a native DTMF frame `WriteFrame`
+  does not write is logged as a warning. A transport that still implements one
+  of the old hooks keeps receiving its frames through it, and is warned that
+  the hook is deprecated (see `transport.AudioFrameWriter` and the other
+  deprecated interfaces). The WebSocket transports' serializing write is
+  `SendFrame`.
+- **Breaking:** a frame the transport fails to write as it arrives (a system
+  frame, an urgent message, a frame from downstream) is reported as an error
+  of the frame's processing, not dropped. The WebSocket server logs a failed
+  send as a warning and counts the frame as written, and a frame it cannot
+  serialize as an error; LiveKit logs a failed data publish and sends nothing
+  while the bot is not in the room. Neither returns the failure, so a dropped
+  connection does not turn into error messages for it to carry.
+- The output writes every frame it handles to the transport when it takes
+  effect: system frames and frames from downstream right away (passing the
+  upstream ones on), `TTSStoppedFrame`, timed frames once due, and the bot
+  speaking frames, which are now addressed to the sender's destination like
+  the started and stopped ones. Input frames are passed on unwritten, and
+  output, mixer, filter and volume frames from downstream are passed on
+  without being written.
+- The mixer and filter control frames are uninterruptible: an interruption no
+  longer drops one still queued.
 - **Breaking:** `tracing.Init` exports to the `Exporter` it is given and
   nowhere else: a nil `Exporter` no longer builds an OTLP HTTP exporter, and
   the `Endpoint` and `Insecure` fields are gone. Build the exporter yourself
@@ -186,6 +252,72 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A WebRTC audio write waiting on the sender ends, unsent, when the sender
+  stops, the peer disconnects or the client closes, and the audio queued is
+  discarded as the peer disconnects. It waited until the whole chunk had
+  been paced into a track nobody received.
+- The WebRTC transport reads the client's audio only while the client is
+  connected, from the client connected event until the peer disconnects. It
+  warns when no audio arrives for 2 s while the client is connected with its
+  microphone on, and each input audio frame keeps its packet's timestamp as
+  its PTS. A track status for the microphone is recorded, and
+  `rtc.Connection.AudioInputEnabled` reports it.
+- The WebRTC transport sends no audio, silence included, with audio output
+  disabled.
+- The WebRTC transport drops output audio at once while no client is
+  connected or the bot is leaving, rather than pacing it in real time into a
+  track nobody receives.
+- The WebRTC transport routes a data channel message as a signaling message
+  only when its `message` holds something, so `{"type":"signalling",
+  "message":{}}` is an application message. A message that is not a JSON
+  object with a `type` is dropped with an error, and so is a signaling message
+  that is not a complete track status (it was a warning).
+- The WebRTC transport disconnects from the peer when its input or output is
+  cleaned up, so a pipeline torn down without an end or cancel frame reaching
+  the output no longer leaves the peer connection open.
+- The WebRTC transport checks the data channel is open on every send, as the
+  channel reports it, so a message after the client closed the channel is
+  queued rather than failing.
+- The WebRTC transport discards an application message once the bot is
+  disconnecting, with a debug log, rather than sending or queuing it.
+- The WebSocket server's session timeout stops when the input does, so a call
+  that is ending, its goodbye still playing, is no longer reported as having
+  run too long. Once it is running, the timeout fires even if the connection
+  has closed.
+- The WebSocket server logs a read that fails for any reason but the peer
+  leaving (a message over the read limit, say) as an error before reporting
+  the client disconnected, and allows inbound messages of up to 16 MiB (was
+  1 MiB).
+- The WebSocket server acts on an interruption from either direction: one a
+  processor after the output pushes upstream now clears the client's audio and
+  restarts the pacing clock too.
+- The WebSocket server logs how closing the connection failed: a peer already
+  gone at debug level, with the close code, and any other failure as an
+  error, with its type. A failed close was silent.
+- A LiveKit participant who publishes their microphone again no longer looks
+  gone: the late unsubscribe of the replaced track is ignored, so
+  `EventAudioTrackUnsubscribed` is not raised and the new track's audio keeps
+  its resampler.
+- A WhatsApp client configured without ICE servers uses Google's public STUN
+  server, as documented, instead of none: the bot's answer offered only host
+  candidates, so calls behind NAT could fail to connect. An empty, non-nil
+  `ICEServers` still asks for none.
+- The local audio transport reports the local user connected when it starts:
+  it raises `transport.EventClientConnected` (with a nil client) and pushes a
+  `ClientConnectedFrame`, so handlers that start the conversation on connect
+  run.
+- The local audio transport captures and plays the configured number of
+  channels (`AudioInChannels`, `AudioOutChannels`) instead of always mono, and
+  labels the captured frames with it.
+- A WebRTC client that restarts its peer connection is still the same client:
+  `EventClientConnected` and the `ClientConnectedFrame` come once, when it
+  first connects, not again after each restart or reconnect.
+- A mixer control frame takes effect in order with the audio queued before it,
+  and is passed on, instead of reaching the mixer ahead of that audio.
+- A filter control frame on an output without a filter is no longer written to
+  the transport.
+- A failed LiveKit DTMF publish for a queued `OutputDTMFFrame` is reported as
+  an error, as it is for the urgent frame.
 - The `llm_setup` spans of Gemini Live and OpenAI Realtime wrap the setup
   work: they last as long as it, parent what it does, and the OpenAI one
   records a conversation that cannot be converted as an error. They opened
@@ -226,6 +358,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rtc.Connection.OnTrackEnded` registers a handler for a track the client
+  sends ending: its reading stopped, or the peer connection closed or
+  restarted. It is the counterpart of `OnTrackStarted`.
+- `rtc.Transport.CaptureParticipantAudio` starts reading the client's
+  microphone if it is not read already. The WebRTC transport now reads the
+  client's audio only with audio input enabled, instead of decoding every
+  packet and dropping the result.
+- A transport's input and output processors can be named:
+  `transport.WithInputName` and `transport.WithOutputName` for
+  `wsserver.NewTransport`, `wsserver.Accept` and `rtc.NewTransport`, and
+  `livekit.WithInputName` and `livekit.WithOutputName` for LiveKit. Unnamed,
+  a processor keeps its type and an instance count (`PionInput#0`).
+  `transport.BaseTransport` holds the names, and `NewBaseInput` and
+  `NewBaseOutput` take processor options.
+- **`BaseInput.SetAudioInFilter`** replaces the input audio filter after the
+  transport is built, and **`BaseInput.AudioInFilter`** returns the filter in
+  use (nil once it failed).
+- **`localaudio.Config.InputDevice`** and **`OutputDevice`** pick the
+  PulseAudio source and sink by name; empty uses the defaults.
+- **`livekit.Config.RoomOptions`** passes connect options to the room join
+  (`lksdk.WithAutoSubscribe`, `lksdk.WithICETransportPolicy`, ...). Unset, the
+  bot subscribes to every track automatically, as before.
+- **`livekit.RESTHelper`** calls the LiveKit server API with a short-lived
+  token signed by the API key and secret; `DeleteRoomByName` deletes a room
+  and everyone in it.
+- **`livekit.LiveKitOutputTransportMessageFrame`** and its urgent form send a
+  message to one participant (`ParticipantID`), or to the whole room when it
+  is empty; `Transport.SendMessage` and `SendMessageUrgent` write one right
+  away. `Connection.SendMessage` takes the participant to send to.
+- **The LiveKit participant API**: `Transport.ParticipantID`,
+  `GetParticipants`, `GetParticipantMetadata`, `SetMetadata`,
+  `MuteParticipant` and `UnmuteParticipant` (which unsubscribe from and
+  subscribe to a participant's audio), and `SendAudio`, which queues audio on
+  the output.
+- **`transport.Params.WriteTimeout`** bounds every write to the transport
+  (10 s by default, `transport.DefaultWriteTimeout`), not just audio: a peer
+  that stops reading is written off whatever frame the write was carrying.
+  `AudioOutWriteTimeout` and `DefaultAudioOutWriteTimeout` are deprecated and
+  still honoured.
+- **`frames.InputFrame`** and **`frames.OutputFrame`** mark the frames that come
+  in through an input transport and the frames an output transport writes out.
+  Embed `frames.InputFrameMixin` or `frames.OutputFrameMixin` to declare one.
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.

@@ -123,15 +123,18 @@ func newNativeDTMFOutput(p transport.Params) *nativeDTMFOutput {
 
 func (o *nativeDTMFOutput) SupportsNativeDTMF() bool { return true }
 
-func (o *nativeDTMFOutput) WriteDTMFNative(_ context.Context, f frames.DTMFOutput) error {
-	select {
-	case o.keys <- f.Keys():
-	default:
+func (o *nativeDTMFOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	if d, ok := fr.(frames.DTMFOutput); ok {
+		select {
+		case o.keys <- d.Keys():
+		default:
+		}
+		return true, nil
 	}
-	return nil
-}
-
-func (o *nativeDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	cp := append([]byte(nil), f.AudioData().Audio...)
 	var err error
 	tasks.Await(func() {
@@ -217,7 +220,11 @@ type pacedDTMFOutput struct {
 	writes  atomic.Int32
 }
 
-func (o *pacedDTMFOutput) WriteAudio(ctx context.Context, f frames.OutputAudioFrame) (bool, error) {
+func (o *pacedDTMFOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, error) {
+	f, ok := fr.(frames.OutputAudioFrame)
+	if !ok {
+		return false, nil
+	}
 	if o.inside.Add(1) > 1 {
 		o.overlap.Add(1)
 	}

@@ -61,9 +61,9 @@ func (s *Serializer) messageID() string {
 	return strconv.FormatUint(s.nextID.Add(1), 10)
 }
 
-// Serialize turns an outgoing client frame into an RTVI wire message, or an
-// empty Message to drop the frame.
-func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
+// Serialize turns an outgoing client frame into an RTVI wire message, or none
+// to drop the frame.
+func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	case frames.OutputTransportMessage:
 		// An RTVI client message the caller built directly (client-ready,
@@ -72,7 +72,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 		if wsserver.IsRTVIMessage(message) {
 			return wsserver.TextMessage(json.Marshal(message))
 		}
-		return wsserver.Message{}, nil
+		return nil, nil
 	case frames.OutputAudioFrame:
 		// The pipeline's audio output (the user-side TTS, say) goes to the bot as
 		// raw-audio.
@@ -88,7 +88,7 @@ func (s *Serializer) Serialize(f frames.Frame) (wsserver.Message, error) {
 			},
 		}))
 	default:
-		return wsserver.Message{}, nil
+		return nil, nil
 	}
 }
 
