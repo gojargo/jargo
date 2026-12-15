@@ -361,6 +361,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An LLM span names the system instruction of a leading system message whose
   content is a list of parts, joining the text of its text parts with a space.
   It named none.
+- The log-mel feature tables are built once, safely, the first time features
+  are computed. Two end-of-turn analyses (or an analysis and the voice
+  classifier) whose first features overlapped could build them concurrently,
+  and one could read them before they were complete.
 
 ### Added
 

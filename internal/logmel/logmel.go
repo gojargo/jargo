@@ -40,8 +40,16 @@ var (
 	melLo, melHi [Mels]int
 	// hannDFTPower is |DFT(hann)|^2, used to shortcut constant frames.
 	hannDFTPower [numFreqs]float64
-	featuresInit bool
 )
+
+// initFeatures builds the window, mel filterbank and DFT tables exactly once,
+// the first time features are computed. Every caller after the first waits for
+// that build to finish, so two analyses starting together never see the tables
+// half built. It runs on first use rather than in init() so importing the
+// package stays cheap.
+//
+//nolint:gochecknoglobals // one-time build of the tables above
+var initFeatures = sync.OnceFunc(buildTables)
 
 // featureWorkspace bundles the FFT and scratch buffers one log-mel extraction
 // needs. A gonum FFT holds mutable work buffers and is not safe for concurrent
@@ -64,13 +72,8 @@ var workspacePool = sync.Pool{
 	},
 }
 
-// initFeatures precomputes the window, mel filterbank and DFT tables. It runs
-// lazily on first use rather than in init() so importing the package stays
-// cheap.
-func initFeatures() {
-	if featuresInit {
-		return
-	}
+// buildTables precomputes the window, mel filterbank and DFT tables.
+func buildTables() {
 	// Periodic Hann window: np.hanning(N+1)[:-1].
 	for n := range nFFT {
 		hannWindow[n] = 0.5 - 0.5*math.Cos(2*math.Pi*float64(n)/float64(nFFT))
@@ -83,7 +86,6 @@ func initFeatures() {
 		re, im := real(coeffs[k]), imag(coeffs[k])
 		hannDFTPower[k] = re*re + im*im
 	}
-	featuresInit = true
 }
 
 func hertzToMelSlaney(freq float64) float64 {
