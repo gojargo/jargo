@@ -202,7 +202,16 @@ func (c *Controller) Setup(s processor.Setup) error {
 }
 
 // handleAudio runs detection over one chunk and reports what it heard.
+//
+// The audio is stamped as arrived before it is analyzed, so the idle watch does
+// not take the audio to have stopped while a chunk is still being analyzed. The
+// verdict is weighed against the speaking state from before the analysis.
 func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) error {
+	c.mu.Lock()
+	c.lastAudioAt = time.Now()
+	wasSpeaking := c.speaking
+	c.mu.Unlock()
+
 	state, err := c.analyzer.AnalyzeAudio(f.Audio)
 	if err != nil {
 		return err
@@ -211,9 +220,9 @@ func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) er
 	now := time.Now()
 
 	c.mu.Lock()
-	c.lastAudioAt = now
-	started := state == vad.StateSpeaking && !c.speaking
-	stopped := state == vad.StateQuiet && c.speaking
+	started := state == vad.StateSpeaking && !wasSpeaking
+	stopped := state == vad.StateQuiet && wasSpeaking
+	c.speaking = wasSpeaking
 	switch {
 	case started:
 		c.speaking = true

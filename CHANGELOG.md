@@ -407,6 +407,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the window 256 or 512 samples to match. A failed inference read as silence
   with nothing in the logs, and an analyzer built `WithSampleRate` at a rate the
   model does not run at fed the model that rate. Such a window now scores 0.
+- The VAD controller takes a chunk as arrived before analyzing it, and weighs
+  the verdict against the speaking state from before the analysis. The audio
+  idle watch could end the speech while a chunk that arrived just in time was
+  still being analyzed, and the chunk then started it again: a stop and a start
+  the user never made.
 
 ### Added
 

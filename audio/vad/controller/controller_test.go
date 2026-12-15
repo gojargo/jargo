@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/vad"
@@ -37,6 +38,8 @@ type mockAnalyzer struct {
 	analyzed int
 	// err is what the analysis fails with, nil for one that succeeds.
 	err error
+	// delay is how long an analysis takes.
+	delay time.Duration
 }
 
 func newMockAnalyzer() *mockAnalyzer {
@@ -61,6 +64,10 @@ func (m *mockAnalyzer) SetSampleRate(rate int) error {
 }
 
 func (m *mockAnalyzer) AnalyzeAudio(buffer []byte) (vad.State, error) {
+	m.mu.Lock()
+	delay := m.delay
+	m.mu.Unlock()
+	time.Sleep(delay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.analyzed += len(buffer)
@@ -557,4 +564,37 @@ func TestControllerReturnsAFailedAnalysis(t *testing.T) {
 	if started, _, activity := r.counts(); started != 0 || activity != 0 {
 		t.Errorf("a failed analysis reported %d starts and %d activity, want none", started, activity)
 	}
+}
+
+// TestControllerKeepsSpeechWhileAChunkIsAnalyzed checks the audio idle watch
+// does not end the speech while a chunk that arrived in time is still being
+// analyzed: the chunk counts as audio from when it arrived, not from when its
+// analysis returned.
+func TestControllerKeepsSpeechWhileAChunkIsAnalyzed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newMockAnalyzer()
+		r := newRecorder()
+		c := newTestController(t, a, r, controller.Config{AudioIdleTimeout: new(idleTimeoutTest)})
+		ctx := context.Background()
+
+		a.setNextState(vad.StateSpeaking)
+		if err := c.ProcessFrame(ctx, audioChunk()); err != nil {
+			t.Fatalf("process speech: %v", err)
+		}
+
+		// The next chunk arrives just inside the idle timeout, and its analysis
+		// runs past the point the timeout would have ended the speech.
+		time.Sleep(idleTimeoutTest * 9 / 10)
+		a.mu.Lock()
+		a.delay = idleTimeoutTest / 2
+		a.mu.Unlock()
+		if err := c.ProcessFrame(ctx, audioChunk()); err != nil {
+			t.Fatalf("process speech: %v", err)
+		}
+
+		if started, stopped, _ := r.counts(); started != 1 || stopped != 0 {
+			t.Errorf("speech started %d and stopped %d times, want 1 and 0", started, stopped)
+		}
+		c.Stop()
+	})
 }
