@@ -85,6 +85,10 @@ var deprecatedTurnAudioEvents = [...][2]string{
 	{EventBotTurnAudioData, EventBotTurnAudio},
 }
 
+// errResamplerRates reports audio at another rate than the one a track's
+// resampler converts from.
+var errResamplerRates = errors.New("audiobuffer: a resampler cannot be reused with different sample rates")
+
 // Config configures a recording Processor.
 type Config struct {
 	// SampleRate overrides the recording sample rate in Hz; 0 uses the pipeline
@@ -193,6 +197,9 @@ type Processor struct {
 	// run-up is what keeps the first syllable of a turn.
 	oneSecond int
 
+	// inRes and outRes convert each track to the recording rate. Each converts
+	// from the first rate it is given a frame at that needs converting, and
+	// refuses audio at another one.
 	inRes   *resample.Resampler
 	inRate  int
 	outRes  *resample.Resampler
@@ -738,43 +745,39 @@ func (p *Processor) resetResamplersLocked(input, output bool) {
 }
 
 // resampleInput mixes a frame's audio down to mono and resamples it to the
-// recording sample rate. Audio the resampler rejects fails the frame.
+// recording sample rate. Audio the resampler rejects, or cannot convert, fails
+// the frame.
 func (p *Processor) resampleInput(pcm []byte, rate, channels int) ([]byte, error) {
-	pcm = audio.MixChannels(pcm, channels)
-	if rate == p.sampleRate || rate == 0 {
-		return pcm, nil
-	}
-	if p.inRes == nil || p.inRate != rate {
-		if p.inRes != nil {
-			p.inRes.Close()
-		}
-		r, err := resample.New(rate, p.sampleRate, 1)
-		if err != nil {
-			return pcm, nil //nolint:nilerr // a rate the resampler cannot take is recorded as it is
-		}
-		p.inRes, p.inRate = r, rate
-	}
-	return p.inRes.Process(pcm)
+	return p.resampleTrack(&p.inRes, &p.inRate, audio.MixChannels(pcm, channels), rate)
 }
 
 // resampleOutput mixes a frame's audio down to mono and resamples it to the
-// recording sample rate. Audio the resampler rejects fails the frame.
+// recording sample rate. Audio the resampler rejects, or cannot convert, fails
+// the frame.
 func (p *Processor) resampleOutput(pcm []byte, rate, channels int) ([]byte, error) {
-	pcm = audio.MixChannels(pcm, channels)
-	if rate == p.sampleRate || rate == 0 {
+	return p.resampleTrack(&p.outRes, &p.outRate, audio.MixChannels(pcm, channels), rate)
+}
+
+// resampleTrack converts one track's mono audio from rate to the recording
+// rate. Audio already at the recording rate is returned as it is. The track's
+// resampler is built on the first audio that needs converting and converts
+// from that rate only: audio at another rate fails, as does a pair of rates no
+// resampler can be built for. The caller holds p.mu.
+func (p *Processor) resampleTrack(res **resample.Resampler, from *int, pcm []byte, rate int) ([]byte, error) {
+	if rate == p.sampleRate {
 		return pcm, nil
 	}
-	if p.outRes == nil || p.outRate != rate {
-		if p.outRes != nil {
-			p.outRes.Close()
-		}
+	if *res == nil {
 		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
-			return pcm, nil //nolint:nilerr // a rate the resampler cannot take is recorded as it is
+			return nil, err
 		}
-		p.outRes, p.outRate = r, rate
+		*res, *from = r, rate
+	} else if *from != rate {
+		return nil, fmt.Errorf("%w: expected %d->%d, got %d->%d",
+			errResamplerRates, *from, p.sampleRate, rate, p.sampleRate)
 	}
-	return p.outRes.Process(pcm)
+	return (*res).Process(pcm)
 }
 
 type audioKind int

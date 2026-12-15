@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
@@ -1347,5 +1348,48 @@ func TestThePerRunEventsWarnWhenSubscribed(t *testing.T) {
 			t.Errorf("subscribing to %s logged %q, want one deprecation warning naming %s",
 				old, logged, replacement)
 		}
+	}
+}
+
+// Audio at a rate no resampler can convert from fails its frame, rather than
+// being recorded at its own rate, which would put the track out of time.
+func TestAudioThatCannotBeResampledFailsItsFrame(t *testing.T) {
+	for name, f := range map[string]frames.Frame{
+		"user": frames.NewInputAudioRawFrame([]byte{1, 0, 2, 0}, 0, 1),
+		"bot":  frames.NewOutputAudioRawFrame([]byte{1, 0, 2, 0}, 0, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProc(t, Config{}, &capture{}, true)
+
+			err := p.ProcessFrame(context.Background(), f, processor.Downstream)
+			if !errors.Is(err, resample.ErrBadRate) {
+				t.Fatalf("ProcessFrame = %v, want resample.ErrBadRate", err)
+			}
+			if p.hasAudio() {
+				t.Fatal("audio that could not be resampled was recorded")
+			}
+		})
+	}
+}
+
+// A track's resampler converts from the first rate that needs converting.
+// Audio at another rate fails its frame, while audio already at the recording
+// rate still goes through as it is.
+func TestATrackResamplerRefusesAnotherRate(t *testing.T) {
+	for name, at := range map[string]func(pcm []byte, rate int) frames.Frame{
+		"user": func(pcm []byte, rate int) frames.Frame { return frames.NewInputAudioRawFrame(pcm, rate, 1) },
+		"bot":  func(pcm []byte, rate int) frames.Frame { return frames.NewOutputAudioRawFrame(pcm, rate, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProc(t, Config{}, &capture{}, true)
+
+			send(t, p, at(make([]byte, 480), 24000))
+			err := p.ProcessFrame(context.Background(), at(make([]byte, 160), 8000), processor.Downstream)
+			if !errors.Is(err, errResamplerRates) {
+				t.Fatalf("ProcessFrame at another rate = %v, want errResamplerRates", err)
+			}
+			send(t, p, at(make([]byte, 320), testRate))
+			send(t, p, at(make([]byte, 480), 24000))
+		})
 	}
 }

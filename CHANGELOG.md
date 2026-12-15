@@ -321,6 +321,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The `audiobuffer.Processor` fails a frame whose audio it cannot convert to
+  the recording rate, so `ProcessFrame` returns the error. A rate no
+  resampler can be built for (0, say) returns the `resample` error, and audio
+  at another rate than the one a track's resampler already converts from
+  returns an error saying the resampler cannot be reused with different
+  sample rates. Such audio used to be recorded at its own rate, which put the
+  track out of time without a word, and a change of rate rebuilt the
+  resampler. Audio at the recording rate still goes through as it is.
 - Cleaning up an `audiobuffer.Processor` stops its recording first, so the
   audio still buffered is handed to `EventAudioData` and
   `EventTrackAudioData` and `EventRecordingStopped` fires. A pipeline torn
