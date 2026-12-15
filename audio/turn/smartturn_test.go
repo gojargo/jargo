@@ -200,3 +200,30 @@ func TestSmartTurnLogsTheAnalyzedAudio(t *testing.T) {
 		}
 	})
 }
+
+// End to end on 48 kHz input: the segment is resampled, its features computed
+// and the model run, and the result is a well-formed prediction. The value
+// itself is not pinned, since the model can move. It needs the ONNX runtime.
+func TestSmartTurnPredictsOn48kInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		if !onnxrt.Available() {
+			t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+		}
+		s, err := NewSmartTurnV3()
+		if err != nil {
+			t.Fatalf("NewSmartTurnV3: %v", err)
+		}
+		s.SetSampleRate(48000)
+
+		pred, err := s.predictEndpoint(speechlike48k())
+		if err != nil {
+			t.Fatalf("predictEndpoint: %v", err)
+		}
+		if pred.Probability < 0 || pred.Probability > 1 {
+			t.Errorf("probability = %v, want it in [0, 1]", pred.Probability)
+		}
+		if pred.Complete != (pred.Probability > 0.5) {
+			t.Errorf("prediction = %+v, want complete exactly when the probability is above 0.5", pred)
+		}
+	})
+}
