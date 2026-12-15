@@ -89,18 +89,31 @@ type featureReferences struct {
 	Cases  []featureReference `json:"cases"`
 }
 
-// closeTo is the comparison the reference is checked with: an absolute and a
-// relative tolerance of 1e-5 each.
-func closeTo(got, want float64) bool {
-	const tol = 1e-5
+// closeTo reports whether got is within an absolute and a relative tolerance
+// of tol each of want.
+func closeTo(got, want, tol float64) bool {
 	return math.Abs(got-want) <= tol+tol*math.Abs(want)
 }
 
 // TestFeaturesMatchTheReferenceExtractor checks the features over the four
 // fixtures, with and without the waveform normalization, against the values the
-// reference Whisper extractor computes for them.
+// reference Whisper extractor computes for them, to 1e-5.
 func TestFeaturesMatchTheReferenceExtractor(t *testing.T) {
-	raw, err := os.ReadFile("testdata/features.json")
+	checkFeatures(t, "testdata/features.json", 1e-5)
+}
+
+// TestFeaturesMatchThePublicWhisperExtractor checks the same fixtures against
+// what the public Whisper feature extractor returns when called on the raw
+// audio (padded to 8 seconds, truncated, normalized or not), to 1e-4.
+func TestFeaturesMatchThePublicWhisperExtractor(t *testing.T) {
+	checkFeatures(t, "testdata/features_public.json", 1e-4)
+}
+
+// checkFeatures compares the features of every fixture to the reference values
+// stored in path, within tol.
+func checkFeatures(t *testing.T, path string, tol float64) {
+	t.Helper()
+	raw, err := os.ReadFile(path) //nolint:gosec // a test fixture
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +143,7 @@ func TestFeaturesMatchTheReferenceExtractor(t *testing.T) {
 				for i, mel := range refs.Mels {
 					for j, frame := range refs.Frames {
 						v := float64(at(got, mel, frame))
-						if want := ref.Points[i][j]; !closeTo(v, want) {
+						if want := ref.Points[i][j]; !closeTo(v, want, tol) {
 							t.Errorf("feature[%d,%d] = %v, want %v", mel, frame, v, want)
 						}
 					}
@@ -147,7 +160,7 @@ func TestFeaturesMatchTheReferenceExtractor(t *testing.T) {
 						sumSq += v * v
 						mn, mx = math.Min(mn, v), math.Max(mx, v)
 					}
-					if m := melSum / Frames; !closeTo(m, ref.MelMeans[mel]) {
+					if m := melSum / Frames; !closeTo(m, ref.MelMeans[mel], tol) {
 						t.Errorf("mean of mel band %d = %v, want %v", mel, m, ref.MelMeans[mel])
 					}
 				}
@@ -163,7 +176,7 @@ func TestFeaturesMatchTheReferenceExtractor(t *testing.T) {
 					{"min", mn, ref.Min},
 					{"max", mx, ref.Max},
 				} {
-					if !closeTo(s.got, s.want) {
+					if !closeTo(s.got, s.want, tol) {
 						t.Errorf("%s = %v, want %v", s.name, s.got, s.want)
 					}
 				}
