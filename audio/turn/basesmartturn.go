@@ -109,6 +109,11 @@ type BaseSmartTurn struct {
 	predictor Predictor
 	params    SmartTurnParams
 
+	// predicting holds a token while the model runs, so the predictions of one
+	// analyzer never overlap: a prediction asked for while another runs waits
+	// for it, in the order they were asked for, as on a single worker.
+	predicting chan struct{}
+
 	stopMs float64
 
 	buffer          []segment
@@ -126,10 +131,11 @@ func NewBaseSmartTurn(predictor Predictor, cfg SmartTurnConfig) *BaseSmartTurn {
 		params = DefaultSmartTurnParams()
 	}
 	return &BaseSmartTurn{
-		Base:      NewBase(cfg.SampleRate),
-		predictor: predictor,
-		params:    *params,
-		stopMs:    params.StopSecs * 1000,
+		Base:       NewBase(cfg.SampleRate),
+		predictor:  predictor,
+		predicting: make(chan struct{}, 1),
+		params:     *params,
+		stopMs:     params.StopSecs * 1000,
 	}
 }
 
@@ -244,14 +250,14 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 		audio = audio[len(audio)-maxSamples:]
 	}
 
-	start := time.Now()
 	// The prediction runs a model or calls a service, so a task of a session
 	// lets the session's other tasks run until it is back.
 	var (
-		pred Prediction
-		err  error
+		pred    Prediction
+		elapsed time.Duration
+		err     error
 	)
-	tasks.Await(func() { pred, err = b.predictor.PredictEndpoint(audio) })
+	tasks.Await(func() { pred, elapsed, err = b.predict(audio) })
 	if errors.Is(err, ErrSmartTurnTimeout) {
 		return Complete, nil, nil
 	}
@@ -262,12 +268,22 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 		Processor:     smartTurnMetricsProcessor,
 		Complete:      pred.Complete,
 		Probability:   pred.Probability,
-		E2EProcessing: time.Since(start),
+		E2EProcessing: elapsed,
 	}
 	if pred.Complete {
 		return Complete, metrics, nil
 	}
 	return Incomplete, metrics, nil
+}
+
+// predict runs the model over a segment, after any prediction already running
+// for this analyzer, and reports how long the model took.
+func (b *BaseSmartTurn) predict(audio []float32) (Prediction, time.Duration, error) {
+	b.predicting <- struct{}{}
+	defer func() { <-b.predicting }()
+	start := time.Now()
+	pred, err := b.predictor.PredictEndpoint(audio)
+	return pred, time.Since(start), err
 }
 
 // pcmToInt16 reinterprets mono 16-bit little-endian PCM as int16 samples.

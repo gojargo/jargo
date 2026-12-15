@@ -375,6 +375,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are computed. Two end-of-turn analyses (or an analysis and the voice
   classifier) whose first features overlapped could build them concurrently,
   and one could read them before they were complete.
+- `turn.SmartTurnV3` keeps its model session for as long as the analyzer
+  lives. Cleaning it up (which a turn strategy does whenever the strategies are
+  updated) closed the session, so the next turn waited for the model to load
+  again, and a prediction still running when the cleanup came could fail on the
+  closed session. The session is now released when the analyzer is garbage
+  collected. The predictions of one smart-turn analyzer run one at a time, in
+  the order they were asked for.
 
 ### Added
 

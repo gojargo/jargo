@@ -45,7 +45,6 @@ func TestSmartTurnModelMatchesReference(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSmartTurnV3: %v", err)
 		}
-		defer func() { _ = s.Cleanup() }()
 
 		features := logmel.Features(refAudio())
 		prob, err := s.runModel(features)
@@ -67,9 +66,10 @@ func TestSmartTurnModelMatchesReference(t *testing.T) {
 	})
 }
 
-// The model session is the native resource the analyzer holds, and Cleanup is
-// what releases it. It needs the ONNX runtime.
-func TestSmartTurnCleanupReleasesTheSession(t *testing.T) {
+// The model session is opened with the analyzer and kept for as long as it
+// lives: cleaning up leaves it in place, so the next turn does not wait for the
+// model to load again. It needs the ONNX runtime.
+func TestSmartTurnCleanupKeepsTheSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		if !onnxrt.Available() {
 			t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
@@ -79,15 +79,19 @@ func TestSmartTurnCleanupReleasesTheSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSmartTurnV3: %v", err)
 		}
-		if s.session == nil {
+		session := s.session
+		if session == nil {
 			t.Fatal("a new analyzer holds no session")
 		}
 
 		if err := s.Cleanup(); err != nil {
 			t.Fatalf("Cleanup: %v", err)
 		}
-		if s.session != nil {
-			t.Error("the session is still held after Cleanup")
+		if s.session != session {
+			t.Error("Cleanup replaced or dropped the session")
+		}
+		if _, err := s.runModel(logmel.Features(refAudio())); err != nil {
+			t.Errorf("the model no longer runs after Cleanup: %v", err)
 		}
 	})
 }
@@ -106,7 +110,6 @@ func TestSmartTurnAnalyzesAgainAfterCleanup(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewSmartTurnV3: %v", err)
 		}
-		defer func() { _ = s.Cleanup() }()
 		s.SetSampleRate(logmel.SampleRate)
 
 		speech := make([]byte, logmel.SampleRate/50*2) // 20 ms

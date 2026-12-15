@@ -9,7 +9,7 @@ import (
 )
 
 // cleanupCountingAnalyzer is a turn.Analyzer that counts how often it was asked
-// to release what it holds, standing in for a model with a native session.
+// to release what it acquired as it analyzed.
 type cleanupCountingAnalyzer struct {
 	slowAnalyzer
 	cleanups int
@@ -21,8 +21,7 @@ func (a *cleanupCountingAnalyzer) Cleanup() error {
 }
 
 // Cleaning up the turn analyzer stop strategy cleans up its analyzer, which is
-// the only point the analyzer's native session is released. Without it every
-// pipeline leaked one model session.
+// the point the analyzer releases what it acquired as it analyzed.
 func TestTurnAnalyzerStopCleanupCleansUpTheAnalyzer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := &cleanupCountingAnalyzer{}

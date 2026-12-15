@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -349,6 +350,55 @@ func TestSmartTurnPredictorErrorIsReturned(t *testing.T) {
 		}
 		if !b.SpeechTriggered() {
 			t.Error("a failed prediction closed the turn")
+		}
+	})
+}
+
+// blockingPredictor holds every prediction until it is released, and records
+// how many ran at once.
+type blockingPredictor struct {
+	mu      sync.Mutex
+	running int
+	most    int
+	release chan struct{}
+}
+
+func (p *blockingPredictor) PredictEndpoint([]float32) (Prediction, error) {
+	p.mu.Lock()
+	p.running++
+	p.most = max(p.most, p.running)
+	p.mu.Unlock()
+	<-p.release
+	p.mu.Lock()
+	p.running--
+	p.mu.Unlock()
+	return Prediction{}, nil
+}
+
+// The predictions of one analyzer run one at a time: a prediction asked for
+// while another runs waits for it.
+func TestSmartTurnPredictionsDoNotOverlap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &blockingPredictor{release: make(chan struct{})}
+		b := NewBaseSmartTurn(p, SmartTurnConfig{})
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { _, _, _ = b.predict(make([]float32, 16)) })
+		}
+		synctest.Wait()
+		p.mu.Lock()
+		running := p.running
+		p.mu.Unlock()
+		if running != 1 {
+			t.Errorf("%d predictions are running at once, want 1", running)
+		}
+
+		p.release <- struct{}{}
+		p.release <- struct{}{}
+		wg.Wait()
+		if p.most != 1 {
+			t.Errorf("up to %d predictions ran at once, want 1", p.most)
 		}
 	})
 }

@@ -97,9 +97,10 @@ type Analyzer interface {
 	Params() Params
 	// Clear resets the analyzer to its initial state.
 	Clear()
-	// Cleanup releases the resources the analyzer holds, a model session for
-	// example. The turn strategy driving the analyzer calls it when it is
-	// cleaned up itself.
+	// Cleanup releases the resources the analyzer acquires as it analyzes. The
+	// turn strategy driving the analyzer calls it when it is cleaned up itself.
+	// What the analyzer was built with (a model session, say) is kept for as
+	// long as the analyzer lives.
 	//
 	// The analyzer stays usable afterwards. Cleaning up is not only teardown: a
 	// turn strategy is cleaned up and set up again whenever the strategies are
@@ -137,5 +138,6 @@ func (b *Base) SetSampleRate(sampleRate int) { b.sampleRate = cmp.Or(b.initSampl
 // VAD start delay overrides it.
 func (*Base) UpdateVADStartSecs(float64) {}
 
-// Cleanup releases nothing: an analyzer holding a model session overrides it.
+// Cleanup releases nothing: an analyzer that acquires something as it analyzes
+// overrides it.
 func (*Base) Cleanup() error { return nil }

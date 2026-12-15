@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"runtime"
 
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/internal/logmel"
@@ -20,8 +21,9 @@ var errUnexpectedTensor = errors.New("turn: unexpected output tensor type")
 // SmartTurnV3 is an end-of-turn Analyzer backed by the smart-turn-v3 ONNX model.
 type SmartTurnV3 struct {
 	*BaseSmartTurn
-	// session runs the model. Cleanup releases it and the next turn that needs
-	// it opens it again, so it is nil between the two.
+	// session runs the model. It is opened with the analyzer and kept for as
+	// long as the analyzer lives: Cleanup leaves it, and it is released when the
+	// analyzer is garbage collected.
 	session *onnxrt.Session
 }
 
@@ -53,6 +55,10 @@ func NewSmartTurnV3(opts ...Option) (*SmartTurnV3, error) {
 	}
 
 	s := &SmartTurnV3{session: session}
+	// Nothing closes the session while the analyzer is in use, since a cleaned
+	// up analyzer goes on analyzing. It is the analyzer becoming unreachable
+	// that ends the session's use.
+	runtime.AddCleanup(s, func(session *onnxrt.Session) { _ = session.Close() }, session)
 	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), cfg)
 	return s, nil
 }
@@ -69,19 +75,6 @@ func newSmartTurnSession() (*onnxrt.Session, error) {
 		return nil, fmt.Errorf("turn: load Smart Turn model: %w", err)
 	}
 	return session, nil
-}
-
-// modelSession is the session the model runs on, opened again the first time
-// it is needed after a Cleanup.
-func (s *SmartTurnV3) modelSession() (*onnxrt.Session, error) {
-	if s.session == nil {
-		session, err := newSmartTurnSession()
-		if err != nil {
-			return nil, err
-		}
-		s.session = session
-	}
-	return s.session, nil
 }
 
 // predictEndpoint computes Whisper log-mel features over the last 8 seconds of
@@ -104,11 +97,7 @@ func (s *SmartTurnV3) predictEndpoint(audio []float32) (Prediction, error) {
 // runModel runs the model on a precomputed [80*800] feature matrix and returns
 // the completion probability. The model's output is already sigmoid-activated.
 func (s *SmartTurnV3) runModel(features []float32) (float64, error) {
-	session, err := s.modelSession()
-	if err != nil {
-		return 0, err
-	}
-	outs, err := session.Run([]onnxrt.Tensor{
+	outs, err := s.session.Run([]onnxrt.Tensor{
 		onnxrt.Float32([]int64{1, logmel.Mels, logmel.Frames}, features),
 	})
 	if err != nil {
@@ -118,18 +107,6 @@ func (s *SmartTurnV3) runModel(features []float32) (float64, error) {
 		return 0, fmt.Errorf("%w: got %d outputs", errUnexpectedTensor, len(outs))
 	}
 	return float64(outs[0].F32[0]), nil
-}
-
-// Cleanup releases the model session, the native resource the analyzer holds.
-// The analyzer stays usable: the session is opened again when the next turn
-// needs it.
-func (s *SmartTurnV3) Cleanup() error {
-	if s.session == nil {
-		return nil
-	}
-	err := s.session.Close()
-	s.session = nil
-	return err
 }
 
 // lastNSamples returns the last n samples of audio, zero-padding at the front
