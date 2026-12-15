@@ -252,6 +252,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A pipeline ended by a `StopFrame` shuts down with a streaming STT session
+  still open. The session's read now ends when its receive task is canceled;
+  the shutdown waited on it for as long as the provider kept the session up.
 - A WebRTC audio write waiting on the sender ends, unsent, when the sender
   stops, the peer disconnects or the client closes, and the audio queued is
   discarded as the peer disconnects. It waited until the whole chunk had

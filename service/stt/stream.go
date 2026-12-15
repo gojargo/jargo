@@ -1004,6 +1004,11 @@ func (s *StreamService) connect(ctx context.Context) {
 	}
 	s.startKeepalive(readCtx)
 	task := s.CreateTask(readCtx, "receive", func(ctx context.Context) {
+		// The session opened above reads under readCtx, which a cancel of this
+		// task alone does not end. A read cannot be interrupted from outside,
+		// so the cancel ends readCtx, and the read with it. A session the loop
+		// reopens reads under this task's context already.
+		defer context.AfterFunc(ctx, cancel)()
 		s.ws.ReceiveTaskHandler(ctx, s.reportConnectionError)
 	})
 	s.mu.Lock()
