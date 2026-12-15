@@ -252,6 +252,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `onset.Detect` rounds its window, hop and minimum run lengths half to even.
+  At a rate where a 10 ms window falls between two sample counts, such as
+  22050 Hz, the window is now 220 samples instead of 221.
 - A pipeline ended by a `StopFrame` shuts down with a streaming STT session
   still open. The session's read now ends when its receive task is canceled;
   the shutdown waited on it for as long as the provider kept the session up.
@@ -364,6 +367,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `onset.Detect` takes options for its detection parameters: `WithFrameMs`,
+  `WithHopMs`, `WithThresholdDB` and `WithMinVoicedMs`. Their defaults are the
+  exported `Default` constants, the values it used before.
 - `rtc.Connection.OnTrackEnded` registers a handler for a track the client
   sends ending: its reading stopped, or the peer connection closed or
   restarted. It is the counterpart of `OnTrackStarted`.
