@@ -18,7 +18,9 @@ type scriptedAnalyzer struct {
 	metrics     *turn.MetricsData
 }
 
-func (a *scriptedAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState { return a.appendState }
+func (a *scriptedAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return a.appendState, nil
+}
 
 func (a *scriptedAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return a.state, a.metrics, nil

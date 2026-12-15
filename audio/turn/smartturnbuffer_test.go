@@ -167,7 +167,7 @@ func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 		// 30 chunks is 600 ms, three times the safety net. None of it belongs to a
 		// turn, so none of it may end one.
 		for i := range 30 {
-			if state := b.AppendAudio(pcmOf(0, chunkSamples), false); state != Incomplete {
+			if state, _ := b.AppendAudio(pcmOf(0, chunkSamples), false); state != Incomplete {
 				t.Fatalf("silence chunk %d after the clear reported %v, want incomplete: "+
 					"the stale silence timer fired a turn that was already over", i, state)
 			}
@@ -229,7 +229,7 @@ func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 		appended := 0
 		for range 20 {
 			appended++
-			state = b.AppendAudio(pcmOf(0, chunkSamples), false)
+			state, _ = b.AppendAudio(pcmOf(0, chunkSamples), false)
 			if state == Complete {
 				break
 			}
@@ -442,4 +442,35 @@ func TestSmartTurnMaxDurationKeepsTheEnd(t *testing.T) {
 			t.Errorf("the segment starts with %v, want the third chunk's %v", first, float32(3000)/32768)
 		}
 	})
+}
+
+// TestSmartTurnRejectsAPartialSample checks a chunk that is not a whole number
+// of 16-bit samples fails rather than losing its last byte, and is not
+// buffered.
+func TestSmartTurnRejectsAPartialSample(t *testing.T) {
+	b, _ := newBufferTestBase(t, nil)
+	if _, err := b.AppendAudio(make([]byte, 641), true); !errors.Is(err, errPartialSample) {
+		t.Fatalf("AppendAudio err = %v, want %v", err, errPartialSample)
+	}
+	if len(b.buffer) != 0 || b.speechTriggered {
+		t.Errorf("buffered %d chunks, speech triggered %v: want the chunk refused whole",
+			len(b.buffer), b.speechTriggered)
+	}
+}
+
+// TestSmartTurnSilenceBeforeTheSampleRateFails checks silence after speech
+// fails before a sample rate is set, since its length cannot be counted,
+// rather than ending the turn at once.
+func TestSmartTurnSilenceBeforeTheSampleRateFails(t *testing.T) {
+	b := NewBaseSmartTurn(&recordingPredictor{}, SmartTurnConfig{})
+	if _, err := b.AppendAudio(pcmOf(16000, 320), true); err != nil {
+		t.Fatalf("AppendAudio(speech): %v", err)
+	}
+	state, err := b.AppendAudio(pcmOf(0, 320), false)
+	if !errors.Is(err, errNoSampleRate) {
+		t.Fatalf("AppendAudio(silence) err = %v, want %v", err, errNoSampleRate)
+	}
+	if state != Incomplete {
+		t.Errorf("state = %v, want incomplete", state)
+	}
 }

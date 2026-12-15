@@ -54,6 +54,11 @@ func DefaultSmartTurnParams() *SmartTurnParams {
 // stop-seconds safety net would, with no metrics since nothing was predicted.
 var ErrSmartTurnTimeout = errors.New("turn: smart turn analysis timed out")
 
+var (
+	errPartialSample = errors.New("turn: the audio is not a whole number of 16-bit samples")
+	errNoSampleRate  = errors.New("turn: no sample rate set; call SetSampleRate before AppendAudio")
+)
+
 // Prediction is what a smart-turn model predicted for a segment of the user's
 // audio.
 type Prediction struct {
@@ -162,7 +167,14 @@ func (b *BaseSmartTurn) UpdateVADStartSecs(secs float64) { b.vadStartSecs = secs
 // AppendAudio buffers a chunk of turn audio and tracks silence. It returns
 // Complete only when accumulated silence crosses the stop-seconds safety net;
 // the model decision happens in AnalyzeEndOfTurn.
-func (b *BaseSmartTurn) AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState {
+//
+// A chunk that is not a whole number of 16-bit samples fails, and is not
+// buffered. Silence heard after speech before SetSampleRate has set a rate
+// fails too, since its length cannot be counted.
+func (b *BaseSmartTurn) AppendAudio(buffer []byte, isSpeech bool) (EndOfTurnState, error) {
+	if len(buffer)%2 != 0 {
+		return Incomplete, fmt.Errorf("%w: got %d bytes", errPartialSample, len(buffer))
+	}
 	samples := pcmToInt16(buffer)
 	now := time.Now()
 	b.buffer = append(b.buffer, segment{at: now, samples: samples})
@@ -176,6 +188,9 @@ func (b *BaseSmartTurn) AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState
 			b.speechStart = now
 		}
 	case b.speechTriggered:
+		if b.sampleRate == 0 {
+			return Incomplete, errNoSampleRate
+		}
 		chunkMs := float64(len(samples)) / (float64(b.sampleRate) / 1000)
 		b.silenceMs += chunkMs
 		if b.silenceMs >= b.stopMs {
@@ -191,7 +206,7 @@ func (b *BaseSmartTurn) AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState
 			b.buffer = b.buffer[1:]
 		}
 	}
-	return state
+	return state, nil
 }
 
 // AnalyzeEndOfTurn runs the model over the buffered turn and returns the

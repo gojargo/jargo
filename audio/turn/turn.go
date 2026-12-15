@@ -76,8 +76,9 @@ type Analyzer interface {
 	SetSampleRate(sampleRate int)
 	// AppendAudio adds a chunk of the user's audio along with whether voice
 	// activity considers it speech. It returns Complete when a non-model
-	// condition (the silence safety net) ends the turn, otherwise Incomplete.
-	AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState
+	// condition (the silence safety net) ends the turn, otherwise Incomplete,
+	// and an error for audio it cannot take in.
+	AppendAudio(buffer []byte, isSpeech bool) (EndOfTurnState, error)
 	// SpeechTriggered reports whether the analyzer has heard speech since the
 	// turn began, which is what tells a turn that is under way from one that has
 	// not started. It stays true across a turn the analyzer judged unfinished,

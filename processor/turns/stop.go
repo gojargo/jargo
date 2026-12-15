@@ -117,7 +117,11 @@ func (s *TurnAnalyzerStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 		s.vadSpeaking = true
 		s.discardPendingEndOfTurn()
 	case frames.InputAudioFrame:
-		if s.analyzer.AppendAudio(fr.AudioData().Audio, s.vadSpeaking) == turn.Complete {
+		state, err := s.analyzer.AppendAudio(fr.AudioData().Audio, s.vadSpeaking)
+		if err != nil {
+			return Continue, err
+		}
+		if state == turn.Complete {
 			// A streaming analyzer decides inside AppendAudio, and a batch one
 			// reports Complete here only on the silence safety net. Either way the
 			// metrics are consumed now, while they are fresh.

@@ -281,6 +281,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   end-of-turn analysis that failed, where it dropped it and took the turn as
   unfinished, arming the safety net all the same. A stop strategy of your own
   returns a nil error.
+- **Breaking:** `turn.Analyzer.AppendAudio` returns `(turn.EndOfTurnState,
+  error)`. The smart-turn analyzers refuse a chunk that is not a whole number
+  of 16-bit samples, where they dropped its last byte, and fail on silence
+  after speech before a sample rate is set, where they ended the turn at once.
+  `TurnAnalyzerStop` returns the error, so the processor running it reports it.
+  An analyzer of your own returns a nil error.
 
 ### Fixed
 

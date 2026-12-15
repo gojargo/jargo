@@ -274,8 +274,10 @@ func TestTurnAnalyzerStopPublishesItsParams(t *testing.T) {
 // carries rather than the verdicts it reaches.
 type stubAnalyzer struct{ *turn.Base }
 
-func (stubAnalyzer) SetSampleRate(int)                            {}
-func (stubAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState { return turn.Incomplete }
+func (stubAnalyzer) SetSampleRate(int) {}
+func (stubAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return turn.Incomplete, nil
+}
 func (stubAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Incomplete, nil, nil
 }

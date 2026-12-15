@@ -1454,8 +1454,10 @@ type slowAnalyzer struct {
 	took time.Duration
 }
 
-func (slowAnalyzer) SetSampleRate(int)                            {}
-func (slowAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState { return turn.Incomplete }
+func (slowAnalyzer) SetSampleRate(int) {}
+func (slowAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return turn.Incomplete, nil
+}
 func (a slowAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	time.Sleep(a.took)
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 0.9, E2EProcessing: a.took}, nil
@@ -2003,16 +2005,18 @@ func TestFunctionCallUserMuteAnUnknownCallStaysUnmuted(t *testing.T) {
 var errModel = errors.New("model failed")
 
 // failingAnalyzer fails every end-of-turn analysis. complete is what
-// AppendAudio returns, Complete standing in for the silence safety net.
+// AppendAudio returns, Complete standing in for the silence safety net, and
+// appendErr what it fails with.
 type failingAnalyzer struct {
 	*turn.Base
 
-	complete turn.EndOfTurnState
+	complete  turn.EndOfTurnState
+	appendErr error
 }
 
 func (failingAnalyzer) SetSampleRate(int) {}
-func (a failingAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState {
-	return a.complete
+func (a failingAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return a.complete, a.appendErr
 }
 func (failingAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Incomplete, nil, errModel
@@ -2068,5 +2072,25 @@ func TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet(t *testing.T) {
 	if s.turnComplete || spy.stops() != 0 {
 		t.Errorf("turn complete %v, stopped %d times: want neither on a failed analysis",
 			s.turnComplete, spy.stops())
+	}
+}
+
+// errAudio stands in for audio an end-of-turn analyzer cannot take in.
+var errAudio = errors.New("bad audio")
+
+// TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses checks audio the analyzer
+// fails to take in is returned from Process, with no analysis run on it.
+func TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses(t *testing.T) {
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+		Analyzer: failingAnalyzer{complete: turn.Complete, appendErr: errAudio},
+	})
+	spy := attachStop(s)
+
+	err := spy.sendStop(s, frames.NewInputAudioRawFrame(make([]byte, 641), 16000, 1))
+	if !errors.Is(err, errAudio) {
+		t.Fatalf("Process err = %v, want %v", err, errAudio)
+	}
+	if s.turnComplete {
+		t.Error("the turn was taken as complete on refused audio")
 	}
 }
