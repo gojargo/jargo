@@ -5,6 +5,7 @@ package turns_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
@@ -290,7 +292,9 @@ type countingStop struct {
 	cleanups int
 }
 
-func (s *countingStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
+func (s *countingStop) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
 
 func (s *countingStop) Cleanup() { s.cleanups++ }
 
@@ -495,4 +499,43 @@ func TestUserTurnProcessorResolvesAProposalOnceWithAnAggregatorDownstream(t *tes
 			}
 		}
 	})
+}
+
+// errPrediction stands in for an end-of-turn model whose prediction failed.
+var errPrediction = errors.New("prediction failed")
+
+// brokenAnalyzer is a turn analyzer whose every analysis fails.
+type brokenAnalyzer struct{ stubAnalyzer }
+
+func (brokenAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	return turn.Incomplete, nil, errPrediction
+}
+
+// TestUserTurnProcessorReportsAFailedTurnAnalysis checks an end-of-turn
+// analysis that fails reaches the processor running the strategies, which
+// reports it as an error frame.
+func TestUserTurnProcessorReportsAFailedTurnAnalysis(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{turns.NewVADStart()},
+			Stop: []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{
+				Analyzer: brokenAnalyzer{},
+			})},
+		},
+	})
+	_, up := pipelinetest.RunTest(t, p, pipelinetest.Options{
+		FramesToSend: []frames.Frame{
+			frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()),
+			frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()),
+		},
+	})
+	for _, f := range up {
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			if want := "Error processing frame: " + errPrediction.Error(); ef.Error != want {
+				t.Errorf("error = %q, want %q", ef.Error, want)
+			}
+			return
+		}
+	}
+	t.Error("the failed analysis was never reported")
 }

@@ -157,7 +157,9 @@ func (p *UserTurnProcessor) ProcessFrame(
 	if err := p.forward(ctx, f, dir); err != nil {
 		return err
 	}
-	p.turn.Process(f)
+	if err := p.turn.Process(f); err != nil {
+		return err
+	}
 	p.idle.Process(f)
 	return nil
 }

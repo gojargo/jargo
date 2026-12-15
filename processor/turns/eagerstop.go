@@ -117,7 +117,7 @@ func (s *EagerStop) attach(self StopStrategy, env strategyEnv) {
 
 // Process starts a speculation on an eager end of turn, withdraws one, or
 // forgets one, then lets the strategy underneath see the frame as usual.
-func (s *EagerStop) Process(f frames.Frame) ProcessFrameResult {
+func (s *EagerStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.EagerTranscriptionFrame:
 		s.speculate(fr)

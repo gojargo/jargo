@@ -110,11 +110,11 @@ func newVADStopStrategy() *vadStopStrategy {
 	return s
 }
 
-func (s *vadStopStrategy) Process(f frames.Frame) ProcessFrameResult {
+func (s *vadStopStrategy) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if _, ok := f.(*frames.VADUserStoppedSpeakingFrame); ok {
 		s.ReportStopped()
 	}
-	return Continue
+	return Continue, nil
 }
 
 func said(text string, finalized bool) *frames.TranscriptionFrame {

@@ -74,11 +74,13 @@ func (s *spy) send(str StartStrategy, f frames.Frame) ProcessFrameResult {
 	return str.Process(f)
 }
 
-// sendStop is send for stop strategies.
-func (s *spy) sendStop(str StopStrategy, f frames.Frame) ProcessFrameResult {
+// sendStop is send for stop strategies. It returns the error the strategy
+// failed the frame with.
+func (s *spy) sendStop(str StopStrategy, f frames.Frame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return str.Process(f)
+	_, err := str.Process(f)
+	return err
 }
 
 // starts returns how many turn-starts have been signaled so far.
@@ -1587,7 +1589,7 @@ func (p *plainStart) Process(frames.Frame) ProcessFrameResult { return Continue 
 
 type plainStop struct{ StopStrategyBase }
 
-func (p *plainStop) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (p *plainStop) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 // timerStop is a stop strategy that holds nothing but an armed timer, so a test
 // can cancel one from cleanup while its callback is running.
@@ -1598,7 +1600,7 @@ type timerStop struct {
 }
 
 // Process takes no interest in any frame; the timer is all this strategy has.
-func (s *timerStop) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (s *timerStop) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 // arm schedules the timer. Like everything a strategy does, it runs with the
 // shared mutex held.
@@ -1995,4 +1997,76 @@ func TestFunctionCallUserMuteAnUnknownCallStaysUnmuted(t *testing.T) {
 			t.Error("a result for an unknown call muted the user")
 		}
 	})
+}
+
+// errModel stands in for an end-of-turn model whose prediction failed.
+var errModel = errors.New("model failed")
+
+// failingAnalyzer fails every end-of-turn analysis. complete is what
+// AppendAudio returns, Complete standing in for the silence safety net.
+type failingAnalyzer struct {
+	*turn.Base
+
+	complete turn.EndOfTurnState
+}
+
+func (failingAnalyzer) SetSampleRate(int) {}
+func (a failingAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState {
+	return a.complete
+}
+func (failingAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	return turn.Incomplete, nil, errModel
+}
+func (failingAnalyzer) SpeechTriggered() bool      { return false }
+func (failingAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
+func (failingAnalyzer) Clear()                     {}
+func (failingAnalyzer) Cleanup() error             { return nil }
+func (failingAnalyzer) UpdateVADStartSecs(float64) {}
+
+// TestTurnAnalyzerStopReturnsAFailedAnalysisOnVADStop checks an analysis that
+// fails when the user stops speaking is returned from Process, with the turn
+// left undecided and no safety net armed for it.
+func TestTurnAnalyzerStopReturnsAFailedAnalysisOnVADStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: failingAnalyzer{}})
+		spy := attachStop(s)
+
+		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 100*time.Millisecond))
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		spy.sendStop(s, transcript("hello"))
+		err := spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		if !errors.Is(err, errModel) {
+			t.Fatalf("Process err = %v, want %v", err, errModel)
+		}
+		if s.turnComplete {
+			t.Error("the turn was taken as complete on a failed analysis")
+		}
+		if s.cancelTimeout != nil {
+			t.Error("a safety net was armed on a failed analysis")
+		}
+		time.Sleep(time.Second)
+		if got := spy.stops(); got != 0 {
+			t.Errorf("the turn was stopped %d times, want 0", got)
+		}
+	})
+}
+
+// TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet checks an analysis
+// that fails after the silence safety net ended the turn in AppendAudio is
+// returned from Process, with the turn left undecided.
+func TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet(t *testing.T) {
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+		Analyzer:          failingAnalyzer{complete: turn.Complete},
+		WaitForTranscript: new(false),
+	})
+	spy := attachStop(s)
+
+	err := spy.sendStop(s, frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
+	if !errors.Is(err, errModel) {
+		t.Fatalf("Process err = %v, want %v", err, errModel)
+	}
+	if s.turnComplete || spy.stops() != 0 {
+		t.Errorf("turn complete %v, stopped %d times: want neither on a failed analysis",
+			s.turnComplete, spy.stops())
+	}
 }

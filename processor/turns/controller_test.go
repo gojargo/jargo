@@ -39,9 +39,9 @@ func newWaitingStop() *decidingStop {
 
 func (s *decidingStop) WaitsForInference() bool { return s.onInference }
 
-func (s *decidingStop) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *decidingStop) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	s.frames = append(s.frames, f)
-	return s.result
+	return s.result, nil
 }
 
 func (s *decidingStop) decide()    { s.ReportStopped() }
@@ -78,8 +78,10 @@ type scheduledStop struct {
 	scheduled bool
 }
 
-func (s *scheduledStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
-func (s *scheduledStop) DecisionScheduled() bool                       { return s.scheduled }
+func (s *scheduledStop) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
+func (s *scheduledStop) DecisionScheduled() bool { return s.scheduled }
 
 type stopEvent struct {
 	strategy turns.StopStrategy
@@ -912,11 +914,11 @@ func (s *bareStart) Process(f frames.Frame) turns.ProcessFrameResult {
 // bareStop is a stop strategy written the same way.
 type bareStop struct{ turns.StopStrategyBase }
 
-func (s *bareStop) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *bareStop) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	if _, ok := f.(*frames.VADUserStoppedSpeakingFrame); ok {
 		s.ReportStopped()
 	}
-	return turns.Continue
+	return turns.Continue, nil
 }
 
 // TestAStrategyEmbeddingTheBaseInterruptsAndReportsByDefault checks a strategy
@@ -1192,8 +1194,10 @@ func (s *resolvingStart) ResolvesProposedTurnStartFrames() bool         { return
 // resolvingStop is a stop strategy that says it resolves proposals.
 type resolvingStop struct{ turns.StopStrategyBase }
 
-func (s *resolvingStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
-func (s *resolvingStop) ResolvesProposedTurnStopFrames() bool          { return true }
+func (s *resolvingStop) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
+func (s *resolvingStop) ResolvesProposedTurnStopFrames() bool { return true }
 
 // Resolution follows what a strategy says, not what type it is.
 func TestCustomStrategiesCanResolveProposals(t *testing.T) {

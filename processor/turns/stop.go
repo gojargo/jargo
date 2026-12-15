@@ -93,12 +93,13 @@ func (s *TurnAnalyzerStop) RequiresVAD() bool { return true }
 // SetWaitForTranscript changes it for the turns that follow.
 func (s *TurnAnalyzerStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }
 
-// Process feeds the analyzer and decides end-of-turn.
-func (s *TurnAnalyzerStop) Process(f frames.Frame) ProcessFrameResult {
+// Process feeds the analyzer and decides end-of-turn. An analysis that fails
+// is returned, with the turn left undecided.
+func (s *TurnAnalyzerStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if s.analyzer == nil {
 		// There is no model, and Setup has already reported why. Nothing here
 		// can decide a turn, so every frame passes to the rest of the chain.
-		return Continue
+		return Continue, nil
 	}
 	switch fr := f.(type) {
 	case *frames.StartFrame:
@@ -120,13 +121,18 @@ func (s *TurnAnalyzerStop) Process(f frames.Frame) ProcessFrameResult {
 			// A streaming analyzer decides inside AppendAudio, and a batch one
 			// reports Complete here only on the silence safety net. Either way the
 			// metrics are consumed now, while they are fresh.
-			_, metrics, _ := s.analyzer.AnalyzeEndOfTurn()
+			_, metrics, err := s.analyzer.AnalyzeEndOfTurn()
+			if err != nil {
+				return Continue, err
+			}
 			s.handlePredictionResult(metrics)
 			s.turnComplete = true
 			s.maybeTrigger()
 		}
 	case *frames.VADUserStoppedSpeakingFrame:
-		s.handleVADStopped(fr)
+		if err := s.handleVADStopped(fr); err != nil {
+			return Continue, err
+		}
 	case *frames.TranscriptionFrame:
 		s.handleTranscription(fr)
 	case *frames.TranscriptionFinalizedFrame:
@@ -142,16 +148,16 @@ func (s *TurnAnalyzerStop) Process(f frames.Frame) ProcessFrameResult {
 		// that.
 		s.txFinalized = false
 	}
-	return Continue
+	return Continue, nil
 }
 
 // handleVADStopped consumes the analyzer's verdict for the speech that just
 // ended and arms the safety net that releases the turn if no transcript lands.
-func (s *TurnAnalyzerStop) handleVADStopped(fr *frames.VADUserStoppedSpeakingFrame) {
+// An analysis that fails is returned before anything is armed.
+func (s *TurnAnalyzerStop) handleVADStopped(fr *frames.VADUserStoppedSpeakingFrame) error {
 	s.vadSpeaking = false
 	s.stopWindow = time.Duration(fr.StopSecs * float64(time.Second))
 	s.vadStopped = true
-	warnStopWindow(&s.stopSecsWarned, s.stopWindow, s.sttTimeout)
 
 	// The STT budget is measured from the moment the user actually stopped
 	// speaking, which the VAD only reports a stop window later. Anchoring the
@@ -161,9 +167,13 @@ func (s *TurnAnalyzerStop) handleVADStopped(fr *frames.VADUserStoppedSpeakingFra
 	deadline := s.sttDeadline(fr)
 
 	state, metrics, err := s.analyzer.AnalyzeEndOfTurn()
+	if err != nil {
+		return err
+	}
 	s.handlePredictionResult(metrics)
-	s.turnComplete = err == nil && state == turn.Complete
+	s.turnComplete = state == turn.Complete
 
+	warnStopWindow(&s.stopSecsWarned, s.stopWindow, s.sttTimeout)
 	s.armTimeoutFor(max(0, time.Until(deadline)))
 
 	// A finalized transcript may already have satisfied the trigger conditions
@@ -171,6 +181,7 @@ func (s *TurnAnalyzerStop) handleVADStopped(fr *frames.VADUserStoppedSpeakingFra
 	// false. The verdict is only known now, so re-check here rather than wait the
 	// safety net out.
 	s.maybeTrigger()
+	return nil
 }
 
 // handleTranscription records the transcript and releases the turn, or falls
@@ -408,7 +419,7 @@ func (s *SpeechTimeoutStop) RequiresVAD() bool { return true }
 func (s *SpeechTimeoutStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }
 
 // Process runs the silence timers and decides end-of-turn.
-func (s *SpeechTimeoutStop) Process(f frames.Frame) ProcessFrameResult {
+func (s *SpeechTimeoutStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.STTMetadataFrame:
 		s.sttTimeout = fr.TTFSP99Latency
@@ -430,7 +441,7 @@ func (s *SpeechTimeoutStop) Process(f frames.Frame) ProcessFrameResult {
 		// allowed to skip the STT safety net at the next VAD stop.
 		s.txFinalized = false
 	}
-	return Continue
+	return Continue, nil
 }
 
 // handleVADStopped starts the silence timers the turn now waits on.
@@ -641,7 +652,7 @@ func (s *ExternalStop) SetWaitForTranscript(wait bool) { s.waitForTx = wait }
 
 // Process records the external signals and the transcripts around them. It
 // always continues, so the rest of the stop chain is evaluated.
-func (s *ExternalStop) Process(f frames.Frame) ProcessFrameResult {
+func (s *ExternalStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.ProposedUserStartedSpeakingFrame:
 		s.handleStartedSpeaking(false)
@@ -664,7 +675,7 @@ func (s *ExternalStop) Process(f frames.Frame) ProcessFrameResult {
 	case *frames.TranscriptionFinalizedFrame:
 		s.handleTranscriptionFinalized()
 	}
-	return Continue
+	return Continue, nil
 }
 
 func (s *ExternalStop) handleStartedSpeaking(announcedElsewhere bool) {

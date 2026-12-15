@@ -17,7 +17,7 @@ type gracePeriodStop struct {
 	pending func()
 }
 
-func (s *gracePeriodStop) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *gracePeriodStop) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	if _, ok := f.(*frames.ProposedUserStartedSpeakingFrame); ok && s.pending != nil {
 		cancel := s.pending
 		s.pending = nil

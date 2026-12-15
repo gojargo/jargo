@@ -272,6 +272,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   whose measurement failed measures again at the next read. A voice activity
   analysis whose volume cannot be measured fails with that error, and the RTVI
   observer logs it and sends no audio level for that frame.
+- **Breaking:** `turns.StopStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, and `UserTurnController.Process` and
+  `ProcessFromHook` return an `error`. A stop strategy that fails a frame ends
+  its handling there: the stop strategies after it do not see the frame, and
+  the user turn processor or user aggregator running the strategies reports
+  the error as an error frame. `TurnAnalyzerStop` returns the error of an
+  end-of-turn analysis that failed, where it dropped it and took the turn as
+  unfinished, arming the safety net all the same. A stop strategy of your own
+  returns a nil error.
 
 ### Fixed
 

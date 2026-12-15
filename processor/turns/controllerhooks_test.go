@@ -64,8 +64,10 @@ type neverStop struct {
 	log *turnLog
 }
 
-func (s *neverStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
-func (s *neverStop) TurnStopped()                                  { s.log.add("stop stopped") }
+func (s *neverStop) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
+func (s *neverStop) TurnStopped() { s.log.add("stop stopped") }
 
 func transcription(text string) frames.Frame {
 	return frames.NewTranscriptionFrame(text, "", "now")

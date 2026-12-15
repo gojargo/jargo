@@ -18,7 +18,7 @@ import (
 // endOnDemandStop ends the turn when a test says so.
 type endOnDemandStop struct{ StopStrategyBase }
 
-func (s *endOnDemandStop) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (s *endOnDemandStop) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 // wakeHarness runs start strategies under a controller and counts turn starts.
 type wakeHarness struct {

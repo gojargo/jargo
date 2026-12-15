@@ -235,7 +235,7 @@ func (s *ClassifierStop) resetTurn() {
 
 // Process collects the turn's text and classifies it once the user pauses and
 // the words are in.
-func (s *ClassifierStop) Process(f frames.Frame) ProcessFrameResult {
+func (s *ClassifierStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.STTMetadataFrame:
 		s.sttTimeout = fr.TTFSP99Latency
@@ -259,7 +259,7 @@ func (s *ClassifierStop) Process(f frames.Frame) ProcessFrameResult {
 		s.txFinalized = true
 		s.maybeClassify()
 	}
-	return Continue
+	return Continue, nil
 }
 
 // handleSpeechStarted readies a new classification. The controller clears the

@@ -177,7 +177,10 @@ builds on. One built on another can change when the turn ends: it implements
 reports reaches its `InterceptStopped` with a `report` function that hands the
 decision on. It may call `report` at once, change the decision, drop it, or
 hold it with `After` (which runs a function later in the session, with the turn
-state locked) and call it off when the user speaks again:
+state locked) and call it off when the user speaks again. `Process` returns an
+error for a frame it failed on (an end-of-turn model whose analysis failed,
+say): the strategies after it do not see that frame, and the processor running
+the strategies reports the error.
 
 ```go
 type gracePeriodStop struct {
@@ -185,7 +188,7 @@ type gracePeriodStop struct {
 	pending func()
 }
 
-func (s *gracePeriodStop) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *gracePeriodStop) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	if _, ok := f.(*frames.ProposedUserStartedSpeakingFrame); ok && s.pending != nil {
 		s.pending()
 		s.pending = nil
