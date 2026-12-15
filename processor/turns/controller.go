@@ -591,14 +591,16 @@ func (c *UserTurnController) onUserTurnInferenceTriggered(s StopStrategy, specul
 // turn that started it when the turn ends without resolving it, and withdrawing
 // it then is the whole point. Every strategy learns the speculation is gone, as
 // when its service withdraws it.
-func (c *UserTurnController) onUserTurnSpeculationCanceled(StopStrategy) {
+//
+// It handles an event the strategy raised, so a strategy failing the frame is
+// logged as an uncaught failure in the strategy's event handler.
+func (c *UserTurnController) onUserTurnSpeculationCanceled(s StopStrategy) {
 	if c.hooks.SpeculationCanceled != nil {
 		c.hooks.SpeculationCanceled(c.ctx)
 	}
 	if err := c.processLocked(frames.NewUserTurnResponseCancelFrame()); err != nil {
-		// Nothing is driving this frame for the error to be returned to: the
-		// withdrawal is a report from a strategy.
-		slog.Error("turns: a stop strategy failed on the withdrawn speculation", "err", err)
+		slog.Error("uncaught exception in event handler",
+			"event", "on_user_turn_speculation_cancelled", "source", strategyName(s), "err", err)
 	}
 }
 

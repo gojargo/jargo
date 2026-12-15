@@ -8,9 +8,12 @@ package turns
 // behavior is covered by turns_test.go; this file covers the decision logic.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2111,5 +2114,44 @@ func TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses(t *testing.T) {
 	}
 	if s.turnComplete {
 		t.Error("the turn was taken as complete on refused audio")
+	}
+}
+
+// cancelFailingStop fails the frame that withdraws a speculation.
+type cancelFailingStop struct{ StopStrategyBase }
+
+func (*cancelFailingStop) Process(f frames.Frame) (ProcessFrameResult, error) {
+	if _, ok := f.(*frames.UserTurnResponseCancelFrame); ok {
+		return Continue, errModel
+	}
+	return Continue, nil
+}
+
+// TestAStrategyFailingAWithdrawnSpeculationIsLogged checks a stop strategy
+// failing the frame that tells every strategy a speculation is gone is logged
+// as a failure in the event handler of the strategy that withdrew it, since no
+// frame handling is there to return it to.
+func TestAStrategyFailingAWithdrawnSpeculationIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	withdrawing := &plainStop{}
+	c := NewUserTurnControllerWithParams(UserTurnStrategies{
+		Start: []StartStrategy{NewVADStart()},
+		Stop:  []StopStrategy{withdrawing, &cancelFailingStop{}},
+	}, UserTurnStrategiesParams{}, 0)
+	if err := c.Setup(t.Context(), processor.Setup{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Cleanup)
+
+	c.Locked(withdrawing.CancelSpeculation)
+	logs := buf.String()
+	if !strings.Contains(logs, "uncaught exception in event handler") ||
+		!strings.Contains(logs, "on_user_turn_speculation_cancelled") ||
+		!strings.Contains(logs, errModel.Error()) {
+		t.Errorf("logs = %q, want the failure logged against the withdrawal", logs)
 	}
 }
