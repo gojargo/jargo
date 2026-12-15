@@ -74,7 +74,11 @@ func (e *Encoder) Encode(pcm []byte) ([]byte, error) {
 	// Downmix to mono, resample to 16 kHz (stateful), and reframe to exactly one
 	// 320-sample SILK frame. A 20 ms frame in yields 320 samples in steady
 	// state; only the first call is short, which the zero-padding below covers.
-	e.buf = append(e.buf, bytesToI16(e.down.Process(monoBytes(pcm, e.channels)))...)
+	mono, err := e.down.Process(monoBytes(pcm, e.channels))
+	if err != nil {
+		return nil, err
+	}
+	e.buf = append(e.buf, bytesToI16(mono)...)
 
 	frame := make([]int16, silkFrame)
 	switch {

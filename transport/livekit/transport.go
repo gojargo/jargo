@@ -625,7 +625,10 @@ func (in *inputTransport) handleAudio(ctx context.Context, a participantAudio) e
 	}
 	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
 	// for.
-	pcm := r.Process(a.pcm)
+	pcm, err := r.Process(a.pcm)
+	if err != nil {
+		return err
+	}
 	if len(pcm) == 0 {
 		return nil
 	}
@@ -668,7 +671,10 @@ func (in *inputTransport) pushMixedAudio(ctx context.Context, a participantAudio
 		return err
 	}
 	for _, chunk := range chunks {
-		pcm := in.mixedResampler.Process(chunk)
+		pcm, err := in.mixedResampler.Process(chunk)
+		if err != nil {
+			return err
+		}
 		if len(pcm) == 0 {
 			continue
 		}

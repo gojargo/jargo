@@ -336,23 +336,29 @@ func (p *Processor) record(f frames.Frame) error {
 	p.trackSpeakingLocked(f)
 
 	audio, rate, ch, kind := classify(f)
-	var res []byte
+	var (
+		res []byte
+		err error
+	)
 	switch kind {
 	case kindUser:
-		if res = p.resampleInput(audio, rate, ch); len(res) > 0 {
+		if res, err = p.resampleInput(audio, rate, ch); err == nil && len(res) > 0 {
 			p.addUserAudio(res)
 		}
 	case kindBot:
-		if res = p.resampleOutput(audio, rate, ch); len(res) > 0 {
+		if res, err = p.resampleOutput(audio, rate, ch); err == nil && len(res) > 0 {
 			p.addBotAudio(res)
 		}
 	case kindNone:
 		// Not an audio frame; nothing to buffer.
 	}
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
 
 	var snap *recording
 	if p.bufSize > 0 && (len(p.userBuf) >= p.bufSize || len(p.botBuf) >= p.bufSize) {
-		var err error
 		if snap, err = p.snapshot(); err != nil {
 			p.mu.Unlock()
 			return err
@@ -546,7 +552,7 @@ type recording struct {
 // with the lock held.
 func (p *Processor) snapshot() (*recording, error) {
 	if len(p.userBuf) == 0 && len(p.botBuf) == 0 {
-		return nil, nil
+		return nil, nil //nolint:nilnil // no audio means no recording to hand over
 	}
 	// Pad the shorter track so both end at the same timestamp.
 	target := max(len(p.userBuf), len(p.botBuf))
@@ -654,11 +660,11 @@ func (p *Processor) resetResamplersLocked(input, output bool) {
 }
 
 // resampleInput mixes a frame's audio down to mono and resamples it to the
-// recording sample rate.
-func (p *Processor) resampleInput(pcm []byte, rate, channels int) []byte {
+// recording sample rate. Audio the resampler rejects fails the frame.
+func (p *Processor) resampleInput(pcm []byte, rate, channels int) ([]byte, error) {
 	pcm = audio.MixChannels(pcm, channels)
 	if rate == p.sampleRate || rate == 0 {
-		return pcm
+		return pcm, nil
 	}
 	if p.inRes == nil || p.inRate != rate {
 		if p.inRes != nil {
@@ -666,7 +672,7 @@ func (p *Processor) resampleInput(pcm []byte, rate, channels int) []byte {
 		}
 		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
-			return pcm
+			return pcm, nil //nolint:nilerr // a rate the resampler cannot take is recorded as it is
 		}
 		p.inRes, p.inRate = r, rate
 	}
@@ -674,11 +680,11 @@ func (p *Processor) resampleInput(pcm []byte, rate, channels int) []byte {
 }
 
 // resampleOutput mixes a frame's audio down to mono and resamples it to the
-// recording sample rate.
-func (p *Processor) resampleOutput(pcm []byte, rate, channels int) []byte {
+// recording sample rate. Audio the resampler rejects fails the frame.
+func (p *Processor) resampleOutput(pcm []byte, rate, channels int) ([]byte, error) {
 	pcm = audio.MixChannels(pcm, channels)
 	if rate == p.sampleRate || rate == 0 {
-		return pcm
+		return pcm, nil
 	}
 	if p.outRes == nil || p.outRate != rate {
 		if p.outRes != nil {
@@ -686,7 +692,7 @@ func (p *Processor) resampleOutput(pcm []byte, rate, channels int) []byte {
 		}
 		r, err := resample.New(rate, p.sampleRate, 1)
 		if err != nil {
-			return pcm
+			return pcm, nil //nolint:nilerr // a rate the resampler cannot take is recorded as it is
 		}
 		p.outRes, p.outRate = r, rate
 	}

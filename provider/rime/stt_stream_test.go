@@ -334,7 +334,10 @@ func TestSTTPreSpeechAndSpeechAreResampledAsOneStream(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := resampler.Process(append(slices.Clone(up), down...))
+	want, err := resampler.Process(append(slices.Clone(up), down...))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if got := stream.audio(); !bytes.Equal(got, want) {
 		t.Errorf("the stream was sent %d bytes, want the %d of one resampled stream", len(got), len(want))
 	}

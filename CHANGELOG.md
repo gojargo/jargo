@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `resample.Resampler.Process` returns an error with its result,
+  and it and `resample.Resample` reject audio that is not a whole number of
+  16-bit frames with `resample.ErrPartialFrame`, where the bytes left over
+  used to be dropped (and, in a stream, shifted the alignment of everything
+  after them). Equal rates still return the input as it is. `audio.ULawToPCM`,
+  `audio.ALawToPCM` and `audio.ResamplePCM` return the error too. Where the
+  audio is converted while a frame is processed (the output transport, the
+  audio buffer processor, the STT services, OpenAI Realtime and Nova Sonic),
+  the frame fails with it; an STT segment that cannot be resampled fails its
+  frame instead of being dropped with a warning. The TTS playback task, the
+  LiveKit and WebRTC input tasks end with the error logged. A wire codec,
+  serializer or provider stream that already returned errors returns this one.
 - **Breaking:** `audio.IsSilence`, `audio.MixAudio`, `audio.ScaleAudio` and
   `audio.InterleaveStereo` return an error with their result. PCM that is not a
   whole number of 16-bit samples is rejected with `audio.ErrPartialSample`

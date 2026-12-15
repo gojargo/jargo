@@ -99,7 +99,10 @@ func TestTheAudioReaderParksOnADeadTrack(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		_, _, next, gone := in.readAudio(ctx, remote)
+		_, _, next, gone, err := in.readAudio(ctx, remote)
+		if err != nil {
+			t.Error(err)
+		}
 		done <- result{next, gone}
 	}()
 	select {

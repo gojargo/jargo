@@ -1367,7 +1367,11 @@ func (s *LLMService) convertRate(sess *session, pcm []byte, rate int) ([]byte, i
 		s.inputResampler = resampler
 	}
 	s.convertedInputRate = rate
-	return s.inputResampler.Process(pcm), rimepcm.WireRate, nil
+	converted, err := s.inputResampler.Process(pcm)
+	if err != nil {
+		return nil, 0, err
+	}
+	return converted, rimepcm.WireRate, nil
 }
 
 // flushResampler sends the audio the resampler still holds, and lets it go.

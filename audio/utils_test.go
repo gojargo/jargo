@@ -372,6 +372,16 @@ func newResampler(t *testing.T, from, to int) *resample.Resampler {
 	return r
 }
 
+// process runs pcm through r, failing the test if r rejects it.
+func process(t *testing.T, r *resample.Resampler, pcm []byte) []byte {
+	t.Helper()
+	out, err := r.Process(pcm)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return out
+}
+
 // The encoders resample the PCM first and then compand it, since companded
 // bytes are not samples to interpolate between. PCM that is not a whole number
 // of samples is rejected.
@@ -392,7 +402,7 @@ func TestEncodersResampleThenEncode(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		want, err := c.encode(newResampler(t, 8000, 16000).Process(in))
+		want, err := c.encode(process(t, newResampler(t, 8000, 16000), in))
 		if err != nil {
 			t.Fatalf("%s: encode: %v", name, err)
 		}
@@ -408,7 +418,7 @@ func TestEncodersResampleThenEncode(t *testing.T) {
 // The decoders expand the companded bytes first and then resample the PCM.
 func TestDecodersDecodeThenResample(t *testing.T) {
 	for name, c := range map[string]struct {
-		convert func([]byte, *resample.Resampler) []byte
+		convert func([]byte, *resample.Resampler) ([]byte, error)
 		decode  func([]byte) []byte
 		silence byte
 	}{
@@ -416,13 +426,34 @@ func TestDecodersDecodeThenResample(t *testing.T) {
 		"ALawToPCM": {audio.ALawToPCM, g711.DecodeALaw, 0xd5},
 	} {
 		codes := bytes.Repeat([]byte{c.silence}, 800)
-		got := c.convert(codes, newResampler(t, 8000, 16000))
-		want := newResampler(t, 8000, 16000).Process(c.decode(codes))
+		got, err := c.convert(codes, newResampler(t, 8000, 16000))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := process(t, newResampler(t, 8000, 16000), c.decode(codes))
 		if len(got) == 0 || !bytes.Equal(got, want) {
 			t.Errorf("%s gave %d bytes unlike decoding then resampling (%d)", name, len(got), len(want))
 		}
-		if got, want := c.convert(codes, nil), c.decode(codes); !bytes.Equal(got, want) {
+		got, err = c.convert(codes, nil)
+		if err != nil {
+			t.Fatalf("%s with no resampler: %v", name, err)
+		}
+		if want := c.decode(codes); !bytes.Equal(got, want) {
 			t.Errorf("%s with no resampler gave %d bytes, want the %d decoded", name, len(got), len(want))
 		}
+	}
+}
+
+// ResamplePCM passes audio through with no resampler, and rejects PCM that is
+// not a whole number of samples when it has to resample it.
+func TestResamplePCM(t *testing.T) {
+	in := pcm(1, 2, 3)
+	got, err := audio.ResamplePCM(in, nil)
+	if err != nil || !bytes.Equal(got, in) {
+		t.Errorf("ResamplePCM(no resampler) = %v, %v; want the input", got, err)
+	}
+	_, err = audio.ResamplePCM(append(in, 0), newResampler(t, 8000, 16000))
+	if !errors.Is(err, resample.ErrPartialFrame) {
+		t.Errorf("ResamplePCM(odd byte) error = %v, want resample.ErrPartialFrame", err)
 	}
 }

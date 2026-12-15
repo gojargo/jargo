@@ -196,8 +196,9 @@ func PCMToWAV(pcm []byte, sampleRate, numChannels int) []byte {
 //
 // Decoding comes first: companded bytes are not samples, so resampling them
 // would interpolate between values on a logarithmic scale as though they were
-// linear.
-func ULawToPCM(ulaw []byte, r *resample.Resampler) []byte {
+// linear. It fails when r rejects the decoded audio (see
+// resample.Resampler.Process).
+func ULawToPCM(ulaw []byte, r *resample.Resampler) ([]byte, error) {
 	return resampleWith(g711.DecodeULaw(ulaw), r)
 }
 
@@ -206,34 +207,43 @@ func ULawToPCM(ulaw []byte, r *resample.Resampler) []byte {
 // given on ULawToPCM. PCM that is not a whole number of samples is rejected
 // with g711.ErrPartialSample.
 func PCMToULaw(pcm []byte, r *resample.Resampler) ([]byte, error) {
-	return g711.EncodeULaw(resampleWith(pcm, r))
+	resampled, err := resampleWith(pcm, r)
+	if err != nil {
+		return nil, err
+	}
+	return g711.EncodeULaw(resampled)
 }
 
 // ALawToPCM decodes G.711 A-law to 16-bit PCM and converts it to the rate r
 // runs at. A nil r leaves the rate alone. See ULawToPCM.
-func ALawToPCM(alaw []byte, r *resample.Resampler) []byte {
+func ALawToPCM(alaw []byte, r *resample.Resampler) ([]byte, error) {
 	return resampleWith(g711.DecodeALaw(alaw), r)
 }
 
 // PCMToALaw converts 16-bit PCM to the rate r runs at and encodes it as G.711
 // A-law. A nil r leaves the rate alone. See ULawToPCM and PCMToULaw.
 func PCMToALaw(pcm []byte, r *resample.Resampler) ([]byte, error) {
-	return g711.EncodeALaw(resampleWith(pcm, r))
+	resampled, err := resampleWith(pcm, r)
+	if err != nil {
+		return nil, err
+	}
+	return g711.EncodeALaw(resampled)
 }
 
 // ResamplePCM converts 16-bit PCM to the rate r runs at, leaving the samples
 // otherwise untouched. A nil r returns the audio unchanged. It is the
 // companding-free member of the family above, for a stream that is already
-// linear PCM and only needs its rate changed.
-func ResamplePCM(pcm []byte, r *resample.Resampler) []byte {
+// linear PCM and only needs its rate changed. PCM that is not a whole number
+// of frames is rejected by r with resample.ErrPartialFrame.
+func ResamplePCM(pcm []byte, r *resample.Resampler) ([]byte, error) {
 	return resampleWith(pcm, r)
 }
 
 // resampleWith runs pcm through r, or returns it unchanged when there is no
 // resampler to run it through.
-func resampleWith(pcm []byte, r *resample.Resampler) []byte {
+func resampleWith(pcm []byte, r *resample.Resampler) ([]byte, error) {
 	if r == nil {
-		return pcm
+		return pcm, nil
 	}
 	return r.Process(pcm)
 }

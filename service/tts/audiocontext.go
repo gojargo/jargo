@@ -1252,7 +1252,14 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 			continue
 		}
 		b.setPlayingContextID(it.contextID)
-		if !b.handleAudioContext(ctx, t, it.contextID) {
+		ended, err := b.handleAudioContext(ctx, t, it.contextID)
+		if err != nil {
+			// Audio that cannot be played ends the playback task, and the
+			// context stays registered as it would if cut off.
+			slog.Error("unexpected error in task", "task", t.Name(), "err", err)
+			return
+		}
+		if !ended {
 			// Cut off mid-play: the context stays registered so whoever stopped
 			// the loop can report it interrupted rather than completed.
 			return
@@ -1298,11 +1305,12 @@ func (b *Base) nextContextItem(
 // handleAudioContext pushes one context's frames downstream until the context is
 // marked finished, or until it has been idle long enough to be taken as
 // finished on its own. It reports false when the loop was canceled before the
-// context ended.
-func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID string) bool {
+// context ended, and fails, leaving the context unfinished, when its audio
+// cannot be converted to the service's rate.
+func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID string) (bool, error) {
 	c := b.audioContextFor(contextID)
 	if c == nil {
-		return true
+		return true, nil
 	}
 	shouldPushStop := false
 	// Whether any audio arrived for this context at all, which is what says the
@@ -1322,7 +1330,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 			break
 		}
 		if !ok {
-			return false
+			return false, nil
 		}
 		if it.end {
 			break
@@ -1352,7 +1360,9 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 				fr.AppendToContext = tc.appendToContext
 			}
 		case *frames.TTSAudioRawFrame:
-			b.pushContextAudio(ctx, c, contextID, &rs, fr, !receivedAudio, held)
+			if err := b.pushContextAudio(ctx, c, contextID, &rs, fr, !receivedAudio, held); err != nil {
+				return false, err
+			}
 			receivedAudio = true
 			held = nil
 			continue
@@ -1379,19 +1389,22 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 	}
 	b.endSpan(c, false)
 	b.recordContextAudioOutcome(ctx, contextID, receivedAudio)
-	return true
+	return true, nil
 }
 
 // pushContextAudio pushes one audio frame of the playing context, converted to
 // the service's rate. The first is what the context's words are timed from: it
 // is the point the audio starts being heard. It ends the TTFB, then the words
 // reported before it go out, then the frames held for it. Each frame is then
-// scanned for the first audible sample, ahead of the frame itself.
+// scanned for the first audible sample, ahead of the frame itself. It fails,
+// pushing nothing, when the audio cannot be converted.
 func (b *Base) pushContextAudio(
 	ctx context.Context, c *audioContext, contextID string, rs *contextResampler,
 	f *frames.TTSAudioRawFrame, first bool, held []frames.Frame,
-) {
-	b.resampleContextAudio(ctx, contextID, rs, f)
+) error {
+	if err := b.resampleContextAudio(ctx, contextID, rs, f); err != nil {
+		return err
+	}
 	if first {
 		b.StopTTFBMetrics(ctx, time.Time{})
 		for _, w := range c.startWordTimestamps(b.wordTimingBaseline(b.now())) {
@@ -1401,6 +1414,7 @@ func (b *Base) pushContextAudio(
 	}
 	b.ProcessTTFAMetrics(ctx, f)
 	_ = b.PushFrame(ctx, f, processor.Downstream)
+	return nil
 }
 
 // contextResampler converts a playing context's audio from the rate the
@@ -1425,10 +1439,11 @@ func (rs *contextResampler) close() {
 // resampleContextAudio converts an audio frame of the playing context to the
 // service's sample rate, in place. Audio at another rate than the context's
 // last, the service's included, first ends the audio the resampler was
-// converting, so the tail at the old rate goes out ahead of it.
+// converting, so the tail at the old rate goes out ahead of it. Audio that is
+// not a whole number of frames fails with resample.ErrPartialFrame.
 func (b *Base) resampleContextAudio(
 	ctx context.Context, contextID string, rs *contextResampler, f *frames.TTSAudioRawFrame,
-) {
+) error {
 	want := b.SampleRate()
 	if f.SampleRate != rs.rate {
 		b.pushResamplerTail(ctx, contextID, rs)
@@ -1447,9 +1462,14 @@ func (b *Base) resampleContextAudio(
 		}
 	}
 	if rs.r != nil {
-		f.Audio = rs.r.Process(f.Audio)
+		pcm, err := rs.r.Process(f.Audio)
+		if err != nil {
+			return err
+		}
+		f.Audio = pcm
 		f.SampleRate = want
 	}
+	return nil
 }
 
 // pushResamplerTail pushes the audio the context's resampler still holds, and

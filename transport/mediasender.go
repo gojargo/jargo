@@ -229,13 +229,17 @@ func (s *mediaSender) resetResampler() {
 
 // handleAudioFrame resamples incoming audio to the output rate, buffers it, and
 // emits fixed-size chunks, each rebuilt as the frame type it was buffered from
-// and addressed to this sender's destination.
-func (s *mediaSender) handleAudioFrame(f frames.Frame) {
+// and addressed to this sender's destination. It fails, buffering nothing,
+// when the audio cannot be resampled.
+func (s *mediaSender) handleAudioFrame(f frames.Frame) error {
 	if !s.out.params.AudioOutEnabled || s.chunkSize == 0 {
-		return
+		return nil
 	}
 	pcm, sampleRate, channels := outputAudio(f)
-	pcm = s.resample(pcm, sampleRate, channels)
+	pcm, err := s.resample(pcm, sampleRate, channels)
+	if err != nil {
+		return err
+	}
 
 	s.bufMu.Lock()
 	s.newChunk = chunkBuilder(f)
@@ -252,11 +256,12 @@ func (s *mediaSender) handleAudioFrame(f frames.Frame) {
 	s.bufMu.Unlock()
 
 	if s.audioQueue == nil {
-		return
+		return nil
 	}
 	for _, chunk := range chunks {
 		s.audioQueue.push(chunk)
 	}
+	return nil
 }
 
 // address stamps a frame this sender produced with its destination, so anything
@@ -436,9 +441,12 @@ func (s *mediaSender) keepUninterruptibleAudio() {
 // resetResampler when one is abandoned, and the output runs ahead of playback,
 // so a resampler left to decide for itself would read the pause between two TTS
 // chunks as the end of the stream and throw away the tail of what it was given.
-func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) []byte {
+//
+// Audio that is not a whole number of frames fails with
+// resample.ErrPartialFrame.
+func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) ([]byte, error) {
 	if sampleRate == s.sampleRate {
-		return pcm
+		return pcm, nil
 	}
 	s.resampleMu.Lock()
 	defer s.resampleMu.Unlock()
@@ -454,7 +462,7 @@ func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) []byte {
 		if err != nil {
 			slog.Error("transport: create resampler",
 				"from", sampleRate, "to", s.sampleRate, "destination", s.destination, "err", err)
-			return pcm
+			return pcm, nil
 		}
 		s.resampler = r
 		s.resampleIn = sampleRate

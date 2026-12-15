@@ -252,7 +252,9 @@ func TestFailedReopenIsRetried(t *testing.T) {
 		s.connect(ctx)
 		defer s.disconnect(ctx, false)
 
-		s.reopen(ctx)
+		if err := s.reopen(ctx); err != nil {
+			t.Fatal(err)
+		}
 
 		deadline := time.Now().Add(3 * time.Second)
 		for !s.Connected() || conn.connectAttempts() < 3 {

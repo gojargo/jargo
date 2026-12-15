@@ -344,7 +344,7 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 	}
 	switch fr := f.(type) {
 	case frames.OutputAudioFrame:
-		s.handleAudioFrame(f)
+		return s.handleAudioFrame(f)
 	case frames.OutputImageFrame, *frames.SpriteFrame:
 		s.handleImageFrame(f)
 		if _, ok := f.(*frames.AssistantImageRawFrame); ok {

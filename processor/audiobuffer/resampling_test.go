@@ -153,7 +153,10 @@ func TestStereoBotAudioIsDownmixedBeforeResampling(t *testing.T) {
 		t.Fatalf("resample.New: %v", err)
 	}
 	defer r.Close()
-	want := r.Process(constant(2000, 480))
+	want, err := r.Process(constant(2000, 480))
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
 
 	got.mu.Lock()
 	defer got.mu.Unlock()

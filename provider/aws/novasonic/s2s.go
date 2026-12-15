@@ -446,7 +446,9 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	case frames.InputAudioFrame:
 		if dir == processor.Downstream {
 			data := fr.AudioData()
-			s.handleInputAudio(ctx, data.Audio, data.SampleRate)
+			if err := s.handleInputAudio(ctx, data.Audio, data.SampleRate); err != nil {
+				return err
+			}
 		}
 	case *frames.LLMMessagesAppendFrame:
 		s.handleMessagesAppend(ctx, fr)
@@ -492,32 +494,38 @@ func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext
 
 // handleInputAudio sends the user's audio, at rate, to the session at the input
 // rate the session declares, except while the assistant response trigger is
-// being sent, and buffers it during a handover.
-func (s *LLMService) handleInputAudio(ctx context.Context, audio []byte, rate int) {
+// being sent, and buffers it during a handover. It fails when the audio cannot
+// be resampled.
+func (s *LLMService) handleInputAudio(ctx context.Context, audio []byte, rate int) error {
 	s.mu.Lock()
 	triggering := s.triggeringAssistantResponse
 	s.mu.Unlock()
 	if triggering {
-		return
+		return nil
 	}
-	audio = s.resampleInputAudio(audio, rate)
+	audio, err := s.resampleInputAudio(audio, rate)
+	if err != nil {
+		return err
+	}
 	s.sc.onAudioInput(audio)
 	// Once a handover is under way the old session hears no more: the audio is
 	// buffered above and replayed to the new session.
 	if s.sc.inHandoff() {
-		return
+		return nil
 	}
 	s.sendUserAudioEvent(ctx, audio)
+	return nil
 }
 
 // resampleInputAudio converts the user's audio, at rate, to the input rate the
 // session declares. The audio is resampled as one stream, so a chunk carries on
 // from the one before it; audio at another rate than the last chunk's starts a
-// new stream. Audio whose rate is not known is sent as it is.
-func (s *LLMService) resampleInputAudio(audio []byte, rate int) []byte {
+// new stream. Audio whose rate is not known is sent as it is. Audio that is not
+// a whole number of samples fails with resample.ErrPartialFrame.
+func (s *LLMService) resampleInputAudio(audio []byte, rate int) ([]byte, error) {
 	want := s.audio.InputSampleRate
 	if rate <= 0 || rate == want {
-		return audio
+		return audio, nil
 	}
 	s.resampleMu.Lock()
 	defer s.resampleMu.Unlock()
@@ -526,7 +534,7 @@ func (s *LLMService) resampleInputAudio(audio []byte, rate int) []byte {
 		if err != nil {
 			slog.Warn("cannot resample the user's audio to the session's input rate, dropping it",
 				"service", s.Name(), "from", rate, "to", want, "err", err)
-			return nil
+			return nil, nil
 		}
 		s.inputResampler, s.inputResampleFrom = r, rate
 	}

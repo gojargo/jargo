@@ -89,7 +89,7 @@ func TestTransparency(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	defer r1.Close()
-	if got := steadySINAD(r1.Process(inBytes)); got < minSINAD {
+	if got := steadySINAD(process(t, r1, inBytes)); got < minSINAD {
 		t.Errorf("one-shot SINAD = %.1f dB, want >= %.0f dB", got, minSINAD)
 	}
 
@@ -101,7 +101,7 @@ func TestTransparency(t *testing.T) {
 		var acc []byte
 		for off := 0; off < len(inBytes); off += chunk * 2 {
 			end := min(off+chunk*2, len(inBytes))
-			acc = append(acc, r.Process(inBytes[off:end])...)
+			acc = append(acc, process(t, r, inBytes[off:end])...)
 		}
 		r.Close()
 		if got := steadySINAD(acc); got < minSINAD {

@@ -60,14 +60,14 @@ func (s *ClientSerializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	if label, _ := message["label"].(string); label == rtvi.MessageLabel && message["type"] == evalws.BotAudioType {
 		payload, _ := message["data"].(map[string]any)
-		return s.botAudio(payload), nil
+		return s.botAudio(payload)
 	}
 	return s.Serializer.Deserialize(data)
 }
 
 // botAudio is the InputAudioRawFrame for an eval-bot-audio payload, resampled
-// to the harness's STT rate.
-func (s *ClientSerializer) botAudio(payload map[string]any) frames.Frame {
+// to the harness's STT rate. It fails when the audio cannot be resampled.
+func (s *ClientSerializer) botAudio(payload map[string]any) (frames.Frame, error) {
 	encoded, _ := payload["audio"].(string)
 	audio, err := base64.StdEncoding.DecodeString(encoded)
 	if err != nil {
@@ -76,20 +76,22 @@ func (s *ClientSerializer) botAudio(payload map[string]any) frames.Frame {
 	}
 	sampleRate := intValue(payload["sampleRate"])
 	if sampleRate != 0 && sampleRate != evalws.STTSampleRate && len(audio) > 0 {
-		audio = s.resample(audio, sampleRate)
+		if audio, err = s.resample(audio, sampleRate); err != nil {
+			return nil, err
+		}
 		sampleRate = evalws.STTSampleRate
 	}
-	return frames.NewInputAudioRawFrame(audio, sampleRate, 1)
+	return frames.NewInputAudioRawFrame(audio, sampleRate, 1), nil
 }
 
 // resample takes the bot's audio from inRate to the STT rate, with a stream
 // resampler so chunk boundaries do not garble it.
-func (s *ClientSerializer) resample(audio []byte, inRate int) []byte {
+func (s *ClientSerializer) resample(audio []byte, inRate int) ([]byte, error) {
 	if s.resampler == nil || s.resamplerRate != inRate {
 		r, err := resample.New(inRate, evalws.STTSampleRate, 1)
 		if err != nil {
 			slog.Warn("eval: cannot resample the bot's audio", "rate", inRate, "err", err)
-			return audio
+			return audio, nil
 		}
 		s.resampler, s.resamplerRate = r, inRate
 	}

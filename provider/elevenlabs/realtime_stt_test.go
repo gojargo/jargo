@@ -244,7 +244,11 @@ func TestRealtimeAudioAtARateElevenLabsDoesNotTakeIsSentAt16kHz(t *testing.T) {
 	if err != nil {
 		t.Fatalf("audio_base_64: %v", err)
 	}
-	if want := r.Process(pcm); !bytes.Equal(got, want) {
+	want, err := r.Process(pcm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
 		t.Errorf("sent %d bytes, want the audio resampled to 16 kHz (%d bytes)", len(got), len(want))
 	}
 }

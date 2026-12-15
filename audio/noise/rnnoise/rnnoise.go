@@ -203,7 +203,10 @@ func (f *filter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 
 	wide := pcm
 	if f.up != nil {
-		wide = f.up.Process(pcm)
+		var err error
+		if wide, err = f.up.Process(pcm); err != nil {
+			return nil, err
+		}
 	}
 	f.buf = append(f.buf, wide...)
 
@@ -235,7 +238,7 @@ func (f *filter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 	f.buf = tail
 
 	if f.down != nil {
-		return f.down.Process(denoised), nil
+		return f.down.Process(denoised)
 	}
 	return denoised, nil
 }

@@ -69,7 +69,9 @@ the audio. A `resample.Resampler` is for a stream: it carries filter state
 across calls so chunks join cleanly, and it holds a filter length back at the
 end of every call because more audio is expected. `resample.Resample` is for a
 buffer that is complete on its own (a sound effect, a recorded utterance) and
-flushes that delay, so nothing is clipped off the end.
+flushes that delay, so nothing is clipped off the end. Both refuse audio that
+is not a whole number of 16-bit frames with `resample.ErrPartialFrame`, rather
+than dropping the bytes left over.
 
 A stream resampler that has sat idle longer than 200 ms starts the next chunk
 fresh, so the tail of one utterance is not filtered into the start of the next.

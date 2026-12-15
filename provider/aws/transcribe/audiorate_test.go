@@ -116,7 +116,11 @@ func TestTranscribeResamplesARateItDoesNotTakeTo16kHz(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := r.Process(clip); !bytes.Equal(sent, want) {
+	want, err := r.Process(clip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(sent, want) {
 		t.Errorf("sent %d bytes, want the clip resampled to 16 kHz (%d bytes)", len(sent), len(want))
 	}
 	if len(opened) != 1 || opened[0] != 16000 {
