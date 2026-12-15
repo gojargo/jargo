@@ -20,11 +20,18 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/audio/recording"
 	"github.com/gojargo/jargo/audio/resample"
+	"github.com/gojargo/jargo/errclass"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/observers"
 	"github.com/gojargo/jargo/processor"
 )
+
+// storageBufferSecs is how often audio is handed to the storage when no
+// BufferSize is given, in seconds of audio.
+const storageBufferSecs = 30
 
 // silenceGapThreshold is the wall-clock gap, beyond a frame's own duration, that
 // triggers silence padding. It sits safely above normal jitter.
@@ -60,6 +67,9 @@ const (
 	// audio has been handed to EventAudioData and EventTrackAudioData. It
 	// carries nothing.
 	EventRecordingStopped = "on_recording_stopped"
+	// EventRecordingStored fires once a recording is stored, with where it was
+	// stored, as a string. It fires only with Config.Storage.
+	EventRecordingStored = "on_recording_stored"
 
 	// EventUserTurnAudioData fires with one run of the user's speech, mono,
 	// each time they stop speaking. A turn can hold several runs, so it fires
@@ -99,7 +109,7 @@ type Config struct {
 	NumChannels int
 	// BufferSize is the byte threshold at which EventAudioData and
 	// EventTrackAudioData fire with the audio accumulated so far; 0 emits only
-	// when recording stops.
+	// when recording stops, or every 30 seconds of audio when Storage is set.
 	BufferSize int
 	// AutoStart begins recording as soon as the pipeline starts.
 	AutoStart bool
@@ -114,6 +124,20 @@ type Config struct {
 	// It needs the worker to be tracking turns, which it does by default, since
 	// the turn tracker is what says where a turn ended.
 	EnableTurnAudio bool
+
+	// Storage stores each recording while the call runs, such as an
+	// s3.Storage from provider/aws/s3. It gets every recording from when
+	// recording starts until it stops, including when the pipeline ends or is
+	// canceled. Audio is handed to it every BufferSize bytes, or every 30
+	// seconds when BufferSize is 0, which is also when EventAudioData and
+	// EventTrackAudioData fire. Uploads run in the background, so stopping does
+	// not wait for them, and EventRecordingStored fires once each recording is
+	// stored. Cleanup waits up to the storage's cleanup timeout (60 seconds by
+	// default) for the last one, then aborts it. If the storage fails, the
+	// recording is discarded and a non-fatal error is pushed upstream.
+	//
+	// A storage serves one processor: give each its own.
+	Storage recording.Storage
 }
 
 // AudioData is audio handed over by EventAudioData, EventUserTurnAudioData and
@@ -222,27 +246,41 @@ func New(cfg Config) *Processor {
 	ev.Register(EventBotTurnAudio, false)
 	ev.Register(EventRecordingStarted, false)
 	ev.Register(EventRecordingStopped, false)
+	ev.Register(EventRecordingStored, false)
 	for _, d := range deprecatedTurnAudioEvents {
 		ev.Deprecate(d[0], fmt.Sprintf(
 			"audiobuffer: %s is deprecated and will be removed. Use %s instead.", d[0], d[1]))
+	}
+	if cfg.Storage != nil {
+		event.On(cfg.Storage.Events(), recording.EventRecordingStored, p.onRecordingStored)
+		event.On(cfg.Storage.Events(), recording.EventRecordingError, p.onRecordingError)
 	}
 	return p
 }
 
 // Setup resolves the rate the recording is kept at. A rate configured on the
 // processor wins; otherwise it takes the pipeline's output rate, which it knows
-// from the moment it is set up.
+// from the moment it is set up. It also sets up the storage, which fails when
+// the storage is already in use by another processor.
 func (p *Processor) Setup(ctx context.Context, s processor.Setup) error {
 	if err := p.Base.Setup(ctx, s); err != nil {
 		return err
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.sampleRate = p.cfg.SampleRate
 	if p.sampleRate == 0 {
 		p.sampleRate = s.AudioOutSampleRate
 	}
 	p.oneSecond = p.sampleRate * 2
+	if p.cfg.Storage != nil && p.bufSize == 0 {
+		// Without a buffer size, audio is emitted only when recording stops,
+		// so storage would receive the whole call at once.
+		p.bufSize = p.oneSecond * storageBufferSecs
+	}
+	p.mu.Unlock()
+	if p.cfg.Storage != nil {
+		return p.cfg.Storage.Setup(ctx, s.TaskManager)
+	}
 	return nil
 }
 
@@ -285,15 +323,21 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 }
 
 // Cleanup stops the recording, which hands over the audio still buffered and
-// raises EventRecordingStopped, then waits for the event handlers still running
-// and releases the resamplers. A pipeline torn down without an EndFrame or a
-// CancelFrame reaching the processor still delivers its last audio this way.
+// raises EventRecordingStopped, waits for the recordings the storage is still
+// storing (as long as its cleanup timeout), then waits for the event handlers
+// still running and releases the resamplers. A pipeline torn down without an
+// EndFrame or a CancelFrame reaching the processor still delivers its last
+// audio this way.
 //
 // The processor is cleaned up whatever stopping returns; an error from either
 // is returned.
 func (p *Processor) Cleanup(ctx context.Context) error {
 	stopErr := p.stopRecording(ctx)
-	err := errors.Join(stopErr, p.Base.Cleanup(ctx))
+	var storageErr error
+	if p.cfg.Storage != nil {
+		storageErr = p.cfg.Storage.Cleanup(ctx)
+	}
+	err := errors.Join(stopErr, storageErr, p.Base.Cleanup(ctx))
 	p.mu.Lock()
 	if p.inRes != nil {
 		p.inRes.Close()
@@ -386,6 +430,11 @@ func (p *Processor) startRecording(ctx context.Context) {
 	// A recording starts its tracks clean rather than with the end of the
 	// audio converted before it.
 	p.resetResamplersLocked(true, true)
+	// Queued under the lock, so the storage gets the recording's start, audio
+	// and stop in the order they happened.
+	if p.cfg.Storage != nil {
+		p.cfg.Storage.StartRecording(p.sampleRate, p.channels)
+	}
 	p.mu.Unlock()
 	p.Events().Call(ctx, EventRecordingStarted, p)
 }
@@ -401,10 +450,14 @@ func (p *Processor) stopRecording(ctx context.Context) error {
 		p.mu.Unlock()
 		return err
 	}
+	p.writeToStorage(snap)
 	// The turn buffers are kept: a turn still open when the recording stops is
 	// reported whole once it ends.
 	p.resetRecording(false)
 	p.recording = false
+	if p.cfg.Storage != nil {
+		p.cfg.Storage.StopRecording()
+	}
 	p.mu.Unlock()
 
 	p.deliver(ctx, snap)
@@ -445,12 +498,13 @@ func (p *Processor) record(ctx context.Context, f frames.Frame) error {
 		return err
 	}
 
-	var snap *recording
+	var snap *audioSnapshot
 	if p.bufSize > 0 && (len(p.userBuf) >= p.bufSize || len(p.botBuf) >= p.bufSize) {
 		if snap, err = p.snapshot(); err != nil {
 			p.mu.Unlock()
 			return err
 		}
+		p.writeToStorage(snap)
 		p.resetPrimary()
 	}
 
@@ -610,8 +664,30 @@ func (p *Processor) addBotAudio(res []byte) {
 	p.botBuf = append(p.botBuf, res...)
 }
 
+// writeToStorage hands a snapshot's merged audio to the storage, ahead of the
+// audio-data events. It runs with the lock held, so the storage gets the audio
+// in the order it was recorded.
+func (p *Processor) writeToStorage(r *audioSnapshot) {
+	if r != nil && p.cfg.Storage != nil {
+		p.cfg.Storage.WriteAudio(r.merged)
+	}
+}
+
+// onRecordingStored reports a recording the storage has stored.
+func (p *Processor) onRecordingStored(ctx context.Context, location string) {
+	p.Events().Call(ctx, EventRecordingStored, p, location)
+}
+
+// onRecordingError reports a recording the storage failed to store.
+func (p *Processor) onRecordingError(ctx context.Context, err error) {
+	// Only this recording is lost, so the processor stays usable whatever
+	// category the error would get.
+	p.PushError(ctx, fmt.Sprintf("Recording storage failed: %v", err), err,
+		processor.WithErrorCategory(errclass.Unknown))
+}
+
 // deliver raises the audio-data events for a snapshot outside the lock.
-func (p *Processor) deliver(ctx context.Context, r *recording) {
+func (p *Processor) deliver(ctx context.Context, r *audioSnapshot) {
 	if r == nil {
 		return
 	}
@@ -623,8 +699,8 @@ func (p *Processor) deliver(ctx context.Context, r *recording) {
 	})
 }
 
-// recording is a snapshot of the buffered audio to hand to the events.
-type recording struct {
+// audioSnapshot is a snapshot of the buffered audio to hand to the events.
+type audioSnapshot struct {
 	merged     []byte
 	user       []byte
 	bot        []byte
@@ -635,7 +711,7 @@ type recording struct {
 // snapshot aligns the two tracks and copies them out. It returns nil when there
 // is no audio, and fails when the tracks cannot be merged. It must be called
 // with the lock held.
-func (p *Processor) snapshot() (*recording, error) {
+func (p *Processor) snapshot() (*audioSnapshot, error) {
 	if len(p.userBuf) == 0 && len(p.botBuf) == 0 {
 		return nil, nil //nolint:nilnil // no audio means no recording to hand over
 	}
@@ -647,7 +723,7 @@ func (p *Processor) snapshot() (*recording, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &recording{merged: merged, user: user, bot: bot, sampleRate: p.sampleRate, channels: p.channels}, nil
+	return &audioSnapshot{merged: merged, user: user, bot: bot, sampleRate: p.sampleRate, channels: p.channels}, nil
 }
 
 // resetRecording clears the session tracks and forgets when each was last

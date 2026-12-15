@@ -461,6 +461,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`audiobuffer.Config.Storage`** stores each recording while the call
+  runs. The processor hands the storage each recording's start, its audio
+  every `BufferSize` bytes (30 seconds of audio by default when a storage is
+  set), and its stop, and fires `audiobuffer.EventRecordingStored` with the
+  recording's location once it is stored. A storage that fails discards that
+  recording and the processor pushes a non-fatal error upstream; it stays
+  usable. Cleanup waits for the recordings still being stored. A storage
+  serves one processor: setting one up twice fails with
+  `recording.ErrInUse`.
+- **`audio/recording`**: the storage the processor takes. `recording.New`
+  builds the `Base` a storage embeds, driven by a `recording.Backend` (`Start`,
+  `Write`, `Finish`, `Abort`). Its `StartRecording`, `WriteAudio` and
+  `StopRecording` only queue work, and a task of its own stores the
+  recordings in order, never two calls at once. A recording starts on its
+  first audio, so one without audio stores nothing; a failed recording is
+  aborted with the rest of its audio dropped and `recording.EventRecordingError`
+  fires. `Cleanup` waits up to the cleanup timeout
+  (`recording.DefaultCleanupTimeout`, 60 s, or `WithCleanupTimeout`), then
+  aborts what is left. `recording.WAVHeader` builds a 16-bit PCM WAV header.
 - `mixer.Config.SoundFiles` loads the background mixer's sounds from WAV files,
   by name, when the mixer starts. A file that cannot be read or is not mono is
   logged as an error, one at another rate than the transport's is logged as a
