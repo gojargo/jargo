@@ -140,13 +140,16 @@ func TestWatchdogForceStop(t *testing.T) {
 // fakeTurn is a turn.Analyzer whose batch analysis always reports Complete.
 type fakeTurn struct{ *turn.Base }
 
-func (fakeTurn) SetSampleRate(int)                            {}
-func (fakeTurn) AppendAudio([]byte, bool) turn.EndOfTurnState { return turn.Incomplete }
+func (fakeTurn) SetSampleRate(int) {}
+func (fakeTurn) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return turn.Incomplete, nil
+}
+
 func (fakeTurn) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 1}, nil
 }
 func (fakeTurn) SpeechTriggered() bool      { return false }
-func (fakeTurn) Params() turn.Params        { return turn.DefaultParams() }
+func (fakeTurn) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (fakeTurn) UpdateVADStartSecs(float64) {}
 func (fakeTurn) Clear()                     {}
 func (fakeTurn) Cleanup() error             { return nil }

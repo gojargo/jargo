@@ -318,6 +318,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
+- **Breaking:** end-of-turn parameters are of the analyzer's own kind.
+  `turn.Params` is now the interface every analyzer's parameters satisfy by
+  embedding `turn.BaseParams`, and the smart-turn parameters are
+  `turn.SmartTurnParams`, so an analyzer with other parameters can publish them.
+  `Analyzer.Params()` returns a `turn.Params` (a `*turn.SmartTurnParams` for a
+  smart-turn analyzer) and `SpeechControlParamsFrame.TurnParams` is a
+  `turn.Params`: type-assert it to `*turn.SmartTurnParams` to read the fields.
+  Use `turn.DefaultSmartTurnParams()` (a pointer) for `turn.DefaultParams()`;
+  `turn.WithParams` and `turn.HTTPConfig.Params` take a `*turn.SmartTurnParams`.
+  The parameters cross a bus as `SmartTurnParams`.
+- **Breaking:** `vad.Analyzer.AnalyzeAudio` returns `(vad.State, error)`. An
+  analysis asked for before `SetSampleRate` has set a rate fails, where it spun
+  forever on a frame size of zero. The VAD controller returns the error from
+  `ProcessFrame`, so the processor hosting it (`vadproc.Processor`, the user
+  aggregator) reports it as an error frame. An analyzer of your own that
+  overrides `AnalyzeAudio` returns a nil error.
+- **Breaking:** `loudness.Volume` and `loudness.Tracker.Volume` return
+  `(float64, error)`. Audio shorter than a gating block fails with
+  `loudness.ErrAudioTooShort`, and a sample rate no meter measures at with
+  `loudness.ErrSampleRateOutOfRange`, where both read 0 as if silent. A tracker
+  whose measurement failed measures again at the next read. A voice activity
+  analysis whose volume cannot be measured fails with that error, and the RTVI
+  observer logs it and sends no audio level for that frame.
+- **Breaking:** `turns.StopStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, and `UserTurnController.Process` and
+  `ProcessFromHook` return an `error`. A stop strategy that fails a frame ends
+  its handling there: the stop strategies after it do not see the frame, and
+  the user turn processor or user aggregator running the strategies reports
+  the error as an error frame. `TurnAnalyzerStop` returns the error of an
+  end-of-turn analysis that failed, where it dropped it and took the turn as
+  unfinished, arming the safety net all the same. A stop strategy of your own
+  returns a nil error.
+- **Breaking:** `turn.Analyzer.AppendAudio` returns `(turn.EndOfTurnState,
+  error)`. The smart-turn analyzers refuse a chunk that is not a whole number
+  of 16-bit samples, where they dropped its last byte, and fail on silence
+  after speech before a sample rate is set, where they ended the turn at once.
+  `TurnAnalyzerStop` returns the error, so the processor running it reports it.
+  An analyzer of your own returns a nil error.
+- **Breaking:** `vad.Analyzer.SetParams` returns an `error`. Parameters set
+  before `SetSampleRate` has set a rate are kept but fail, since nothing can be
+  sized from them yet; they were taken silently. The VAD controller returns the
+  error from `ProcessFrame` on a `VADParamsUpdateFrame` and does not report the
+  parameters. An analyzer of your own that overrides `SetParams` returns a nil
+  error.
+- **Breaking:** `turns.StartStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, as a stop strategy's does. A start
+  strategy that fails a frame ends its handling there: the start strategies
+  after it and every stop strategy do not see the frame, and the processor
+  running the strategies reports the error. A start strategy of your own
+  returns a nil error.
 
 ### Fixed
 
@@ -458,6 +508,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An LLM span names the system instruction of a leading system message whose
   content is a list of parts, joining the text of its text parts with a space.
   It named none.
+- The log-mel feature tables are built once, safely, the first time features
+  are computed. Two end-of-turn analyses (or an analysis and the voice
+  classifier) whose first features overlapped could build them concurrently,
+  and one could read them before they were complete.
+- `turn.SmartTurnV3` keeps its model session for as long as the analyzer
+  lives. Cleaning it up (which a turn strategy does whenever the strategies are
+  updated) closed the session, so the next turn waited for the model to load
+  again, and a prediction still running when the cleanup came could fail on the
+  closed session. The session is now released when the analyzer is garbage
+  collected. The predictions of one smart-turn analyzer run one at a time, in
+  the order they were asked for.
+- A smart-turn `MaxDurationSecs` of zero keeps the whole segment. It dropped
+  all of it, so the model scored 8 seconds of padding.
+- The smart-turn analyzers log their decisions: at debug, a turn the
+  stop-seconds safety net ended, the result of every analysis and the model
+  loading; at the level below debug, each prediction, its probability and how
+  long it took, and a segment skipped for being empty.
+- A voice activity detector rounds the start and stop windows to a whole
+  number of frames half to even. A window exactly half way between two counts
+  rounded up, so with Silero's 32 ms frames a 0.4 s stop window confirmed after
+  13 frames (416 ms) instead of 12 (384 ms), and 0.08 s after 3 instead of 2.
+- The analyses of one voice activity analyzer run one at a time, in the order
+  they were asked for. Two callers sharing an analyzer (two controllers, or two
+  sessions) analyzed at once, reading and writing the same buffered audio,
+  detection state, volume window and model state.
+- Silero logs, as an error, every window it fails to score, and checks each
+  window before running the model on it: the rate must be 8000 or 16000 Hz and
+  the window 256 or 512 samples to match. A failed inference read as silence
+  with nothing in the logs, and an analyzer built `WithSampleRate` at a rate the
+  model does not run at fed the model that rate. Such a window now scores 0.
+- The VAD controller takes a chunk as arrived before analyzing it, and weighs
+  the verdict against the speaking state from before the analysis. The audio
+  idle watch could end the speech while a chunk that arrived just in time was
+  still being analyzed, and the chunk then started it again: a stop and a start
+  the user never made.
+- The VAD controller starts the audio idle clock when it is set up, rather
+  than each time it is started, so starting it again does not reset the clock.
+- A turn strategy failing the frame that runs the user turn's inference is no
+  longer let go by the user aggregator. In the turn controller's hooks it is
+  logged at error as an uncaught failure of that event handler, which goes no
+  further (no `on_user_turn_message_added`, no `on_user_turn_inference_triggered`).
+  At the end of the session it is returned from `ProcessFrame` and reported as
+  an error frame; the controllers are then not stopped, and a `CancelFrame` is
+  not forwarded. In speech-to-speech mode the deferred write logs it as its task
+  failing, and the write at the end of a response returns it from the assistant
+  aggregator.
 
 ### Added
 
@@ -545,6 +641,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.
+- `turn.BaseSmartTurn` is public: an end-of-turn analyzer of your own embeds it
+  (`turn.NewBaseSmartTurn`) and supplies only the model as a `turn.Predictor`
+  (or a `turn.PredictorFunc`), and inherits the audio buffering, the pre-speech
+  window, the stop-seconds safety net, the segment cap and the metrics. A
+  predictor that returns `turn.ErrSmartTurnTimeout` has the turn reported
+  complete, with no metrics.
+- An end-of-turn analyzer can be fixed to a sample rate of its own, which then
+  overrides the pipeline's: `turn.NewBase(rate)` for an analyzer of your own,
+  `turn.WithSampleRate` for `turn.NewSmartTurnV3`, and `SampleRate` in
+  `turn.SmartTurnConfig` and `turn.HTTPConfig`.
+- `turn.NewSmartTurnV3` takes `turn.WithModelPath`, which loads a compatible
+  ONNX model from a file instead of the built-in smart-turn-v3.2-cpu one;
+  `turn.WithCPUCount`, the number of threads the model runs on (1 by default);
+  and `turn.WithLogData`, which writes every analyzed segment to a WAV file
+  under `smart_turn_audio_log` in the working directory, named for the time and
+  the prediction. The audio log is an option rather than an environment
+  variable, since library packages read none.
 
 ### Deprecated
 

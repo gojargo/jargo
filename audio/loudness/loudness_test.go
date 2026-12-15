@@ -2,8 +2,10 @@ package loudness_test
 
 import (
 	"encoding/binary"
+	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/audio/loudness"
@@ -122,6 +124,16 @@ func referenceSignal(c referenceCase) []byte {
 	return pcmOf(s)
 }
 
+// volume measures pcm, failing the test on an error.
+func volume(t *testing.T, pcm []byte, rate int) float64 {
+	t.Helper()
+	v, err := loudness.Volume(pcm, rate)
+	if err != nil {
+		t.Fatalf("Volume: %v", err)
+	}
+	return v
+}
+
 func pcmOf(samples []int16) []byte {
 	pcm := make([]byte, len(samples)*2)
 	for i, s := range samples {
@@ -138,7 +150,7 @@ func caseName(c referenceCase) string {
 func TestVolumeMatchesReference(t *testing.T) {
 	for _, c := range referenceCases {
 		t.Run(caseName(c), func(t *testing.T) {
-			got := loudness.Volume(referenceSignal(c), c.rate)
+			got := volume(t, referenceSignal(c), c.rate)
 			if math.Abs(got-c.want) > 1e-12 {
 				t.Errorf("Volume() = %.15f, want %.15f (reference)", got, c.want)
 			}
@@ -186,19 +198,24 @@ func TestMeterChunkedMatchesWhole(t *testing.T) {
 	}
 }
 
-// Audio shorter than a gating block is not a measurement, and reads 0.
-func TestVolumeOfLessThanAGatingBlockIsZero(t *testing.T) {
+// Audio shorter than a gating block is not a measurement, and fails.
+func TestVolumeOfLessThanAGatingBlockFails(t *testing.T) {
 	const rate = 16000
-	if got := loudness.Volume(pcmOf(lcgNoise(rate*4/10-1, 20000, 1)), rate); got != 0 {
-		t.Errorf("Volume() of 400 ms less a sample = %v, want 0", got)
+	_, err := loudness.Volume(pcmOf(lcgNoise(rate*4/10-2, 20000, 1)), rate)
+	if !errors.Is(err, loudness.ErrAudioTooShort) {
+		t.Fatalf("Volume() of 400 ms less two samples err = %v, want %v", err, loudness.ErrAudioTooShort)
+	}
+	if want := "need at least 400.000000 ms, got 399.875000 ms"; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %q, want it to say %q", err, want)
 	}
 }
 
-// A sample rate the meter cannot measure at reads 0 rather than a number.
-func TestVolumeAtAnUnsupportedRateIsZero(t *testing.T) {
+// A sample rate the meter cannot measure at fails rather than reading a number.
+func TestVolumeAtAnUnsupportedRateFails(t *testing.T) {
 	for _, rate := range []int{0, 15, 2822401} {
-		if got := loudness.Volume(pcmOf(lcgNoise(8000, 20000, 1)), rate); got != 0 {
-			t.Errorf("Volume() at %d Hz = %v, want 0", rate, got)
+		_, err := loudness.Volume(pcmOf(lcgNoise(8000, 20000, 1)), rate)
+		if !errors.Is(err, loudness.ErrSampleRateOutOfRange) {
+			t.Errorf("Volume() at %d Hz err = %v, want %v", rate, err, loudness.ErrSampleRateOutOfRange)
 		}
 		if m := loudness.NewMeter(rate); m != nil {
 			t.Errorf("NewMeter(%d) = %v, want nil", rate, m)
@@ -221,9 +238,9 @@ func sine(rate, freq, amp int) []byte {
 // reads quieter than up where speech sits.
 func TestVolumeIsWeightedNotRaw(t *testing.T) {
 	const rate, amp = 16000, 3000
-	low := loudness.Volume(sine(rate, 30, amp), rate)
-	speech := loudness.Volume(sine(rate, 440, amp), rate)
-	high := loudness.Volume(sine(rate, 3000, amp), rate)
+	low := volume(t, sine(rate, 30, amp), rate)
+	speech := volume(t, sine(rate, 440, amp), rate)
+	high := volume(t, sine(rate, 3000, amp), rate)
 
 	if !(low < speech && speech < high) {
 		t.Errorf("volumes at one amplitude: 30Hz=%.4f 440Hz=%.4f 3kHz=%.4f, want increasing", low, speech, high)

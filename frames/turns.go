@@ -249,13 +249,14 @@ type SpeechControlParamsFrame struct {
 	BaseSystemFrame
 	// VADParams are the voice-activity parameters in force, or nil.
 	VADParams *vad.Params
-	// TurnParams are the end-of-turn parameters in force, or nil.
-	TurnParams *turn.Params
+	// TurnParams are the end-of-turn parameters in force, of the analyzer's own
+	// kind (a *turn.SmartTurnParams for a smart-turn analyzer), or nil.
+	TurnParams turn.Params
 }
 
 // NewSpeechControlParamsFrame builds a SpeechControlParamsFrame. Either set may
 // be nil.
-func NewSpeechControlParamsFrame(vadParams *vad.Params, turnParams *turn.Params) *SpeechControlParamsFrame {
+func NewSpeechControlParamsFrame(vadParams *vad.Params, turnParams turn.Params) *SpeechControlParamsFrame {
 	return &SpeechControlParamsFrame{
 		BaseSystemFrame: NewBaseSystemFrame("SpeechControlParamsFrame"),
 		VADParams:       vadParams,

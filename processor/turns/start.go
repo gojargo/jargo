@@ -36,11 +36,11 @@ func NewVADStart() *VADStart {
 func (s *VADStart) RequiresVAD() bool { return true }
 
 // Process reports the user started on a VAD speech-start.
-func (s *VADStart) Process(f frames.Frame) ProcessFrameResult {
+func (s *VADStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if _, ok := f.(*frames.VADUserStartedSpeakingFrame); ok {
 		s.ReportStarted()
 	}
-	return Continue
+	return Continue, nil
 }
 
 // TranscriptionStartConfig configures a TranscriptionStart strategy.
@@ -63,7 +63,7 @@ func NewTranscriptionStart(cfg TranscriptionStartConfig) *TranscriptionStart {
 }
 
 // Process reports the user started on a transcript.
-func (s *TranscriptionStart) Process(f frames.Frame) ProcessFrameResult {
+func (s *TranscriptionStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch f.(type) {
 	case *frames.TranscriptionFrame:
 		s.ReportStarted()
@@ -72,7 +72,7 @@ func (s *TranscriptionStart) Process(f frames.Frame) ProcessFrameResult {
 			s.ReportStarted()
 		}
 	}
-	return Continue
+	return Continue, nil
 }
 
 // MinWordsStartConfig configures a MinWordsStart strategy.
@@ -109,7 +109,7 @@ func NewMinWordsStart(cfg MinWordsStartConfig) *MinWordsStart {
 func (s *MinWordsStart) TurnStarted() { s.botSpeaking = false }
 
 // Process counts words and reports the user started once the threshold is met.
-func (s *MinWordsStart) Process(f frames.Frame) ProcessFrameResult {
+func (s *MinWordsStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.BotStartedSpeakingFrame:
 		s.botSpeaking = true
@@ -122,7 +122,7 @@ func (s *MinWordsStart) Process(f frames.Frame) ProcessFrameResult {
 			s.check(fr.Text)
 		}
 	}
-	return Continue
+	return Continue, nil
 }
 
 func (s *MinWordsStart) check(transcript string) {
@@ -258,27 +258,27 @@ var wakePunctuation = regexp.MustCompile(`[^\p{L}\p{N}_\s\p{Z}\x{85}\x{1C}-\x{1F
 // It returns Stop until the wake phrase is heard, which keeps the strategies
 // after this one in a StrategyModeFirst list from seeing the frame. That gating
 // is deprecated, along with ProcessFrameResult.
-func (s *WakePhraseStart) Process(f frames.Frame) ProcessFrameResult {
+func (s *WakePhraseStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if !s.awake {
-		return s.processIdle(f)
+		s.processIdle(f)
+		return Stop, nil
 	}
 	s.processAwake(f)
-	return Continue
+	return Continue, nil
 }
 
 // processIdle handles a frame while asleep. Only a final transcript is checked
 // for the phrase; one that does not match has its text dropped, so speech before
-// the wake phrase never reaches the conversation. Every frame returns Stop, for
-// a StrategyModeFirst list.
-func (s *WakePhraseStart) processIdle(f frames.Frame) ProcessFrameResult {
+// the wake phrase never reaches the conversation. Process returns Stop for
+// every frame it handles asleep, for a StrategyModeFirst list.
+func (s *WakePhraseStart) processIdle(f frames.Frame) {
 	if fr, ok := f.(*frames.TranscriptionFrame); ok {
 		if s.checkWakePhrase(fr.Text) {
 			s.ReportStarted()
-			return Stop
+			return
 		}
 		s.TriggerResetAggregation()
 	}
-	return Stop
 }
 
 // processAwake handles a frame while awake: it starts a turn when the user
@@ -460,7 +460,7 @@ func NewExternalStart(cfg ExternalStartConfig) *ExternalStart {
 func (s *ExternalStart) ResolvesProposedTurnStartFrames() bool { return true }
 
 // Process resolves a proposal, or adopts a turn start decided elsewhere.
-func (s *ExternalStart) Process(f frames.Frame) ProcessFrameResult {
+func (s *ExternalStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch f.(type) {
 	case *frames.ProposedUserStartedSpeakingFrame:
 		slog.Debug("turns: resolving a proposed user turn start")
@@ -474,5 +474,5 @@ func (s *ExternalStart) Process(f frames.Frame) ProcessFrameResult {
 			EnableUserSpeakingFrames: &off,
 		})
 	}
-	return Continue
+	return Continue, nil
 }

@@ -1,10 +1,13 @@
 package vad
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/internal/onnxrt"
@@ -360,5 +363,120 @@ func TestSileroKeepsTheSampleRateItWasBuiltFor(t *testing.T) {
 	}
 	if len(s.context) != 32 {
 		t.Errorf("context = %d samples, want 32", len(s.context))
+	}
+}
+
+// TestSileroStopWindowOfAHalfFrameRoundsToEven checks a 0.4 s stop window,
+// which is 12.5 of Silero's 32 ms frames, confirms after 12 frames (384 ms) at
+// either rate.
+func TestSileroStopWindowOfAHalfFrameRoundsToEven(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	for _, rate := range []int{16000, 8000} {
+		params := DefaultParams()
+		params.StopSecs = 0.4
+		s, err := NewSilero(WithParams(params))
+		if err != nil {
+			t.Fatalf("NewSilero: %v", err)
+		}
+		if err := s.SetSampleRate(rate); err != nil {
+			t.Fatal(err)
+		}
+		if s.stopFrames != 12 {
+			t.Errorf("at %d Hz a 0.4 s stop window is %d frames, want 12", rate, s.stopFrames)
+		}
+		_ = s.Close()
+	}
+}
+
+// captureErrors routes error logs to a buffer for the rest of the test.
+func captureErrors(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &buf
+}
+
+// TestValidateModelInput checks the frames the model is refused: a rate it
+// does not run at, too few samples for the rate, and a window of the wrong
+// length.
+func TestValidateModelInput(t *testing.T) {
+	cases := []struct {
+		samples, rate int
+		want          error
+	}{
+		{512, 16000, nil},
+		{256, 8000, nil},
+		{256, 44100, errModelSampleRate},
+		{512, 24000, errModelSampleRate},
+		{0, 16000, errChunkTooShort},
+		{256, 16000, errChunkTooShort},
+		{320, 8000, errModelWindowLength},
+		{1024, 16000, errModelWindowLength},
+	}
+	for _, c := range cases {
+		err := validateModelInput(make([]float32, c.samples), c.rate)
+		if !errors.Is(err, c.want) || (c.want == nil) != (err == nil) {
+			t.Errorf("%d samples at %d Hz: err = %v, want %v", c.samples, c.rate, err, c.want)
+		}
+	}
+}
+
+// TestSileroAtARateTheModelDoesNotRunAtScoresZero checks an analyzer built for
+// a rate the model does not run at scores every window 0 and logs why, rather
+// than running the model at that rate.
+func TestSileroAtARateTheModelDoesNotRunAtScoresZero(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	logs := captureErrors(t)
+	s, err := NewSilero(WithSampleRate(44100))
+	if err != nil {
+		t.Fatalf("NewSilero: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := s.VoiceConfidence(speechFrames(t, 1)[0][:256*2]); got != 0 {
+		t.Errorf("confidence = %v, want 0", got)
+	}
+	if !strings.Contains(logs.String(), "Error analyzing audio with Silero VAD") {
+		t.Errorf("logs = %q, want the failed analysis logged", logs.String())
+	}
+	if s.windowsSinceReset != 0 {
+		t.Errorf("windows since reset = %d, want a failed window left uncounted", s.windowsSinceReset)
+	}
+}
+
+// TestSileroLogsAFrameOfTheWrongLength checks a frame the model cannot score
+// is logged as an error and scores 0, leaving the input context alone.
+func TestSileroLogsAFrameOfTheWrongLength(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	logs := captureErrors(t)
+	s, err := NewSilero()
+	if err != nil {
+		t.Fatalf("NewSilero: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.SetSampleRate(16000); err != nil {
+		t.Fatal(err)
+	}
+	s.context[0] = 0.5
+
+	if got := s.VoiceConfidence(make([]byte, 600*2)); got != 0 {
+		t.Errorf("confidence = %v, want 0", got)
+	}
+	if !strings.Contains(logs.String(), "provided number of samples is 600") {
+		t.Errorf("logs = %q, want the frame length logged", logs.String())
+	}
+	if s.context[0] != 0.5 {
+		t.Errorf("context[0] = %v, want the context left alone", s.context[0])
 	}
 }

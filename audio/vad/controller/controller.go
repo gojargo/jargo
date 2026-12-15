@@ -124,13 +124,17 @@ func (c *Controller) Params() vad.Params { return c.analyzer.Params() }
 
 // ProcessFrame drives the detector from one frame. It acts on incoming audio and
 // on a request to change the parameters; anything else it ignores. Its owner
-// starts and stops it around the session with Start and Stop.
+// starts and stops it around the session with Start and Stop. It returns the
+// error of an analysis that failed, with nothing reported for that audio, and
+// of parameters the detector could not take, which are then not reported.
 func (c *Controller) ProcessFrame(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case frames.InputAudioFrame:
-		c.handleAudio(ctx, fr.AudioData())
+		return c.handleAudio(ctx, fr.AudioData())
 	case *frames.VADParamsUpdateFrame:
-		c.analyzer.SetParams(fr.Params)
+		if err := c.analyzer.SetParams(fr.Params); err != nil {
+			return err
+		}
 		c.ReportParams(ctx)
 	}
 	return nil
@@ -188,7 +192,8 @@ func (c *Controller) ReportParams(ctx context.Context) {
 
 // Setup sets the detector to the pipeline's input rate, which is known from the
 // moment the controller is set up, and keeps the task manager the audio idle
-// task is created with.
+// task is created with. The audio idle watch counts from here until the first
+// audio arrives.
 //
 // The detector analyzes the input audio as it arrives, at the input rate. One
 // that does not support that rate (Silero takes only 8000 and 16000 Hz) fails
@@ -196,20 +201,33 @@ func (c *Controller) ReportParams(ctx context.Context) {
 func (c *Controller) Setup(s processor.Setup) error {
 	c.mu.Lock()
 	c.taskManager = s.TaskManager
+	c.lastAudioAt = time.Now()
 	c.mu.Unlock()
 	return c.analyzer.SetSampleRate(s.AudioInSampleRate)
 }
 
 // handleAudio runs detection over one chunk and reports what it heard.
-func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
-	state := c.analyzer.AnalyzeAudio(f.Audio)
+//
+// The audio is stamped as arrived before it is analyzed, so the idle watch does
+// not take the audio to have stopped while a chunk is still being analyzed. The
+// verdict is weighed against the speaking state from before the analysis.
+func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) error {
+	c.mu.Lock()
+	c.lastAudioAt = time.Now()
+	wasSpeaking := c.speaking
+	c.mu.Unlock()
+
+	state, err := c.analyzer.AnalyzeAudio(f.Audio)
+	if err != nil {
+		return err
+	}
 
 	now := time.Now()
 
 	c.mu.Lock()
-	c.lastAudioAt = now
-	started := state == vad.StateSpeaking && !c.speaking
-	stopped := state == vad.StateQuiet && c.speaking
+	started := state == vad.StateSpeaking && !wasSpeaking
+	stopped := state == vad.StateQuiet && wasSpeaking
+	c.speaking = wasSpeaking
 	switch {
 	case started:
 		c.speaking = true
@@ -238,6 +256,7 @@ func (c *Controller) handleAudio(ctx context.Context, f *frames.AudioRawData) {
 	if activityDue && c.handlers.OnSpeechActivity != nil {
 		c.handlers.OnSpeechActivity(ctx)
 	}
+	return nil
 }
 
 // createAudioIdleTask starts the audio idle task, unless it is turned off or
@@ -251,7 +270,6 @@ func (c *Controller) createAudioIdleTask(ctx context.Context) {
 	if c.audioIdleTask != nil {
 		return
 	}
-	c.lastAudioAt = time.Now()
 	// Detached from the frame's context, which does not outlive the frame.
 	c.audioIdleTask = c.taskManager.CreateTask(context.WithoutCancel(ctx),
 		"VADController::audio_idle_handler", c.audioIdleHandler)

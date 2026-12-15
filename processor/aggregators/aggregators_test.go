@@ -28,11 +28,11 @@ func newCompletionStop() *completionStop {
 
 func (s *completionStop) WaitsForInference() bool { return true }
 
-func (s *completionStop) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *completionStop) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	if _, ok := f.(*frames.UserTurnInferenceCompletedFrame); ok {
 		s.ReportStopped()
 	}
-	return turns.Continue
+	return turns.Continue, nil
 }
 
 // flushPipeline waits for the pipeline to settle, which includes the

@@ -93,11 +93,10 @@ func TestResampleToModelRatePassesThroughModelRate(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resampleToModelRate at %d: %v", rate, err)
 			}
-			if len(got) != len(in) {
-				t.Errorf("rate %d: got %d samples, want the input's %d", rate, len(got), len(in))
-			}
-			if len(got) > 0 && got[1] != in[1] {
-				t.Errorf("rate %d: the audio was altered", rate)
+			// The very slice comes back, not a copy, so the common path costs
+			// nothing.
+			if len(got) != len(in) || &got[0] != &in[0] {
+				t.Errorf("rate %d: got %d samples, want the input itself", rate, len(got))
 			}
 		}
 

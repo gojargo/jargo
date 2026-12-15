@@ -110,11 +110,11 @@ func newVADStopStrategy() *vadStopStrategy {
 	return s
 }
 
-func (s *vadStopStrategy) Process(f frames.Frame) ProcessFrameResult {
+func (s *vadStopStrategy) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if _, ok := f.(*frames.VADUserStoppedSpeakingFrame); ok {
 		s.ReportStopped()
 	}
-	return Continue
+	return Continue, nil
 }
 
 func said(text string, finalized bool) *frames.TranscriptionFrame {
@@ -597,9 +597,9 @@ func newClassifierController(
 }
 
 func (h *classifierControllerHarness) say(text string) {
-	h.c.Process(vadStarted())
-	h.c.Process(said(text, false))
-	h.c.Process(vadStopped())
+	processFrame(h.c, vadStarted())
+	processFrame(h.c, said(text, false))
+	processFrame(h.c, vadStopped())
 	time.Sleep(settle)
 }
 

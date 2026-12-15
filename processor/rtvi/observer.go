@@ -2,6 +2,7 @@ package rtvi
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -564,8 +565,15 @@ func (o *Observer) audioLevelMessageFor(f frames.Frame) (Message, bool, bool) {
 	if !lastSent.IsZero() && now.Sub(*lastSent) <= params.audioLevelPeriod() {
 		return Message{}, false, true
 	}
+	level, err := tracker.Volume()
+	if err != nil {
+		// The frame is given up on, as an observer that fails is: no level is
+		// sent, and one is due again with the next audio.
+		slog.Error("uncaught exception in observer", "observer", fmt.Sprintf("%T", o), "err", err)
+		return Message{}, false, true
+	}
 	*lastSent = now
-	return build(tracker.Volume()), true, true
+	return build(level), true, true
 }
 
 // onUnlessOff reads a category that is reported unless it was explicitly turned

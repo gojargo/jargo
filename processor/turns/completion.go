@@ -78,7 +78,7 @@ func (s *LLMTurnCompletionStop) Cleanup() { s.stopReprompt() }
 
 // Process configures the LLM on start, and follows the turn's inference and the
 // user.
-func (s *LLMTurnCompletionStop) Process(f frames.Frame) ProcessFrameResult {
+func (s *LLMTurnCompletionStop) Process(f frames.Frame) (ProcessFrameResult, error) {
 	switch fr := f.(type) {
 	case *frames.StartFrame:
 		s.configureLLM()
@@ -98,7 +98,7 @@ func (s *LLMTurnCompletionStop) Process(f frames.Frame) ProcessFrameResult {
 		s.awaited = nil
 		s.stopReprompt()
 	}
-	return Continue
+	return Continue, nil
 }
 
 // configureLLM installs the turn-completion extension over a settings update,

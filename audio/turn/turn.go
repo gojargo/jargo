@@ -9,7 +9,10 @@
 // the user's audio and asks it, when speech stops, whether the turn is over.
 package turn
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // EndOfTurnState is the result of end-of-turn analysis.
 type EndOfTurnState int
@@ -43,30 +46,21 @@ type MetricsData struct {
 	E2EProcessing time.Duration
 }
 
-// Default timing parameters, matching the Smart Turn defaults.
-const (
-	defaultStopSecs        = 3.0
-	defaultPreSpeechMs     = 500.0
-	defaultMaxDurationSecs = 8.0
-)
-
-// Params configures end-of-turn analysis.
-type Params struct {
-	// StopSecs is the silence duration that forces a turn complete even if the
-	// model has not fired, as a safety net.
-	StopSecs float64
-	// PreSpeechMs is how much audio before speech onset to include in the
-	// analyzed segment.
-	PreSpeechMs float64
-	// MaxDurationSecs caps the analyzed segment length; only the most recent
-	// audio is kept.
-	MaxDurationSecs float64
+// Params are the parameters an end-of-turn analyzer runs with. Each kind of
+// analyzer has parameters of its own (SmartTurnParams for the smart-turn
+// analyzers), and a type is turn parameters by embedding BaseParams, so an
+// analyzer written outside jargo can publish parameters of its own kind.
+type Params interface {
+	// turnParams is provided only by BaseParams.
+	turnParams()
 }
 
-// DefaultParams returns the default analysis parameters.
-func DefaultParams() Params {
-	return Params{StopSecs: defaultStopSecs, PreSpeechMs: defaultPreSpeechMs, MaxDurationSecs: defaultMaxDurationSecs}
-}
+// BaseParams is what the parameters of every end-of-turn analyzer embed. It
+// carries no parameters of its own.
+type BaseParams struct{}
+
+// turnParams makes a pointer to a type embedding BaseParams turn parameters.
+func (*BaseParams) turnParams() {}
 
 // Analyzer decides when a user's turn has ended. An analyzer is built by
 // embedding Base, which supplies the sample rate and the defaults for
@@ -82,8 +76,9 @@ type Analyzer interface {
 	SetSampleRate(sampleRate int)
 	// AppendAudio adds a chunk of the user's audio along with whether voice
 	// activity considers it speech. It returns Complete when a non-model
-	// condition (the silence safety net) ends the turn, otherwise Incomplete.
-	AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState
+	// condition (the silence safety net) ends the turn, otherwise Incomplete,
+	// and an error for audio it cannot take in.
+	AppendAudio(buffer []byte, isSpeech bool) (EndOfTurnState, error)
 	// SpeechTriggered reports whether the analyzer has heard speech since the
 	// turn began, which is what tells a turn that is under way from one that has
 	// not started. It stays true across a turn the analyzer judged unfinished,
@@ -96,15 +91,17 @@ type Analyzer interface {
 	// UpdateVADStartSecs informs the analyzer of the VAD start delay so it can
 	// align its pre-speech buffering.
 	UpdateVADStartSecs(secs float64)
-	// Params are the analysis parameters in force. They are published to the
+	// Params are the analysis parameters in force, of the analyzer's own kind
+	// (a *SmartTurnParams for a smart-turn analyzer). They are published to the
 	// pipeline when it starts, so a processor downstream can size its own
 	// behavior to them and clients and observers can mirror them.
 	Params() Params
 	// Clear resets the analyzer to its initial state.
 	Clear()
-	// Cleanup releases the resources the analyzer holds, a model session for
-	// example. The turn strategy driving the analyzer calls it when it is
-	// cleaned up itself.
+	// Cleanup releases the resources the analyzer acquires as it analyzes. The
+	// turn strategy driving the analyzer calls it when it is cleaned up itself.
+	// What the analyzer was built with (a model session, say) is kept for as
+	// long as the analyzer lives.
 	//
 	// The analyzer stays usable afterwards. Cleaning up is not only teardown: a
 	// turn strategy is cleaned up and set up again whenever the strategies are
@@ -115,10 +112,17 @@ type Analyzer interface {
 
 // Base is what every end-of-turn analyzer shares: the sample rate it runs at,
 // and the defaults for the methods an analyzer has no use for. Its zero value
-// is ready to use; embed it in an analyzer.
+// is ready to use and takes the rate the pipeline gives it; embed it in an
+// analyzer.
 type Base struct {
-	sampleRate int
+	initSampleRate int
+	sampleRate     int
 }
+
+// NewBase returns a Base fixed to the given sample rate in Hz, which then
+// overrides the rate the pipeline gives SetSampleRate. Zero takes the
+// pipeline's rate, as the zero Base does.
+func NewBase(sampleRate int) Base { return Base{initSampleRate: sampleRate} }
 
 // turnBase seals Analyzer: a type is an analyzer by embedding Base.
 func (*Base) turnBase() {}
@@ -127,12 +131,14 @@ func (*Base) turnBase() {}
 // called.
 func (b *Base) SampleRate() int { return b.sampleRate }
 
-// SetSampleRate sets the input sample rate in Hz.
-func (b *Base) SetSampleRate(sampleRate int) { b.sampleRate = sampleRate }
+// SetSampleRate sets the input sample rate in Hz: the rate the Base was fixed
+// to by NewBase if it was, the given one otherwise.
+func (b *Base) SetSampleRate(sampleRate int) { b.sampleRate = cmp.Or(b.initSampleRate, sampleRate) }
 
 // UpdateVADStartSecs does nothing: an analyzer that sizes its buffering to the
 // VAD start delay overrides it.
 func (*Base) UpdateVADStartSecs(float64) {}
 
-// Cleanup releases nothing: an analyzer holding a model session overrides it.
+// Cleanup releases nothing: an analyzer that acquires something as it analyzes
+// overrides it.
 func (*Base) Cleanup() error { return nil }

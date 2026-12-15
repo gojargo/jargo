@@ -2,6 +2,9 @@ package turn
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,20 +25,30 @@ type recordingPredictor struct {
 	calls    int
 }
 
-func (p *recordingPredictor) predictEndpoint(audio []float32) (bool, float64, error) {
+func (p *recordingPredictor) PredictEndpoint(audio []float32) (Prediction, error) {
 	p.captured = append([]float32(nil), audio...)
 	p.calls++
-	return true, 0.99, nil
+	return Prediction{Complete: true, Probability: 0.99}, nil
 }
 
 // newBufferTestBase builds a base analyzer on a recording predictor, at the test
 // sample rate.
-func newBufferTestBase(t *testing.T, params Params) (*smartTurnBase, *recordingPredictor) {
+func newBufferTestBase(t *testing.T, params *SmartTurnParams) (*BaseSmartTurn, *recordingPredictor) {
 	t.Helper()
 	p := &recordingPredictor{}
-	b := newSmartTurnBase(p, params)
+	b := NewBaseSmartTurn(p, SmartTurnConfig{Params: params})
 	b.SetSampleRate(bufferTestRate)
 	return b, p
+}
+
+// mustAppend appends audio to an analyzer, failing the test on an error.
+func mustAppend(t *testing.T, a Analyzer, pcm []byte, isSpeech bool) EndOfTurnState {
+	t.Helper()
+	state, err := a.AppendAudio(pcm, isSpeech)
+	if err != nil {
+		t.Fatalf("AppendAudio: %v", err)
+	}
+	return state
 }
 
 // pcmOf builds n samples of little-endian PCM all holding value, the wire format
@@ -54,14 +67,14 @@ func pcmOf(value int16, n int) []byte {
 // chunk on the way in.
 func TestSmartTurnBufferKeepsSamplesAsInt16(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, _ := newBufferTestBase(t, DefaultParams())
+		b, _ := newBufferTestBase(t, nil)
 
 		want := []int16{100, -200, 300, -400}
 		pcm := make([]byte, len(want)*2)
 		for i, s := range want {
 			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
 		}
-		b.AppendAudio(pcm, true)
+		mustAppend(t, b, pcm, true)
 
 		if len(b.buffer) != 1 {
 			t.Fatalf("buffered %d chunks, want 1", len(b.buffer))
@@ -84,11 +97,11 @@ func TestSmartTurnBufferKeepsSamplesAsInt16(t *testing.T) {
 // the exact value to keep it that way.
 func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		const level = 16000
 		for range 4 {
-			b.AppendAudio(pcmOf(level, chunkSamples), true)
+			mustAppend(t, b, pcmOf(level, chunkSamples), true)
 		}
 
 		if _, _, err := b.processSpeechSegment(); err != nil {
@@ -119,12 +132,12 @@ func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A short window, so the trim can be observed without a slow test.
-		params := Params{PreSpeechMs: 50, StopSecs: 0.05, MaxDurationSecs: 0.1}
+		params := &SmartTurnParams{PreSpeechMs: 50, StopSecs: 0.05, MaxDurationSecs: 0.1}
 		b, _ := newBufferTestBase(t, params)
 
 		const appends = 30
 		for range appends {
-			b.AppendAudio(pcmOf(0, chunkSamples), false)
+			mustAppend(t, b, pcmOf(0, chunkSamples), false)
 			// The trim is by arrival time, so the chunks have to arrive apart.
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -145,12 +158,12 @@ func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
 // ends a turn that is no longer running, in the middle of the bot's reply.
 func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		params := DefaultParams()
+		params := DefaultSmartTurnParams()
 		params.StopSecs = 0.2
 		b, _ := newBufferTestBase(t, params)
 
 		for range 4 {
-			b.AppendAudio(pcmOf(16000, chunkSamples), true)
+			mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 		}
 		if !b.SpeechTriggered() {
 			t.Fatal("four chunks of speech did not open a turn")
@@ -164,7 +177,7 @@ func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 		// 30 chunks is 600 ms, three times the safety net. None of it belongs to a
 		// turn, so none of it may end one.
 		for i := range 30 {
-			if state := b.AppendAudio(pcmOf(0, chunkSamples), false); state != Incomplete {
+			if state, _ := b.AppendAudio(pcmOf(0, chunkSamples), false); state != Incomplete {
 				t.Fatalf("silence chunk %d after the clear reported %v, want incomplete: "+
 					"the stale silence timer fired a turn that was already over", i, state)
 			}
@@ -178,19 +191,19 @@ func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 // utterance spliced together from two different turns.
 func TestSmartTurnClearDropsAudioFromTheEndedTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		const (
 			ended = 1000
 			next  = 2000
 		)
 		for range 4 {
-			b.AppendAudio(pcmOf(ended, chunkSamples), true)
+			mustAppend(t, b, pcmOf(ended, chunkSamples), true)
 		}
 		b.Clear()
 
 		for range 4 {
-			b.AppendAudio(pcmOf(next, chunkSamples), true)
+			mustAppend(t, b, pcmOf(next, chunkSamples), true)
 		}
 		if _, _, err := b.processSpeechSegment(); err != nil {
 			t.Fatalf("process segment: %v", err)
@@ -215,18 +228,18 @@ func TestSmartTurnClearDropsAudioFromTheEndedTurn(t *testing.T) {
 // and clears the analyzer behind it.
 func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		params := DefaultParams()
+		params := DefaultSmartTurnParams()
 		params.StopSecs = 0.2
 		b, p := newBufferTestBase(t, params)
 
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		// 20 ms per chunk, so the tenth crosses the 200 ms net.
 		var state EndOfTurnState
 		appended := 0
 		for range 20 {
 			appended++
-			state = b.AppendAudio(pcmOf(0, chunkSamples), false)
+			state, _ = b.AppendAudio(pcmOf(0, chunkSamples), false)
 			if state == Complete {
 				break
 			}
@@ -264,7 +277,7 @@ func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 // prediction and no metrics.
 func TestSmartTurnWithoutAudioReportsNoMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if err != nil {
@@ -282,8 +295,8 @@ func TestSmartTurnWithoutAudioReportsNoMetrics(t *testing.T) {
 // A prediction the model made comes back with its metrics.
 func TestSmartTurnReportsThePredictionMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, _ := newBufferTestBase(t, DefaultParams())
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		b, _ := newBufferTestBase(t, nil)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if err != nil {
@@ -299,4 +312,175 @@ func TestSmartTurnReportsThePredictionMetrics(t *testing.T) {
 			t.Errorf("metrics = %+v, want BaseSmartTurn, complete, probability 0.99", metrics)
 		}
 	})
+}
+
+// A predictor that could not predict in time ends the turn, as the stop-seconds
+// safety net would, and reports no metrics since nothing was predicted.
+func TestSmartTurnTimeoutCompletesTheTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := NewBaseSmartTurn(PredictorFunc(func([]float32) (Prediction, error) {
+			return Prediction{}, fmt.Errorf("request exceeded 3 seconds: %w", ErrSmartTurnTimeout)
+		}), SmartTurnConfig{})
+		b.SetSampleRate(bufferTestRate)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
+
+		state, metrics, err := b.AnalyzeEndOfTurn()
+		if err != nil {
+			t.Fatalf("AnalyzeEndOfTurn: %v", err)
+		}
+		if state != Complete || metrics != nil {
+			t.Errorf("AnalyzeEndOfTurn = (%v, %+v), want (complete, no metrics)", state, metrics)
+		}
+		if b.SpeechTriggered() || len(b.buffer) != 0 {
+			t.Error("the completed turn left the analyzer holding state from it")
+		}
+	})
+}
+
+// errModelFailed is a predictor failure other than a timeout.
+var errModelFailed = errors.New("model failed")
+
+// Any other failure of the predictor is the caller's to handle, and leaves the
+// turn open.
+func TestSmartTurnPredictorErrorIsReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errModelFailed
+		b := NewBaseSmartTurn(PredictorFunc(func([]float32) (Prediction, error) {
+			return Prediction{}, boom
+		}), SmartTurnConfig{})
+		b.SetSampleRate(bufferTestRate)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
+
+		state, metrics, err := b.AnalyzeEndOfTurn()
+		if !errors.Is(err, boom) {
+			t.Fatalf("AnalyzeEndOfTurn error = %v, want %v", err, boom)
+		}
+		if state != Incomplete || metrics != nil {
+			t.Errorf("AnalyzeEndOfTurn = (%v, %+v), want (incomplete, no metrics)", state, metrics)
+		}
+		if !b.SpeechTriggered() {
+			t.Error("a failed prediction closed the turn")
+		}
+	})
+}
+
+// blockingPredictor holds every prediction until it is released, and records
+// how many ran at once.
+type blockingPredictor struct {
+	mu      sync.Mutex
+	running int
+	most    int
+	release chan struct{}
+}
+
+func (p *blockingPredictor) PredictEndpoint([]float32) (Prediction, error) {
+	p.mu.Lock()
+	p.running++
+	p.most = max(p.most, p.running)
+	p.mu.Unlock()
+	<-p.release
+	p.mu.Lock()
+	p.running--
+	p.mu.Unlock()
+	return Prediction{}, nil
+}
+
+// The predictions of one analyzer run one at a time: a prediction asked for
+// while another runs waits for it.
+func TestSmartTurnPredictionsDoNotOverlap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &blockingPredictor{release: make(chan struct{})}
+		b := NewBaseSmartTurn(p, SmartTurnConfig{})
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { _, _, _ = b.predict(make([]float32, 16)) })
+		}
+		synctest.Wait()
+		p.mu.Lock()
+		running := p.running
+		p.mu.Unlock()
+		if running != 1 {
+			t.Errorf("%d predictions are running at once, want 1", running)
+		}
+
+		p.release <- struct{}{}
+		p.release <- struct{}{}
+		wg.Wait()
+		if p.most != 1 {
+			t.Errorf("up to %d predictions ran at once, want 1", p.most)
+		}
+	})
+}
+
+// A segment cap of zero keeps the whole segment rather than none of it.
+func TestSmartTurnZeroMaxDurationKeepsTheSegment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultSmartTurnParams()
+		params.MaxDurationSecs = 0
+		b, p := newBufferTestBase(t, params)
+		for range 4 {
+			mustAppend(t, b, pcmOf(16000, chunkSamples), true)
+		}
+
+		if _, _, err := b.processSpeechSegment(); err != nil {
+			t.Fatalf("process segment: %v", err)
+		}
+		if len(p.captured) != 4*chunkSamples {
+			t.Errorf("the model saw %d samples, want the whole %d", len(p.captured), 4*chunkSamples)
+		}
+	})
+}
+
+// A segment longer than the cap is cut to its most recent audio.
+func TestSmartTurnMaxDurationKeepsTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultSmartTurnParams()
+		params.MaxDurationSecs = 0.04 // two chunks
+		b, p := newBufferTestBase(t, params)
+		for i := range 4 {
+			mustAppend(t, b, pcmOf(int16(1000*(i+1)), chunkSamples), true)
+		}
+
+		if _, _, err := b.processSpeechSegment(); err != nil {
+			t.Fatalf("process segment: %v", err)
+		}
+		if len(p.captured) != 2*chunkSamples {
+			t.Fatalf("the model saw %d samples, want %d", len(p.captured), 2*chunkSamples)
+		}
+		if first := p.captured[0]; first != float32(3000)/32768 {
+			t.Errorf("the segment starts with %v, want the third chunk's %v", first, float32(3000)/32768)
+		}
+	})
+}
+
+// TestSmartTurnRejectsAPartialSample checks a chunk that is not a whole number
+// of 16-bit samples fails rather than losing its last byte, and is not
+// buffered.
+func TestSmartTurnRejectsAPartialSample(t *testing.T) {
+	b, _ := newBufferTestBase(t, nil)
+	if _, err := b.AppendAudio(make([]byte, 641), true); !errors.Is(err, errPartialSample) {
+		t.Fatalf("AppendAudio err = %v, want %v", err, errPartialSample)
+	}
+	if len(b.buffer) != 0 || b.speechTriggered {
+		t.Errorf("buffered %d chunks, speech triggered %v: want the chunk refused whole",
+			len(b.buffer), b.speechTriggered)
+	}
+}
+
+// TestSmartTurnSilenceBeforeTheSampleRateFails checks silence after speech
+// fails before a sample rate is set, since its length cannot be counted,
+// rather than ending the turn at once.
+func TestSmartTurnSilenceBeforeTheSampleRateFails(t *testing.T) {
+	b := NewBaseSmartTurn(&recordingPredictor{}, SmartTurnConfig{})
+	if _, err := b.AppendAudio(pcmOf(16000, 320), true); err != nil {
+		t.Fatalf("AppendAudio(speech): %v", err)
+	}
+	state, err := b.AppendAudio(pcmOf(0, 320), false)
+	if !errors.Is(err, errNoSampleRate) {
+		t.Fatalf("AppendAudio(silence) err = %v, want %v", err, errNoSampleRate)
+	}
+	if state != Incomplete {
+		t.Errorf("state = %v, want incomplete", state)
+	}
 }

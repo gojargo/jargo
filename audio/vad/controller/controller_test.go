@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/vad"
@@ -35,6 +36,10 @@ type mockAnalyzer struct {
 	accept int
 	// analyzed is how many bytes of audio have reached the detector in total.
 	analyzed int
+	// err is what the analysis fails with, nil for one that succeeds.
+	err error
+	// delay is how long an analysis takes.
+	delay time.Duration
 }
 
 func newMockAnalyzer() *mockAnalyzer {
@@ -58,11 +63,15 @@ func (m *mockAnalyzer) SetSampleRate(rate int) error {
 	return nil
 }
 
-func (m *mockAnalyzer) AnalyzeAudio(buffer []byte) vad.State {
+func (m *mockAnalyzer) AnalyzeAudio(buffer []byte) (vad.State, error) {
+	m.mu.Lock()
+	delay := m.delay
+	m.mu.Unlock()
+	time.Sleep(delay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.analyzed += len(buffer)
-	return m.next
+	return m.next, m.err
 }
 
 func (m *mockAnalyzer) Params() vad.Params {
@@ -71,10 +80,11 @@ func (m *mockAnalyzer) Params() vad.Params {
 	return m.params
 }
 
-func (m *mockAnalyzer) SetParams(p vad.Params) {
+func (m *mockAnalyzer) SetParams(p vad.Params) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.params = p
+	return m.err
 }
 
 func (m *mockAnalyzer) Reset() {}
@@ -531,5 +541,85 @@ func TestControllerLeavesQuietAloneWhenAudioStops(t *testing.T) {
 
 	if _, stopped, _ := r.counts(); stopped != 0 {
 		t.Errorf("a quiet line reported speech stopping %d times, want 0", stopped)
+	}
+}
+
+// errAnalysis stands in for a detector failing to analyze a chunk.
+var errAnalysis = errors.New("analysis failed")
+
+// TestControllerReturnsAFailedAnalysis checks an analysis that fails is
+// returned from ProcessFrame, for the processor hosting the controller to
+// report, and that nothing is reported for the audio it failed on.
+func TestControllerReturnsAFailedAnalysis(t *testing.T) {
+	a := newMockAnalyzer()
+	r := newRecorder()
+	c := newTestController(t, a, r, controller.Config{})
+
+	a.setNextState(vad.StateSpeaking)
+	a.mu.Lock()
+	a.err = errAnalysis
+	a.mu.Unlock()
+	if err := c.ProcessFrame(context.Background(), audioChunk()); !errors.Is(err, errAnalysis) {
+		t.Fatalf("ProcessFrame err = %v, want %v", err, errAnalysis)
+	}
+	if started, _, activity := r.counts(); started != 0 || activity != 0 {
+		t.Errorf("a failed analysis reported %d starts and %d activity, want none", started, activity)
+	}
+}
+
+// TestControllerKeepsSpeechWhileAChunkIsAnalyzed checks the audio idle watch
+// does not end the speech while a chunk that arrived in time is still being
+// analyzed: the chunk counts as audio from when it arrived, not from when its
+// analysis returned.
+func TestControllerKeepsSpeechWhileAChunkIsAnalyzed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newMockAnalyzer()
+		r := newRecorder()
+		c := newTestController(t, a, r, controller.Config{AudioIdleTimeout: new(idleTimeoutTest)})
+		ctx := context.Background()
+
+		a.setNextState(vad.StateSpeaking)
+		if err := c.ProcessFrame(ctx, audioChunk()); err != nil {
+			t.Fatalf("process speech: %v", err)
+		}
+
+		// The next chunk arrives just inside the idle timeout, and its analysis
+		// runs past the point the timeout would have ended the speech.
+		time.Sleep(idleTimeoutTest * 9 / 10)
+		a.mu.Lock()
+		a.delay = idleTimeoutTest / 2
+		a.mu.Unlock()
+		if err := c.ProcessFrame(ctx, audioChunk()); err != nil {
+			t.Fatalf("process speech: %v", err)
+		}
+
+		if started, stopped, _ := r.counts(); started != 1 || stopped != 0 {
+			t.Errorf("speech started %d and stopped %d times, want 1 and 0", started, stopped)
+		}
+		c.Stop()
+	})
+}
+
+// TestControllerReturnsParamsTheDetectorRefuses checks a parameter update the
+// detector fails on is returned from ProcessFrame and not reported.
+func TestControllerReturnsParamsTheDetectorRefuses(t *testing.T) {
+	a := newMockAnalyzer()
+	r := newRecorder()
+	c := newTestController(t, a, r, controller.Config{})
+	r.mu.Lock()
+	reported := len(r.broadcast)
+	r.mu.Unlock()
+
+	a.mu.Lock()
+	a.err = errAnalysis
+	a.mu.Unlock()
+	err := c.ProcessFrame(context.Background(), frames.NewVADParamsUpdateFrame(vad.DefaultParams()))
+	if !errors.Is(err, errAnalysis) {
+		t.Fatalf("ProcessFrame err = %v, want %v", err, errAnalysis)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.broadcast) != reported {
+		t.Errorf("%d frames broadcast after the refused update, want none", len(r.broadcast)-reported)
 	}
 }
