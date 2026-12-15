@@ -100,6 +100,10 @@ func (s *ttsSynthesizer) startStream(ctx context.Context, contextID string) erro
 		s.sendStream(ctx, st, call, req)
 	})
 	st.receiver = s.tasks.CreateTask(taskCtx, "nvidia-tts-response", func(ctx context.Context) {
+		// The call's context outlives the frame that opened it, so a cancel of
+		// this task alone does not end the read it is waiting in. A read cannot
+		// be interrupted from outside, so the cancel ends the call.
+		defer context.AfterFunc(ctx, cancel)()
 		s.receiveStream(ctx, st, call)
 	})
 	return nil
@@ -148,7 +152,8 @@ func (s *ttsSynthesizer) receiveStream(
 			err  error
 		)
 		tasks.Await(func() { resp, err = call.Recv() })
-		if st.stopped {
+		if st.stopped || ctx.Err() != nil {
+			// Aborted, or canceled: neither is a synthesis that failed.
 			return
 		}
 		if errors.Is(err, io.EOF) {
