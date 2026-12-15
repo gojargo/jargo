@@ -12,6 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `audio.IsSilence`, `audio.MixAudio`, `audio.ScaleAudio` and
+  `audio.InterleaveStereo` return an error with their result. PCM that is not a
+  whole number of 16-bit samples is rejected with `audio.ErrPartialSample`
+  where its last byte used to be dropped, and `IsSilence` rejects an empty
+  buffer with `audio.ErrNoSamples` where it used to report silence.
+  `audiobuffer.Processor.MergeAudioBuffers` and `StopRecording` return the
+  error too, and a frame whose tracks cannot be merged fails in `ProcessFrame`.
+  The output transport's audio task and the LiveKit input's audio task end,
+  with the error logged, on audio they cannot measure, scale or mix; the
+  LiveKit input's task also ends that way when it cannot build a resampler,
+  where it used to drop the audio.
+  `eval.ClientRecorder.Write` returns the error.
 - **Breaking:** canceling a task can be repeated, and `CancelTask` no longer
   gives up. `Task.Cancel` ends the wait of the `tasks` package the task is in
   each time it is called, whatever context that wait was given, so a second
@@ -252,6 +264,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An `audiobuffer` recording with more than two channels hands its callbacks
+  no merged audio, which is what `MergeAudioBuffers` returns for it, instead of
+  a mono mix of the tracks.
 - `onset.Detect` rounds its window, hop and minimum run lengths half to even.
   At a rate where a 10 ms window falls between two sample counts, such as
   22050 Hz, the window is now 220 samples instead of 221.

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -213,7 +214,9 @@ func TestNoSilenceIntoTheBotTrackWhileTheBotSpeaks(t *testing.T) {
 	send(t, p, frames.NewBotStartedSpeakingFrame())
 	userAudio(t, p, []byte{5, 6, 7, 8})
 	botAudio(t, p, bot)
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	_, gotBot := got.tracks()
 	if !bytes.Equal(gotBot[:4], bot) {
@@ -235,7 +238,9 @@ func TestNoSilenceIntoTheUserTrackWhileTheUserSpeaks(t *testing.T) {
 	send(t, p, frames.NewUserStartedSpeakingFrame())
 	botAudio(t, p, []byte{5, 6, 7, 8})
 	userAudio(t, p, user)
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser[:4], user) {
@@ -266,7 +271,9 @@ func TestSilenceResumesIntoTheBotTrackOnceItStopsSpeaking(t *testing.T) {
 		t.Fatalf("bot track holds %d bytes, want 8: the sync resumes once the bot is quiet, "+
 			"catching up to where the user was before the third frame", botLen)
 	}
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // And the same on the user's side.
@@ -287,7 +294,9 @@ func TestSilenceResumesIntoTheUserTrackOnceTheyStopSpeaking(t *testing.T) {
 		t.Fatalf("user track holds %d bytes, want 8: the sync resumes once the user is quiet",
 			userLen)
 	}
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // ago returns a timestamp d in the past, for a test that needs a gap without
@@ -489,7 +498,9 @@ func TestStoppingClearsTheTimestamps(t *testing.T) {
 	p.lastBot = ago(time.Second)
 	p.mu.Unlock()
 
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -543,7 +554,9 @@ func TestStartFrameEnablesRecording(t *testing.T) {
 
 	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
 	userAudio(t, p, audio)
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser, audio) {
@@ -656,7 +669,9 @@ func TestAutoStartBeginsOnTheStartFrame(t *testing.T) {
 
 	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
 	userAudio(t, p, audio)
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser, audio) {
@@ -719,7 +734,9 @@ func TestStoppingDeliversBeforeAnnouncing(t *testing.T) {
 	p := newProc(t, Config{}, got, true)
 
 	userAudio(t, p, []byte{0xe8, 0x03, 0x18, 0xfc})
-	p.StopRecording()
+	if err := p.StopRecording(); err != nil {
+		t.Fatal(err)
+	}
 
 	got.mu.Lock()
 	defer got.mu.Unlock()
@@ -896,7 +913,9 @@ func TestSynthesizedAudioLandsOnTheBotTrack(t *testing.T) {
 			p := newProc(t, Config{}, got, true)
 
 			send(t, p, frame)
-			p.StopRecording()
+			if err := p.StopRecording(); err != nil {
+				t.Fatal(err)
+			}
 
 			gotUser, gotBot := got.tracks()
 			if !bytes.Equal(gotBot, audio) {
@@ -1056,7 +1075,9 @@ func TestTurnAudio(t *testing.T) {
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
-		p.StopRecording()
+		if err := p.StopRecording(); err != nil {
+			t.Fatal(err)
+		}
 
 		gotUser, _ := got.tracks()
 		if want := []byte{1, 2, 3, 4}; !bytes.Equal(gotUser, want) {
@@ -1122,7 +1143,9 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 		send(t, p, frames.NewBotStartedSpeakingFrame())
 		botAudio(t, p, []byte{5, 6, 7, 8})
 
-		p.StopRecording()
+		if err := p.StopRecording(); err != nil {
+			t.Fatal(err)
+		}
 		p.emitTurnAudio(1)
 
 		turns.mu.Lock()
@@ -1147,7 +1170,9 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 		send(t, p, frames.NewBotStartedSpeakingFrame())
 		botAudio(t, p, []byte{5, 6, 7, 8})
 
-		p.StopRecording()
+		if err := p.StopRecording(); err != nil {
+			t.Fatal(err)
+		}
 		p.StartRecording()
 		p.emitTurnAudio(1)
 
@@ -1180,12 +1205,32 @@ func TestTheTracksCanBeReadWhileRecording(t *testing.T) {
 		if !p.HasAudio() {
 			t.Fatalf("%d channels: HasAudio = false with audio buffered", ch)
 		}
-		want := audio.MixAudio(user, bot)
+		want, err := audio.MixAudio(user, bot)
 		if ch == 2 {
-			want = audio.InterleaveStereo(user, bot)
+			want, err = audio.InterleaveStereo(user, bot)
 		}
-		if merged := p.MergeAudioBuffers(); !bytes.Equal(merged, want) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := p.MergeAudioBuffers()
+		if err != nil {
+			t.Fatalf("%d channels: MergeAudioBuffers: %v", ch, err)
+		}
+		if !bytes.Equal(merged, want) {
 			t.Errorf("%d channels: merged = %x, want %x", ch, merged, want)
+		}
+	}
+}
+
+// TestMergeAudioBuffersRejectsAPartialSample checks a track that is not a whole
+// number of 16-bit samples fails the merge instead of losing its last byte.
+func TestMergeAudioBuffersRejectsAPartialSample(t *testing.T) {
+	for _, ch := range []int{1, 2} {
+		p := New(Config{NumChannels: ch})
+		p.userBuf = []byte{0x10, 0x00, 0x20}
+		p.botBuf = []byte{0x01, 0x00}
+		if _, err := p.MergeAudioBuffers(); !errors.Is(err, audio.ErrPartialSample) {
+			t.Errorf("%d channels: err = %v, want audio.ErrPartialSample", ch, err)
 		}
 	}
 }

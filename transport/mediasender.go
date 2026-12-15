@@ -508,7 +508,7 @@ func (s *mediaSender) handleInterruption(ctx context.Context) {
 // audio. The two kinds of audio end a turn differently: TTS output is ended by
 // its TTSStoppedFrame, while a speech stream carries its own silence and has to
 // be measured.
-func (s *mediaSender) handleBotSpeech(ctx context.Context, f frames.Frame) {
+func (s *mediaSender) handleBotSpeech(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case *frames.TTSAudioRawFrame:
 		// A TTSStoppedFrame only ends the turn once TTS audio has arrived for it.
@@ -517,17 +517,22 @@ func (s *mediaSender) handleBotSpeech(ctx context.Context, f frames.Frame) {
 		s.botMu.Unlock()
 		s.botCurrentlySpeaking(ctx)
 	case *frames.SpeechOutputAudioRawFrame:
-		s.maybeBotCurrentlySpeaking(ctx, fr)
+		return s.maybeBotCurrentlySpeaking(ctx, fr)
 	}
+	return nil
 }
 
 // maybeBotCurrentlySpeaking tracks a speech stream, which carries silence
 // between utterances: audible audio holds the floor, and silence for longer than
 // botVADStop gives it up.
-func (s *mediaSender) maybeBotCurrentlySpeaking(ctx context.Context, f *frames.SpeechOutputAudioRawFrame) {
-	if !audio.IsSilence(f.Audio) {
+func (s *mediaSender) maybeBotCurrentlySpeaking(ctx context.Context, f *frames.SpeechOutputAudioRawFrame) error {
+	silent, err := audio.IsSilence(f.Audio)
+	if err != nil {
+		return err
+	}
+	if !silent {
 		s.botCurrentlySpeaking(ctx)
-		return
+		return nil
 	}
 	s.botMu.Lock()
 	last := s.botSpeechLastAt
@@ -535,6 +540,7 @@ func (s *mediaSender) maybeBotCurrentlySpeaking(ctx context.Context, f *frames.S
 	if time.Since(last) > botVADStop {
 		s.botStoppedSpeaking(ctx)
 	}
+	return nil
 }
 
 // botCurrentlySpeaking marks the bot as holding the floor and broadcasts a
@@ -682,7 +688,10 @@ func (s *mediaSender) nextFrameWithoutMixer(ctx context.Context, t *tasks.Task) 
 			continue
 		}
 		s.filterAudio(ctx, f)
-		s.applyVolume(f)
+		if err := s.applyVolume(f); err != nil {
+			audioTaskFailed(err)
+			return nil, false
+		}
 		return f, true
 	}
 }
@@ -713,7 +722,10 @@ func (s *mediaSender) nextFrameWithMixer() func(ctx context.Context, t *tasks.Ta
 		}
 		if f, ok := s.audioQueue.tryGet(); ok {
 			s.filterAudio(ctx, f)
-			s.applyVolume(f)
+			if err := s.applyVolume(f); err != nil {
+				audioTaskFailed(err)
+				return nil, false
+			}
 			if s.blendMixer(ctx, f) {
 				lastFrameAt = time.Now()
 			}
@@ -756,15 +768,31 @@ func (s *mediaSender) filterAudio(ctx context.Context, f frames.Frame) {
 }
 
 // applyVolume scales an audio frame taken from the queue by the volume and its
-// gain, in place.
-func (s *mediaSender) applyVolume(f frames.Frame) {
+// gain, in place. Queued audio is always whole chunks, so the error, for audio
+// that is not a whole number of samples, is not expected.
+func (s *mediaSender) applyVolume(f frames.Frame) error {
 	volume := s.volume * s.volumeGain
 	if volume == 1.0 {
-		return
+		return nil
 	}
 	if pcm, _, _ := outputAudio(f); pcm != nil {
-		setOutputAudio(f, audio.ScaleAudio(pcm, volume))
+		scaled, err := audio.ScaleAudio(pcm, volume)
+		if err != nil {
+			return err
+		}
+		setOutputAudio(f, scaled)
 	}
+	return nil
+}
+
+// audioTaskFailed logs the error that ends the audio task, the way a task that
+// fails is reported.
+func audioTaskFailed(err error) {
+	name := ""
+	if t := tasks.Current(); t != nil {
+		name = t.Name()
+	}
+	slog.Error("unexpected error in task", "task", name, "err", err)
 }
 
 // blendMixer mixes the mixer's audio into a queued frame, in place. It reports
@@ -887,7 +915,10 @@ func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) boo
 		return true
 	}
 
-	s.handleFrame(ctx, f)
+	if err := s.handleFrame(ctx, f); err != nil {
+		audioTaskFailed(err)
+		return false
+	}
 
 	pushDownstream := true
 	if _, ok := f.(frames.OutputAudioFrame); ok {
@@ -911,11 +942,12 @@ func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) boo
 // handleFrame applies a frame taken from the queue once the audio ahead of it
 // has been sent: audio updates the bot speaking state, an image is shown, the
 // audio control frames take effect, and any other frame is written to the
-// transport.
-func (s *mediaSender) handleFrame(ctx context.Context, f frames.Frame) {
+// transport. Only the bot speaking state can fail, for audio that is not a whole
+// number of samples, which queued audio never is.
+func (s *mediaSender) handleFrame(ctx context.Context, f frames.Frame) error {
 	switch fr := f.(type) {
 	case frames.OutputAudioFrame:
-		s.handleBotSpeech(ctx, f)
+		return s.handleBotSpeech(ctx, f)
 	case frames.OutputImageFrame, *frames.SpriteFrame:
 		s.showQueuedImage(f)
 	case *frames.TTSStoppedFrame:
@@ -939,6 +971,7 @@ func (s *mediaSender) handleFrame(ctx context.Context, f frames.Frame) {
 	default:
 		s.writeQueued(ctx, f)
 	}
+	return nil
 }
 
 // canceled reports whether ctx is done, which is how a stop tearing the audio

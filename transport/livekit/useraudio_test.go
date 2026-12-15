@@ -3,12 +3,14 @@ package livekit
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"math/cmplx"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
@@ -46,19 +48,30 @@ func allEqual(pcm []byte, want int16) bool {
 }
 
 // mixerHeardFrom is a mixer that has already heard from participants.
-func mixerHeardFrom(maxWaitMs int, participants ...string) *participantAudioMixer {
+func mixerHeardFrom(t *testing.T, maxWaitMs int, participants ...string) *participantAudioMixer {
+	t.Helper()
 	m := newParticipantAudioMixer(48000, 1, mixChunkMs, maxWaitMs)
 	for _, p := range participants {
-		m.add(p, nil)
+		m.mustAdd(t, p, nil)
 	}
 	return m
+}
+
+// mustAdd adds a participant's audio and fails the test if the mix fails.
+func (m *participantAudioMixer) mustAdd(t *testing.T, participant string, pcm []byte) [][]byte {
+	t.Helper()
+	chunks, err := m.add(participant, pcm)
+	if err != nil {
+		t.Fatalf("add(%q): %v", participant, err)
+	}
+	return chunks
 }
 
 // Participants' audio is mixed into one stream that keeps their pace.
 
 func TestMixerPassesASingleParticipantThroughInChunks(t *testing.T) {
 	t.Parallel()
-	chunks := mixerHeardFrom(mixMaxWaitMs).add("alice", constPCM(100, 30))
+	chunks := mixerHeardFrom(t, mixMaxWaitMs).mustAdd(t, "alice", constPCM(100, 30))
 	if len(chunks) != 3 {
 		t.Fatalf("chunks = %d, want 3", len(chunks))
 	}
@@ -71,22 +84,22 @@ func TestMixerPassesASingleParticipantThroughInChunks(t *testing.T) {
 
 func TestMixerHoldsPartialChunksUntilComplete(t *testing.T) {
 	t.Parallel()
-	m := mixerHeardFrom(mixMaxWaitMs)
-	if got := m.add("alice", constPCM(100, 5)); len(got) != 0 {
+	m := mixerHeardFrom(t, mixMaxWaitMs)
+	if got := m.mustAdd(t, "alice", constPCM(100, 5)); len(got) != 0 {
 		t.Fatalf("chunks from 5 ms = %d, want none", len(got))
 	}
-	if got := m.add("alice", constPCM(100, 5)); len(got) != 1 {
+	if got := m.mustAdd(t, "alice", constPCM(100, 5)); len(got) != 1 {
 		t.Fatalf("chunks from 10 ms = %d, want 1", len(got))
 	}
 }
 
 func TestMixerSumsParticipantsAndKeepsRealTime(t *testing.T) {
 	t.Parallel()
-	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
+	m := mixerHeardFrom(t, mixMaxWaitMs, "alice", "bob")
 	var chunks [][]byte
 	for range 100 { // one second of 10 ms frames from each participant
-		chunks = append(chunks, m.add("alice", constPCM(1000, 10))...)
-		chunks = append(chunks, m.add("bob", constPCM(2000, 10))...)
+		chunks = append(chunks, m.mustAdd(t, "alice", constPCM(1000, 10))...)
+		chunks = append(chunks, m.mustAdd(t, "bob", constPCM(2000, 10))...)
 	}
 	if len(chunks) != 100 {
 		t.Fatalf("chunks = %d, want 100", len(chunks))
@@ -100,11 +113,11 @@ func TestMixerSumsParticipantsAndKeepsRealTime(t *testing.T) {
 
 func TestMixerWaitsForEveryParticipantBeforeMixing(t *testing.T) {
 	t.Parallel()
-	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
-	if got := m.add("alice", constPCM(1000, 30)); len(got) != 0 {
+	m := mixerHeardFrom(t, mixMaxWaitMs, "alice", "bob")
+	if got := m.mustAdd(t, "alice", constPCM(1000, 30)); len(got) != 0 {
 		t.Fatalf("chunks before bob sent = %d, want none", len(got))
 	}
-	chunks := m.add("bob", constPCM(2000, 30))
+	chunks := m.mustAdd(t, "bob", constPCM(2000, 30))
 	if len(chunks) != 3 {
 		t.Fatalf("chunks = %d, want 3", len(chunks))
 	}
@@ -117,14 +130,14 @@ func TestMixerWaitsForEveryParticipantBeforeMixing(t *testing.T) {
 
 func TestMixerLeavesOutAParticipantWhoStopsSending(t *testing.T) {
 	t.Parallel()
-	m := mixerHeardFrom(50, "alice", "bob")
+	m := mixerHeardFrom(t, 50, "alice", "bob")
 
 	// Bob is quiet: alice's audio waits for him until 50 ms is buffered, then
 	// comes out on its own, and keeps pace without him after that.
-	if got := m.add("alice", constPCM(1000, 40)); len(got) != 0 {
+	if got := m.mustAdd(t, "alice", constPCM(1000, 40)); len(got) != 0 {
 		t.Fatalf("chunks after 40 ms = %d, want none", len(got))
 	}
-	chunks := m.add("alice", constPCM(1000, 10))
+	chunks := m.mustAdd(t, "alice", constPCM(1000, 10))
 	if len(chunks) != 5 {
 		t.Fatalf("chunks after 50 ms = %d, want 5", len(chunks))
 	}
@@ -133,25 +146,40 @@ func TestMixerLeavesOutAParticipantWhoStopsSending(t *testing.T) {
 			t.Fatal("a chunk is not alice's audio alone")
 		}
 	}
-	if got := m.add("alice", constPCM(1000, 10)); len(got) != 1 {
+	if got := m.mustAdd(t, "alice", constPCM(1000, 10)); len(got) != 1 {
 		t.Fatalf("chunks without bob = %d, want 1", len(got))
 	}
 
 	// Bob's audio is mixed in again as soon as it arrives.
-	if got := m.add("bob", constPCM(2000, 10)); len(got) != 0 {
+	if got := m.mustAdd(t, "bob", constPCM(2000, 10)); len(got) != 0 {
 		t.Fatalf("chunks from bob alone = %d, want none", len(got))
 	}
-	chunks = m.add("alice", constPCM(1000, 10))
+	chunks = m.mustAdd(t, "alice", constPCM(1000, 10))
 	if len(chunks) != 1 || !allEqual(chunks[0], 3000) {
 		t.Fatalf("chunks = %d, want one with both participants summed", len(chunks))
 	}
 }
 
+// A participant's audio that is not a whole number of samples fails the mix of
+// the chunk it lands in.
+func TestMixerRejectsAPartialSample(t *testing.T) {
+	t.Parallel()
+	m := mixerHeardFrom(t, 10, "alice", "bob")
+	// Bob's 5 ms and a byte wait for alice; once alice has the 10 ms the mix
+	// waits for, bob's short buffer is mixed in whole, odd byte and all.
+	if got := m.mustAdd(t, "bob", append(constPCM(2000, 5), 0)); len(got) != 0 {
+		t.Fatalf("chunks from bob alone = %d, want none", len(got))
+	}
+	if _, err := m.add("alice", constPCM(1000, 20)); !errors.Is(err, audio.ErrPartialSample) {
+		t.Fatalf("add with a partial sample: err = %v, want audio.ErrPartialSample", err)
+	}
+}
+
 func TestMixerClipsMixedSamples(t *testing.T) {
 	t.Parallel()
-	m := mixerHeardFrom(mixMaxWaitMs, "alice", "bob")
-	m.add("alice", constPCM(30000, 10))
-	chunks := m.add("bob", constPCM(30000, 10))
+	m := mixerHeardFrom(t, mixMaxWaitMs, "alice", "bob")
+	m.mustAdd(t, "alice", constPCM(30000, 10))
+	chunks := m.mustAdd(t, "bob", constPCM(30000, 10))
 	if len(chunks) != 1 || !allEqual(chunks[0], 32767) {
 		t.Fatal("the mixed samples are not clipped to the 16-bit range")
 	}
@@ -366,7 +394,9 @@ func TestAParticipantWhoseAudioTrackIsGoneIsReleased(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	in.handleAudio(t.Context(), participantAudio{participant: "alice", released: true})
+	if err := in.handleAudio(t.Context(), participantAudio{participant: "alice", released: true}); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, ok := in.resamplers["alice"]; ok {
 		t.Error("alice's resampler is still held after her track went")

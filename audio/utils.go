@@ -2,6 +2,8 @@ package audio
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/audio/resample"
@@ -14,13 +16,36 @@ import (
 // threshold sits well below speech and distinguishes it from a silent stream.
 const speakingThreshold = 20
 
+// ErrPartialSample is returned by the helpers that read 16-bit signed PCM for a
+// buffer whose length is not a whole number of samples.
+var ErrPartialSample = errors.New("audio: PCM is not a whole number of 16-bit samples")
+
+// ErrNoSamples is returned by IsSilence for an empty buffer, which has no
+// sample to measure.
+var ErrNoSamples = errors.New("audio: PCM holds no samples")
+
+// wholeSamples checks that pcm is a whole number of 16-bit samples.
+func wholeSamples(pcm []byte) error {
+	if len(pcm)%2 != 0 {
+		return fmt.Errorf("%w: %d bytes", ErrPartialSample, len(pcm))
+	}
+	return nil
+}
+
 // IsSilence reports whether a chunk of 16-bit signed PCM is silence, by
 // comparing the largest absolute sample amplitude against speakingThreshold.
 //
 // It expects clean speech or true silence: a stream with audible background
-// noise keeps the amplitude above the threshold and never reads as silent. An
-// empty buffer carries no audible sample and so counts as silence.
-func IsSilence(pcm []byte) bool {
+// noise keeps the amplitude above the threshold and never reads as silent. A
+// buffer that is not a whole number of samples is rejected with
+// ErrPartialSample, and an empty one with ErrNoSamples.
+func IsSilence(pcm []byte) (bool, error) {
+	if err := wholeSamples(pcm); err != nil {
+		return false, err
+	}
+	if len(pcm) == 0 {
+		return false, ErrNoSamples
+	}
 	for i := 0; i+1 < len(pcm); i += 2 {
 		// Widen to int before negating: the most negative 16-bit sample has no
 		// positive counterpart, so negating it in place would wrap.
@@ -29,19 +54,25 @@ func IsSilence(pcm []byte) bool {
 			sample = -sample
 		}
 		if sample > speakingThreshold {
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // MixAudio sums two streams of 16-bit signed PCM sample by sample, clipping the
 // result to the 16-bit range. The streams need not be the same length: the
 // shorter one is treated as though it were padded with silence, so the result is
-// as long as the longer input.
-func MixAudio(a, b []byte) []byte {
+// as long as the longer input. A stream that is not a whole number of samples
+// is rejected with ErrPartialSample.
+func MixAudio(a, b []byte) ([]byte, error) {
+	if err := wholeSamples(a); err != nil {
+		return nil, err
+	}
+	if err := wholeSamples(b); err != nil {
+		return nil, err
+	}
 	n := max(len(a), len(b))
-	n -= n % 2
 	out := make([]byte, n)
 	for i := 0; i+1 < n; i += 2 {
 		var s int32
@@ -53,7 +84,7 @@ func MixAudio(a, b []byte) []byte {
 		}
 		binary.LittleEndian.PutUint16(out[i:], uint16(clampInt16(s)))
 	}
-	return out
+	return out, nil
 }
 
 // MixChannels mixes 16-bit signed PCM with numChannels interleaved channels
@@ -98,9 +129,13 @@ func RepeatChannels(pcm []byte, numChannels int) []byte {
 // ScaleAudio scales the volume of a stream of 16-bit signed PCM by multiplying
 // its samples by factor: 1.0 leaves the audio unchanged, 0.5 halves it. Each
 // sample is scaled in single precision, clipped to the 16-bit range and
-// truncated toward zero.
-func ScaleAudio(pcm []byte, factor float64) []byte {
-	n := len(pcm) - len(pcm)%2
+// truncated toward zero. PCM that is not a whole number of samples is rejected
+// with ErrPartialSample.
+func ScaleAudio(pcm []byte, factor float64) ([]byte, error) {
+	if err := wholeSamples(pcm); err != nil {
+		return nil, err
+	}
+	n := len(pcm)
 	out := make([]byte, n)
 	f := float32(factor)
 	for i := 0; i+1 < n; i += 2 {
@@ -108,22 +143,28 @@ func ScaleAudio(pcm []byte, factor float64) []byte {
 		v = min(max(v, -32768), 32767)
 		binary.LittleEndian.PutUint16(out[i:], uint16(int16(v)))
 	}
-	return out
+	return out, nil
 }
 
 // InterleaveStereo weaves two mono streams of 16-bit signed PCM into one stereo
 // stream, left channel first (L, R, L, R and so on). The channels are truncated
 // to the shorter of the two, since a frame is only complete when both channels
-// have a sample in it.
-func InterleaveStereo(left, right []byte) []byte {
+// have a sample in it. A channel that is not a whole number of samples is
+// rejected with ErrPartialSample.
+func InterleaveStereo(left, right []byte) ([]byte, error) {
+	if err := wholeSamples(left); err != nil {
+		return nil, err
+	}
+	if err := wholeSamples(right); err != nil {
+		return nil, err
+	}
 	n := min(len(left), len(right))
-	n -= n % 2
 	out := make([]byte, n*2)
 	for i := 0; i+1 < n; i += 2 {
 		copy(out[i*2:], left[i:i+2])
 		copy(out[i*2+2:], right[i:i+2])
 	}
-	return out
+	return out, nil
 }
 
 // clampInt16 saturates a widened sample to the 16-bit range.

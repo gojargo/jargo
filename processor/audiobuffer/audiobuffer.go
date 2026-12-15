@@ -175,14 +175,20 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	case *frames.AudioBufferStartRecordingFrame:
 		p.startRecording()
 	case *frames.AudioBufferStopRecordingFrame:
-		p.stopRecording()
+		if err := p.stopRecording(); err != nil {
+			return err
+		}
 	}
 
-	p.record(f)
+	if err := p.record(f); err != nil {
+		return err
+	}
 
 	switch f.(type) {
 	case *frames.CancelFrame, *frames.EndFrame:
-		p.stopRecording()
+		if err := p.stopRecording(); err != nil {
+			return err
+		}
 	}
 
 	return p.PushFrame(ctx, f, dir)
@@ -208,8 +214,9 @@ func (p *Processor) Cleanup(ctx context.Context) error {
 func (p *Processor) StartRecording() { p.startRecording() }
 
 // StopRecording flushes the buffered audio and stops recording. It does nothing
-// if not recording.
-func (p *Processor) StopRecording() { p.stopRecording() }
+// if not recording. It fails, and leaves the recording running, when the
+// buffered tracks cannot be merged (see MergeAudioBuffers).
+func (p *Processor) StopRecording() error { return p.stopRecording() }
 
 // Recording reports whether recording is active.
 func (p *Processor) Recording() bool {
@@ -242,17 +249,25 @@ func (p *Processor) HasAudio() bool {
 
 // MergeAudioBuffers merges the two tracks as they stand into one stream: mixed
 // for a mono recording, the user on the left and the bot on the right for a
-// stereo one. It returns nil for any other channel count.
-func (p *Processor) MergeAudioBuffers() []byte {
+// stereo one. It returns no audio for any other channel count. A track that
+// is not a whole number of 16-bit samples is rejected with
+// audio.ErrPartialSample.
+func (p *Processor) MergeAudioBuffers() ([]byte, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.mergeLocked(p.userBuf, p.botBuf)
+}
+
+// mergeLocked merges two tracks into one stream for the recording's channel
+// count. The caller holds p.mu.
+func (p *Processor) mergeLocked(user, bot []byte) ([]byte, error) {
 	switch p.channels {
 	case 1:
-		return audio.MixAudio(p.userBuf, p.botBuf)
+		return audio.MixAudio(user, bot)
 	case 2:
-		return audio.InterleaveStereo(p.userBuf, p.botBuf)
+		return audio.InterleaveStereo(user, bot)
 	default:
-		return nil
+		return []byte{}, nil
 	}
 }
 
@@ -285,13 +300,17 @@ func (p *Processor) startRecording() {
 	}
 }
 
-func (p *Processor) stopRecording() {
+func (p *Processor) stopRecording() error {
 	p.mu.Lock()
 	if !p.recording {
 		p.mu.Unlock()
-		return
+		return nil
 	}
-	snap := p.snapshot()
+	snap, err := p.snapshot()
+	if err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	// The turn buffers are kept: a turn still open when the recording stops is
 	// reported whole once it ends.
 	p.resetRecording(false)
@@ -302,16 +321,17 @@ func (p *Processor) stopRecording() {
 	if p.cfg.OnRecordingStopped != nil {
 		p.cfg.OnRecordingStopped()
 	}
+	return nil
 }
 
 // record buffers one frame's audio when recording, keeping the user and bot
 // tracks time-aligned, and flushes when a buffer reaches BufferSize. It runs
 // under the lock; callbacks fire after it is released.
-func (p *Processor) record(f frames.Frame) {
+func (p *Processor) record(f frames.Frame) error {
 	p.mu.Lock()
 	if !p.recording {
 		p.mu.Unlock()
-		return
+		return nil
 	}
 	p.trackSpeakingLocked(f)
 
@@ -332,7 +352,11 @@ func (p *Processor) record(f frames.Frame) {
 
 	var snap *recording
 	if p.bufSize > 0 && (len(p.userBuf) >= p.bufSize || len(p.botBuf) >= p.bufSize) {
-		snap = p.snapshot()
+		var err error
+		if snap, err = p.snapshot(); err != nil {
+			p.mu.Unlock()
+			return err
+		}
 		p.resetPrimary()
 	}
 
@@ -344,6 +368,7 @@ func (p *Processor) record(f frames.Frame) {
 
 	p.deliver(snap)
 	p.deliverTurn(turn)
+	return nil
 }
 
 // turnRecording is one turn's audio, ready to hand over.
@@ -517,22 +542,21 @@ type recording struct {
 }
 
 // snapshot aligns the two tracks and copies them out. It returns nil when there
-// is no audio. It must be called with the lock held.
-func (p *Processor) snapshot() *recording {
+// is no audio, and fails when the tracks cannot be merged. It must be called
+// with the lock held.
+func (p *Processor) snapshot() (*recording, error) {
 	if len(p.userBuf) == 0 && len(p.botBuf) == 0 {
-		return nil
+		return nil, nil
 	}
 	// Pad the shorter track so both end at the same timestamp.
 	target := max(len(p.userBuf), len(p.botBuf))
 	user := padTo(append([]byte(nil), p.userBuf...), target)
 	bot := padTo(append([]byte(nil), p.botBuf...), target)
-	var merged []byte
-	if p.channels == 2 {
-		merged = audio.InterleaveStereo(user, bot)
-	} else {
-		merged = audio.MixAudio(user, bot)
+	merged, err := p.mergeLocked(user, bot)
+	if err != nil {
+		return nil, err
 	}
-	return &recording{merged: merged, user: user, bot: bot, sampleRate: p.sampleRate, channels: p.channels}
+	return &recording{merged: merged, user: user, bot: bot, sampleRate: p.sampleRate, channels: p.channels}, nil
 }
 
 // resetRecording clears the session tracks and forgets when each was last

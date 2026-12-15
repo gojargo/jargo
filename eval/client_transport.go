@@ -136,7 +136,10 @@ func (r *ClientRecorder) Write(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	mixed := audio.MixAudio(user, bot)
+	mixed, err := audio.MixAudio(user, bot)
+	if err != nil {
+		return false, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return false, err
 	}
