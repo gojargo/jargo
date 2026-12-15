@@ -293,6 +293,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   error from `ProcessFrame` on a `VADParamsUpdateFrame` and does not report the
   parameters. An analyzer of your own that overrides `SetParams` returns a nil
   error.
+- **Breaking:** `turns.StartStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, as a stop strategy's does. A start
+  strategy that fails a frame ends its handling there: the start strategies
+  after it and every stop strategy do not see the frame, and the processor
+  running the strategies reports the error. A start strategy of your own
+  returns a nil error.
 
 ### Fixed
 

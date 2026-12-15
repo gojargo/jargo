@@ -71,11 +71,16 @@ func (s *spy) env() strategyEnv {
 }
 
 // send drives one frame through a start strategy the way the controller does:
-// under the shared mutex.
+// under the shared mutex. It is for a frame the strategy does not fail: an
+// error panics.
 func (s *spy) send(str StartStrategy, f frames.Frame) ProcessFrameResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return str.Process(f)
+	result, err := str.Process(f)
+	if err != nil {
+		panic(fmt.Sprintf("start strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+	return result
 }
 
 // sendStop is send for stop strategies, for a frame the strategy does not
@@ -1608,7 +1613,7 @@ func TestTurnAnalyzerNoPublishedLatencyWaitsNothing(t *testing.T) {
 // what the base itself provides.
 type plainStart struct{ StartStrategyBase }
 
-func (p *plainStart) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (p *plainStart) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 type plainStop struct{ StopStrategyBase }
 

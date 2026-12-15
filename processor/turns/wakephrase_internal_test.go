@@ -207,8 +207,8 @@ func TestWakeChinesePhraseFollowedByRequest(t *testing.T) {
 		s := NewWakePhraseStart(WakePhraseStartConfig{Phrases: []string{"小助手"}})
 		h := newWakeHarness(t, StrategyModeDefault, s)
 
-		if got := s.Process(transcript("小助手，今天天气怎么样？")); got != Stop {
-			t.Errorf("Process = %v, want Stop", got)
+		if got, err := s.Process(transcript("小助手，今天天气怎么样？")); err != nil || got != Stop {
+			t.Errorf("Process = %v, %v, want Stop", got, err)
 		}
 		h.c.Locked(func() {
 			if !s.awake {
@@ -425,7 +425,7 @@ type cleanupHookStart struct {
 	onCleanup func()
 }
 
-func (s *cleanupHookStart) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (s *cleanupHookStart) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 func (s *cleanupHookStart) Cleanup() { s.onCleanup() }
 

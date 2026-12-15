@@ -3,6 +3,7 @@ package turns_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -56,6 +57,8 @@ type decidingStart struct {
 	turns.StartStrategyBase
 	frames []frames.Frame
 	result turns.ProcessFrameResult
+	// err is what Process fails every frame with, nil for none.
+	err error
 }
 
 func newDecidingStart() *decidingStart {
@@ -65,9 +68,9 @@ func newDecidingStart() *decidingStart {
 	return s
 }
 
-func (s *decidingStart) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *decidingStart) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	s.frames = append(s.frames, f)
-	return s.result
+	return s.result, s.err
 }
 
 func (s *decidingStart) decide() { s.ReportStarted() }
@@ -906,11 +909,11 @@ func TestEachTurnNeedsItsOwnStartDecisions(t *testing.T) {
 // embeds the base and sets none of its flags.
 type bareStart struct{ turns.StartStrategyBase }
 
-func (s *bareStart) Process(f frames.Frame) turns.ProcessFrameResult {
+func (s *bareStart) Process(f frames.Frame) (turns.ProcessFrameResult, error) {
 	if _, ok := f.(*frames.VADUserStartedSpeakingFrame); ok {
 		s.ReportStarted()
 	}
-	return turns.Continue
+	return turns.Continue, nil
 }
 
 // bareStop is a stop strategy written the same way.
@@ -1190,8 +1193,10 @@ func TestEachSideReportsItsOwnProposalResolution(t *testing.T) {
 // resolvingStart is a start strategy that says it resolves proposals.
 type resolvingStart struct{ turns.StartStrategyBase }
 
-func (s *resolvingStart) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
-func (s *resolvingStart) ResolvesProposedTurnStartFrames() bool         { return true }
+func (s *resolvingStart) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
+func (s *resolvingStart) ResolvesProposedTurnStartFrames() bool { return true }
 
 // resolvingStop is a stop strategy that says it resolves proposals.
 type resolvingStop struct{ turns.StopStrategyBase }
@@ -1251,4 +1256,28 @@ func TestALateTranscriptionBetweenTurnsDoesNotEndTheNextOneEarly(t *testing.T) {
 			t.Fatalf("second turn: stops = %d, want 2", stops)
 		}
 	})
+}
+
+// errStrategy stands in for a strategy failing a frame.
+var errStrategy = errors.New("strategy failed")
+
+// TestAFailingStartStrategyEndsTheFrame checks a start strategy that fails a
+// frame has its error returned, and that neither the start strategies after it
+// nor the stop strategies see the frame.
+func TestAFailingStartStrategyEndsTheFrame(t *testing.T) {
+	failing, after := newDecidingStart(), newDecidingStart()
+	failing.err = errStrategy
+	stop := newDecidingStop()
+	c := turns.NewUserTurnControllerWithParams(turns.UserTurnStrategies{
+		Start: []turns.StartStrategy{failing, after},
+		Stop:  []turns.StopStrategy{stop},
+	}, turns.UserTurnStrategiesParams{}, 0)
+
+	if err := c.Process(frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())); !errors.Is(err, errStrategy) {
+		t.Fatalf("Process err = %v, want %v", err, errStrategy)
+	}
+	if len(failing.frames) != 1 || len(after.frames) != 0 || len(stop.frames) != 0 {
+		t.Errorf("frames seen: failing %d, after %d, stop %d; want 1, 0, 0",
+			len(failing.frames), len(after.frames), len(stop.frames))
+	}
 }

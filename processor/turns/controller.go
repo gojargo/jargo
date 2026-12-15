@@ -370,7 +370,7 @@ func (c *UserTurnController) Locked(fn func()) {
 // throughout, so the strategies' synchronous callbacks run safely without
 // re-locking.
 //
-// A stop strategy that fails ends the frame's handling there: its error is
+// A strategy that fails ends the frame's handling there: its error is
 // returned, for the processor driving the controller to report.
 func (c *UserTurnController) Process(f frames.Frame) error {
 	c.mu.Lock()
@@ -401,7 +401,9 @@ func (c *UserTurnController) processLocked(f frames.Frame) error {
 		c.stopTimeoutEvent.Set()
 	}
 
-	c.processStartStrategies(f)
+	if err := c.processStartStrategies(f); err != nil {
+		return err
+	}
 	if err := c.processStopStrategies(f); err != nil {
 		return err
 	}
@@ -418,16 +420,24 @@ func (c *UserTurnController) processLocked(f frames.Frame) error {
 // strategy in a StrategyModeAll list needs every frame to decide on, so only a
 // StrategyModeFirst list honors the deprecated Stop. The last strategy's Stop
 // hides the frame from no one.
-func (c *UserTurnController) processStartStrategies(f frames.Frame) {
+//
+// A strategy that fails hides the frame from the ones after it and from the
+// stop strategies, and its error is returned.
+func (c *UserTurnController) processStartStrategies(f frames.Frame) error {
 	first := c.params.startMode() == StrategyModeFirst
 	for i, s := range c.strategies.Start {
-		if s.Process(f) == Stop && first {
+		result, err := s.Process(f)
+		if err != nil {
+			return err
+		}
+		if result == Stop && first {
 			if i < len(c.strategies.Start)-1 {
 				c.warnProcessFrameResult()
 			}
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
 // processStopStrategies is processStartStrategies for the stop strategies. A
