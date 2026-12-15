@@ -1,24 +1,32 @@
 // Package mixer mixes background audio into a transport's outgoing audio.
-// Background holds a set of named sounds, plays one of them under the bot's
-// speech at a configurable volume, and switches between them at runtime through
-// a frames.MixerUpdateSettingsFrame. It plugs into an output transport via
-// Params.AudioOutMixer.
+// Background holds a set of named sounds, loaded from WAV files or given as
+// PCM, plays one of them under the bot's speech at a configurable volume, and
+// switches between them at runtime through a frames.MixerUpdateSettingsFrame.
+// It plugs into an output transport via Params.AudioOutMixer.
 package mixer
 
 import (
 	"context"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"log/slog"
+	"os"
 	"sync"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wavenc"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // defaultVolume scales the background when none is configured.
 const defaultVolume = 0.4
 
-// Sound is one named piece of background audio.
+// errNotMono is a sound file of more than one channel.
+var errNotMono = errors.New("mixer: the sound file is not mono")
+
+// Sound is one named piece of background audio already in memory.
 type Sound struct {
 	// PCM is 16-bit mono little-endian audio.
 	PCM []byte
@@ -31,12 +39,19 @@ type Sound struct {
 
 // Config configures a Background mixer.
 type Config struct {
-	// Sounds are the background sounds to choose between, by name. The
-	// MixerUpdateSettingsFrame "sound" setting switches between them.
+	// SoundFiles maps a sound name to the file it is loaded from when the mixer
+	// starts. The files are WAV (integer PCM of 8 to 32 bits, or float), mono,
+	// at the transport's output rate. A file that cannot be read, or holds
+	// another rate or more than one channel, is logged and that sound is not
+	// loaded. The MixerUpdateSettingsFrame "sound" setting switches between
+	// the names.
+	SoundFiles map[string]string
+	// Sounds are background sounds already in memory, by name, chosen between
+	// like the ones in SoundFiles. A name in both is loaded from its file.
 	Sounds map[string]Sound
 	// Default names the sound to start with. An empty name, or one that is not
-	// in Sounds, starts the mixer with nothing to play, and it passes audio
-	// through until a "sound" setting names one.
+	// loaded, starts the mixer with nothing to play, and it passes audio
+	// through until a "sound" setting names one that is.
 	Default string
 	// Volume scales the background (0..1); 0 uses 0.4.
 	Volume float64
@@ -54,8 +69,9 @@ type Config struct {
 // background is heard behind whatever the bot is saying.
 type Background struct {
 	mu sync.Mutex
-	// sounds holds only what survived the sample-rate check in Start, so a
-	// sound that cannot be played is absent rather than silently wrong.
+	// sounds holds only what loaded and survived the sample-rate check in
+	// Start, so a sound that cannot be played is absent rather than silently
+	// wrong.
 	sounds  map[string][]byte
 	current string
 	pos     int
@@ -84,22 +100,70 @@ func NewBackground(cfg Config) *Background {
 
 // Start implements audio.Mixer. It takes up the sounds that can be played at the
 // transport's output rate and drops the rest, since a sound at another rate
-// would play at the wrong pitch and speed.
+// would play at the wrong pitch and speed. Each of SoundFiles is read off the
+// session's loop.
 func (m *Background) Start(_ context.Context, sampleRate int) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.sounds = make(map[string][]byte, len(m.cfg.Sounds))
+	sounds := make(map[string][]byte, len(m.cfg.Sounds)+len(m.cfg.SoundFiles))
 	for name, s := range m.cfg.Sounds {
 		if s.SampleRate != 0 && s.SampleRate != sampleRate {
-			slog.Warn("mixer: dropping a sound recorded at another sample rate",
-				"sound", name, "rate", s.SampleRate, "want", sampleRate)
+			slog.Warn("Sound has incorrect sample rate",
+				"sound", name, "sample_rate", s.SampleRate, "want", sampleRate)
 			continue
 		}
-		m.sounds[name] = s.PCM
+		sounds[name] = s.PCM
 	}
+	for name, file := range m.cfg.SoundFiles {
+		tasks.Await(func() {
+			if pcm, ok := loadSoundFile(file, sampleRate); ok {
+				sounds[name] = pcm
+			}
+		})
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sounds = sounds
 	m.pos = 0
 	return nil
+}
+
+// loadSoundFile loads a WAV file into memory for mixing. A file that cannot be
+// read, or that is not mono, is logged and left out; one at another rate than
+// the transport's is logged and left out too.
+func loadSoundFile(file string, sampleRate int) ([]byte, bool) {
+	slog.Debug("Loading mixer sound from file", "file", file)
+	pcm, rate, err := readSoundFile(file)
+	if err != nil {
+		slog.Error("Unable to open file", "file", file, "err", err)
+		return nil, false
+	}
+	if rate != sampleRate {
+		slog.Warn("Sound file has incorrect sample rate",
+			"file", file, "sample_rate", rate, "want", sampleRate)
+		return nil, false
+	}
+	return pcm, true
+}
+
+// readSoundFile reads a mono WAV file as 16-bit little-endian PCM, with its
+// sample rate.
+func readSoundFile(file string) ([]byte, int, error) {
+	data, err := os.ReadFile(file) //nolint:gosec // a sound file the app configured
+	if err != nil {
+		return nil, 0, err
+	}
+	samples, channels, rate, err := wavenc.Decode(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	if channels != 1 {
+		return nil, 0, fmt.Errorf("%w: %d channels", errNotMono, channels)
+	}
+	pcm := make([]byte, 2*len(samples))
+	for i, v := range samples {
+		binary.LittleEndian.PutUint16(pcm[2*i:], uint16(v))
+	}
+	return pcm, rate, nil
 }
 
 // Stop implements audio.Mixer.
@@ -161,9 +225,9 @@ func clamp(v float64) int16 {
 }
 
 // ProcessFrame applies a runtime control frame. A MixerUpdateSettingsFrame
-// carries "sound" (string, a name from Config.Sounds), "volume" (float64) and
-// "loop" (bool); a MixerEnableFrame turns mixing on or off without disturbing
-// the settings.
+// carries "sound" (string, a name from Config.SoundFiles or Config.Sounds),
+// "volume" (float64) and "loop" (bool); a MixerEnableFrame turns mixing on or
+// off without disturbing the settings.
 func (m *Background) ProcessFrame(_ context.Context, f frames.MixerControlFrame) error {
 	switch fr := f.(type) {
 	case *frames.MixerUpdateSettingsFrame:

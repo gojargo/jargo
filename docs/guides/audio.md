@@ -135,22 +135,28 @@ to be reset is reset even when the audio between them is cut off.
 
 An output mixer plays a background track under the bot's speech: hold music,
 ambience, or comfort noise so a silent line does not sound dead. It holds a set
-of sounds by name and plays the one selected:
+of sounds by name, loads them from WAV files when the transport starts, and
+plays the one selected:
 
 ```go
 params.AudioOutMixer = mixer.NewBackground(mixer.Config{
-    Sounds: map[string]mixer.Sound{
-        "hold":    {PCM: holdMusic, SampleRate: 24000},
-        "ambient": {PCM: roomTone, SampleRate: 24000},
+    SoundFiles: map[string]string{
+        "hold":    "assets/hold-24000-mono.wav",
+        "ambient": "assets/room-24000-mono.wav",
     },
     Default: "hold",
     Volume:  0.4,
 })
 ```
 
-Each sound is 16-bit mono PCM at the transport's output rate; one recorded at
-another rate is dropped when the mixer starts rather than played at the wrong
-pitch. The mixer is active from the start, and loops.
+Each file is a mono WAV (integer PCM of 8 to 32 bits, or float) at the
+transport's output rate. A file that cannot be read, or that is not mono, is
+logged as an error, and one at another rate is logged as a warning and dropped
+rather than played at the wrong pitch; either way that sound is not loaded.
+Other formats (MP3, FLAC, OGG) need a decoder the cgo-free build does not carry:
+convert them to WAV first. Sounds already in memory (embedded with `go:embed`,
+say) go in `Sounds` as 16-bit mono PCM with their rate. The mixer is active
+from the start, and loops.
 
 Drive it at runtime with control frames:
 

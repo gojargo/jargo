@@ -394,6 +394,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `mixer.Config.SoundFiles` loads the background mixer's sounds from WAV files,
+  by name, when the mixer starts. A file that cannot be read or is not mono is
+  logged as an error, one at another rate than the transport's is logged as a
+  warning, and that sound is not loaded. `Config.Sounds` still takes sounds
+  already in memory.
 - `onset.Detect` takes options for its detection parameters: `WithFrameMs`,
   `WithHopMs`, `WithThresholdDB` and `WithMinVoicedMs`. Their defaults are the
   exported `Default` constants, the values it used before.
