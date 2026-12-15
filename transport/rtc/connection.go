@@ -234,6 +234,10 @@ type Connection struct {
 	// events happened, off the goroutine that raised them: most are raised from
 	// inside Pion's callbacks, which a handler that blocks would stall.
 	events serialExecutor
+
+	// addICECandidate, when set, receives the remote candidates in place of
+	// the peer connection. Tests set it to see what is forwarded.
+	addICECandidate func(webrtc.ICECandidateInit) error
 }
 
 // serialExecutor runs functions one at a time, in the order they were handed
@@ -891,6 +895,9 @@ func (c *Connection) AddICECandidate(candidate webrtc.ICECandidateInit) error {
 	c.sigMu.Lock()
 	defer c.sigMu.Unlock()
 	slog.Debug("rtc: adding remote candidate", "candidate", candidate.Candidate)
+	if c.addICECandidate != nil {
+		return c.addICECandidate(candidate)
+	}
 	c.mu.Lock()
 	pc := c.pc
 	c.mu.Unlock()
