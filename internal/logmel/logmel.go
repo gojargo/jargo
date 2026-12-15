@@ -164,8 +164,9 @@ func buildMelFilterbank() {
 	}
 }
 
-// normalizePadded returns the audio padded or truncated to exactly Samples and
-// normalized to zero mean and unit variance.
+// waveform returns the audio padded with zeros or truncated to exactly Samples,
+// widened for the spectrogram. With doNormalize the waveform is first brought to
+// zero mean and unit variance.
 //
 // The normalization is applied at float32, the width the waveform is carried at,
 // and only the result is widened for the spectrogram. Doing the arithmetic at
@@ -173,9 +174,17 @@ func buildMelFilterbank() {
 // borderline prediction across the decision threshold. The sums are still
 // accumulated at float64 so a long buffer does not lose the accuracy a pairwise
 // summation would have kept.
-func normalizePadded(audio []float32) []float64 {
+func waveform(audio []float32, doNormalize bool) []float64 {
 	src := make([]float32, Samples)
 	copy(src, audio[:min(len(audio), Samples)])
+
+	x := make([]float64, Samples)
+	if !doNormalize {
+		for i, v := range src {
+			x[i] = float64(v)
+		}
+		return x
+	}
 
 	var sum float64
 	for _, v := range src {
@@ -191,7 +200,6 @@ func normalizePadded(audio []float32) []float64 {
 	variance := float32(sumSq / float64(Samples))
 	std := float32(math.Sqrt(float64(variance + normVarEps)))
 
-	x := make([]float64, Samples)
 	for i, v := range src {
 		x[i] = float64((v - mean) / std)
 	}
@@ -265,12 +273,16 @@ func (ws *featureWorkspace) frameLogMel(padded []float64, start int, dst []float
 // Features computes Whisper-style log-mel features for the audio, returning
 // an [Mels*Frames] row-major (mel-major) slice ready as the model's
 // [1, 80, 800] input. The audio is float32 PCM normalized to [-1,1] at 16 kHz;
-// it is zero-padded or truncated to 8 seconds internally.
-func Features(audio []float32) []float32 {
+// it is zero-padded at the end or truncated to 8 seconds internally. The
+// waveform is normalized to zero mean and unit variance first, as both models
+// reading the features expect.
+func Features(audio []float32) []float32 { return features(audio, true) }
+
+// features is Features with the waveform normalization optional.
+func features(audio []float32, doNormalize bool) []float32 {
 	initFeatures()
 
-	x := normalizePadded(audio)
-	padded := reflectPad(x, nFFT/2)
+	padded := reflectPad(waveform(audio, doNormalize), nFFT/2)
 
 	ws, _ := workspacePool.Get().(*featureWorkspace)
 	defer workspacePool.Put(ws)
