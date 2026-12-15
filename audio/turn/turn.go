@@ -9,7 +9,10 @@
 // the user's audio and asks it, when speech stops, whether the turn is over.
 package turn
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // EndOfTurnState is the result of end-of-turn analysis.
 type EndOfTurnState int
@@ -107,10 +110,17 @@ type Analyzer interface {
 
 // Base is what every end-of-turn analyzer shares: the sample rate it runs at,
 // and the defaults for the methods an analyzer has no use for. Its zero value
-// is ready to use; embed it in an analyzer.
+// is ready to use and takes the rate the pipeline gives it; embed it in an
+// analyzer.
 type Base struct {
-	sampleRate int
+	initSampleRate int
+	sampleRate     int
 }
+
+// NewBase returns a Base fixed to the given sample rate in Hz, which then
+// overrides the rate the pipeline gives SetSampleRate. Zero takes the
+// pipeline's rate, as the zero Base does.
+func NewBase(sampleRate int) Base { return Base{initSampleRate: sampleRate} }
 
 // turnBase seals Analyzer: a type is an analyzer by embedding Base.
 func (*Base) turnBase() {}
@@ -119,8 +129,9 @@ func (*Base) turnBase() {}
 // called.
 func (b *Base) SampleRate() int { return b.sampleRate }
 
-// SetSampleRate sets the input sample rate in Hz.
-func (b *Base) SetSampleRate(sampleRate int) { b.sampleRate = sampleRate }
+// SetSampleRate sets the input sample rate in Hz: the rate the Base was fixed
+// to by NewBase if it was, the given one otherwise.
+func (b *Base) SetSampleRate(sampleRate int) { b.sampleRate = cmp.Or(b.initSampleRate, sampleRate) }
 
 // UpdateVADStartSecs does nothing: an analyzer that sizes its buffering to the
 // VAD start delay overrides it.

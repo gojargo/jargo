@@ -33,6 +33,12 @@ func WithParams(p *SmartTurnParams) Option {
 	return func(cfg *SmartTurnConfig) { cfg.Params = p }
 }
 
+// WithSampleRate fixes the rate of the audio the analyzer is given, in Hz,
+// over the one the pipeline sets.
+func WithSampleRate(sampleRate int) Option {
+	return func(cfg *SmartTurnConfig) { cfg.SampleRate = sampleRate }
+}
+
 // NewSmartTurnV3 loads the embedded smart-turn-v3 model and returns an analyzer.
 // It requires the ONNX runtime to be locatable (see the onnxrt package).
 func NewSmartTurnV3(opts ...Option) (*SmartTurnV3, error) {

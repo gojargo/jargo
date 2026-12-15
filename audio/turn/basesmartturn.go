@@ -74,6 +74,9 @@ func (f PredictorFunc) PredictEndpoint(audio []float32) (Prediction, error) { re
 
 // SmartTurnConfig configures BaseSmartTurn.
 type SmartTurnConfig struct {
+	// SampleRate fixes the rate of the audio the analyzer is given, in Hz,
+	// over the one the pipeline sets; zero takes the pipeline's.
+	SampleRate int
 	// Params are the analysis parameters; nil uses DefaultSmartTurnParams.
 	Params *SmartTurnParams
 }
@@ -123,6 +126,7 @@ func NewBaseSmartTurn(predictor Predictor, cfg SmartTurnConfig) *BaseSmartTurn {
 		params = DefaultSmartTurnParams()
 	}
 	return &BaseSmartTurn{
+		Base:      NewBase(cfg.SampleRate),
 		predictor: predictor,
 		params:    *params,
 		stopMs:    params.StopSecs * 1000,

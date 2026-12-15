@@ -38,6 +38,9 @@ type HTTPConfig struct {
 	// deadline comes from the analysis parameters rather than from the client,
 	// so a client configured with its own timeout has whichever is shorter apply.
 	Client *http.Client
+	// SampleRate fixes the rate of the audio the analyzer is given, in Hz,
+	// over the one the pipeline sets; zero takes the pipeline's.
+	SampleRate int
 	// Params configures the analysis; nil uses DefaultSmartTurnParams.
 	Params *SmartTurnParams
 }
@@ -66,7 +69,10 @@ func NewHTTPSmartTurn(cfg HTTPConfig) (*HTTPSmartTurn, error) {
 		cfg.Client = &http.Client{}
 	}
 	s := &HTTPSmartTurn{cfg: cfg}
-	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), SmartTurnConfig{Params: cfg.Params})
+	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), SmartTurnConfig{
+		SampleRate: cfg.SampleRate,
+		Params:     cfg.Params,
+	})
 	return s, nil
 }
 

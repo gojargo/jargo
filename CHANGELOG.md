@@ -429,6 +429,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   window, the stop-seconds safety net, the segment cap and the metrics. A
   predictor that returns `turn.ErrSmartTurnTimeout` has the turn reported
   complete, with no metrics.
+- An end-of-turn analyzer can be fixed to a sample rate of its own, which then
+  overrides the pipeline's: `turn.NewBase(rate)` for an analyzer of your own,
+  `turn.WithSampleRate` for `turn.NewSmartTurnV3`, and `SampleRate` in
+  `turn.SmartTurnConfig` and `turn.HTTPConfig`.
 
 ## [1.8.0] - 2026-12-10
 
