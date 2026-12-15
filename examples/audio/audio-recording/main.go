@@ -11,8 +11,8 @@
 //	    user_20240315_123456.wav    (the user only)
 //	    bot_20240315_123456.wav     (the bot only)
 //
-// The merged recording comes through OnAudioData and the separate tracks
-// through OnTrackAudioData.
+// The merged recording comes through audiobuffer.EventAudioData and the
+// separate tracks through audiobuffer.EventTrackAudioData.
 //
 //	DEEPGRAM_API_KEY=… CARTESIA_API_KEY=… OPENAI_API_KEY=… \
 //	  go run ./examples/audio/audio-recording
@@ -50,9 +50,9 @@ const recordingsDir = "recordings"
 
 // saveAudioFile saves audio to a WAV file.
 //
-// It is called on the session's loop, so the write waits through tasks.Await:
-// a recording can be large, and the rest of the session keeps running while
-// it is written.
+// It is called from an event handler, a task on the session's loop, so the
+// write waits through tasks.Await: a recording can be large, and the rest of
+// the session keeps running while it is written.
 func saveAudioFile(pcm []byte, filename string, sampleRate, numChannels int) {
 	if len(pcm) == 0 {
 		return
@@ -108,30 +108,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	// The audio buffer processor. Recording starts when the pipeline starts;
 	// alternatively, push an AudioBufferStartRecordingFrame or call
 	// StartRecording to start it on demand.
-	audioBuffer := audiobuffer.New(audiobuffer.Config{
-		AutoStart:          true,
-		OnRecordingStarted: func() { slog.Info("Recording started") },
-		OnRecordingStopped: func() { slog.Info("Recording stopped") },
-		// The merged audio.
-		OnAudioData: func(pcm []byte, sampleRate, numChannels int) {
-			if err := os.MkdirAll(recordingsDir, 0o750); err != nil {
-				slog.Error("Error creating the recordings directory", "err", err)
-				return
-			}
-			filename := filepath.Join(recordingsDir, "merged_"+timestamp()+".wav")
-			saveAudioFile(pcm, filename, sampleRate, numChannels)
-		},
-		// The separate tracks.
-		OnTrackAudioData: func(user, bot []byte, sampleRate, _ int) {
-			if err := os.MkdirAll(recordingsDir, 0o750); err != nil {
-				slog.Error("Error creating the recordings directory", "err", err)
-				return
-			}
-			ts := timestamp()
-			saveAudioFile(user, filepath.Join(recordingsDir, "user_"+ts+".wav"), sampleRate, 1)
-			saveAudioFile(bot, filepath.Join(recordingsDir, "bot_"+ts+".wav"), sampleRate, 1)
-		},
-	})
+	audioBuffer := audiobuffer.New(audiobuffer.Config{AutoStart: true})
 
 	p := pipeline.New(
 		t.Input(),
@@ -167,6 +144,35 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	event.On(t.Events(), transport.EventClientDisconnected, func(ctx context.Context, _ any) {
 		slog.Info("Client disconnected")
 		r.Cancel(ctx, "client disconnected")
+	})
+
+	event.OnSignal(audioBuffer.Events(), audiobuffer.EventRecordingStarted, func(context.Context) {
+		slog.Info("Recording started")
+	})
+
+	event.OnSignal(audioBuffer.Events(), audiobuffer.EventRecordingStopped, func(context.Context) {
+		slog.Info("Recording stopped")
+	})
+
+	// Handler for the merged audio.
+	event.On(audioBuffer.Events(), audiobuffer.EventAudioData, func(_ context.Context, d audiobuffer.AudioData) {
+		if err := os.MkdirAll(recordingsDir, 0o750); err != nil {
+			slog.Error("Error creating the recordings directory", "err", err)
+			return
+		}
+		filename := filepath.Join(recordingsDir, "merged_"+timestamp()+".wav")
+		saveAudioFile(d.Audio, filename, d.SampleRate, d.NumChannels)
+	})
+
+	// Handler for the separate tracks.
+	event.On(audioBuffer.Events(), audiobuffer.EventTrackAudioData, func(_ context.Context, d audiobuffer.TrackAudioData) {
+		if err := os.MkdirAll(recordingsDir, 0o750); err != nil {
+			slog.Error("Error creating the recordings directory", "err", err)
+			return
+		}
+		ts := timestamp()
+		saveAudioFile(d.User, filepath.Join(recordingsDir, "user_"+ts+".wav"), d.SampleRate, 1)
+		saveAudioFile(d.Bot, filepath.Join(recordingsDir, "bot_"+ts+".wav"), d.SampleRate, 1)
 	})
 
 	return r.Run(ctx, workers.RunOptions{})

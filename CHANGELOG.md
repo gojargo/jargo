@@ -12,6 +12,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the `audiobuffer.Processor` reports through events on
+  `Events()` instead of `audiobuffer.Config` callbacks, so any number of
+  handlers can subscribe, and each runs as a task of its own with the
+  processor as its source: a slow handler (writing a file, uploading) no
+  longer holds up the frames behind it. Subscribe with
+  `event.On(rec.Events(), audiobuffer.EventAudioData, ...)` where
+  `Config.OnAudioData` was set, and likewise `EventTrackAudioData`
+  (`OnTrackAudioData`), `EventUserTurnAudio` and `EventBotTurnAudio`
+  (`OnUserTurnAudio`, `OnBotTurnAudio`), and `EventUserTurnAudioData` and
+  `EventBotTurnAudioData` (`OnUserTurnAudioData`, `OnBotTurnAudioData`). The
+  merged audio and the per-run audio arrive as an `audiobuffer.AudioData`, the
+  tracks as an `audiobuffer.TrackAudioData`. Use `event.OnSignal` with
+  `EventRecordingStarted` and `EventRecordingStopped` where
+  `OnRecordingStarted` and `OnRecordingStopped` were set.
+  `StartRecording` and `StopRecording` take a context.
 - **Breaking:** `rnnoise.New` returns the filter alone, with no error.
   librnnoise is loaded when the filter starts: `Start` returns
   `rnnoise.ErrNotAvailable` when the library is missing (or the denoiser
@@ -314,7 +329,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   denoiser state only on `Stop` (leaking it) and kept the earlier resamplers,
   so restarting at 48 kHz after another rate resampled 48 kHz audio as if it
   were at the old rate. The earlier state and resamplers are now released.
-- An `audiobuffer` recording with more than two channels hands its callbacks
+- An `audiobuffer` recording with more than two channels hands its events
   no merged audio, which is what `MergeAudioBuffers` returns for it, instead of
   a mono mix of the tracks.
 - `onset.Detect` rounds its window, hop and minimum run lengths half to even.
@@ -485,6 +500,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.
+
+### Deprecated
+
+- `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
+  fire once per run of speech: use `EventUserTurnAudio` and
+  `EventBotTurnAudio`, which report each turn whole with its number. Adding a
+  handler to either logs a warning naming the replacement.
 
 ## [1.8.0] - 2026-12-10
 

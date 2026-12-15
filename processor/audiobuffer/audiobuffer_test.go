@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/audiobuffer"
@@ -20,29 +21,27 @@ func TestRecordsAndMergesTracks(t *testing.T) {
 	var gotUser, gotBot []byte
 	done := make(chan struct{})
 
-	proc := audiobuffer.New(audiobuffer.Config{
-		AutoStart: true,
-		OnRecordingStarted: func() {
-			mu.Lock()
-			started = true
-			mu.Unlock()
-		},
-		OnAudioData: func(audio []byte, _, _ int) {
-			mu.Lock()
-			merged = audio
-			mu.Unlock()
-		},
-		OnTrackAudioData: func(user, bot []byte, _, _ int) {
-			mu.Lock()
-			gotUser, gotBot = user, bot
-			mu.Unlock()
-		},
-		OnRecordingStopped: func() {
-			mu.Lock()
-			stopped = true
-			mu.Unlock()
-			close(done)
-		},
+	proc := audiobuffer.New(audiobuffer.Config{AutoStart: true})
+	event.OnSignal(proc.Events(), audiobuffer.EventRecordingStarted, func(context.Context) {
+		mu.Lock()
+		started = true
+		mu.Unlock()
+	})
+	event.On(proc.Events(), audiobuffer.EventAudioData, func(_ context.Context, d audiobuffer.AudioData) {
+		mu.Lock()
+		merged = d.Audio
+		mu.Unlock()
+	})
+	event.On(proc.Events(), audiobuffer.EventTrackAudioData, func(_ context.Context, d audiobuffer.TrackAudioData) {
+		mu.Lock()
+		gotUser, gotBot = d.User, d.Bot
+		mu.Unlock()
+	})
+	event.OnSignal(proc.Events(), audiobuffer.EventRecordingStopped, func(context.Context) {
+		mu.Lock()
+		stopped = true
+		mu.Unlock()
+		close(done)
 	})
 
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{})
@@ -72,10 +71,10 @@ func TestRecordsAndMergesTracks(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	if !started {
-		t.Error("OnRecordingStarted was not called")
+		t.Error("EventRecordingStarted was not raised")
 	}
 	if !stopped {
-		t.Error("OnRecordingStopped was not called")
+		t.Error("EventRecordingStopped was not raised")
 	}
 	if len(merged) == 0 {
 		t.Error("merged audio is empty")
@@ -105,17 +104,17 @@ func TestTurnAudioIsReportedOncePerTurn(t *testing.T) {
 		SampleRate:      rate,
 		AutoStart:       true,
 		EnableTurnAudio: true,
-		OnUserTurnAudio: func(d audiobuffer.TurnAudioData) {
-			mu.Lock()
-			userTurns = append(userTurns, d)
-			mu.Unlock()
-			reported <- struct{}{}
-		},
-		OnUserTurnAudioData: func([]byte, int, int) {
-			mu.Lock()
-			runs++
-			mu.Unlock()
-		},
+	})
+	event.On(proc.Events(), audiobuffer.EventUserTurnAudio, func(_ context.Context, d audiobuffer.TurnAudioData) {
+		mu.Lock()
+		userTurns = append(userTurns, d)
+		mu.Unlock()
+		reported <- struct{}{}
+	})
+	event.On(proc.Events(), audiobuffer.EventUserTurnAudioData, func(context.Context, audiobuffer.AudioData) {
+		mu.Lock()
+		runs++
+		mu.Unlock()
 	})
 
 	// The turn ends once the bot has been silent for the tracker's timeout, which

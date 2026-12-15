@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/audiobuffer"
@@ -26,20 +27,17 @@ type tracks struct {
 func recordAt24k(t *testing.T) (*tracks, *pipeline.Worker, chan error) {
 	t.Helper()
 	got := &tracks{}
-	p := audiobuffer.New(audiobuffer.Config{
-		SampleRate:  16000,
-		NumChannels: 2,
-		OnTrackAudioData: func(u, b []byte, _, _ int) {
-			got.mu.Lock()
-			got.user, got.bot = u, b
-			got.mu.Unlock()
-		},
+	p := audiobuffer.New(audiobuffer.Config{SampleRate: 16000, NumChannels: 2})
+	event.On(p.Events(), audiobuffer.EventTrackAudioData, func(_ context.Context, d audiobuffer.TrackAudioData) {
+		got.mu.Lock()
+		got.user, got.bot = d.User, d.Bot
+		got.mu.Unlock()
 	})
 	w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{})
 	done := make(chan error, 1)
 	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(100 * time.Millisecond)
-	p.StartRecording()
+	p.StartRecording(context.Background())
 	return got, w, done
 }
 

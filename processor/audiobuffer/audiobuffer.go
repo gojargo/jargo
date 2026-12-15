@@ -1,17 +1,19 @@
 // Package audiobuffer records a conversation's audio. A Processor taps the audio
 // flowing through the pipeline (the user's InputAudioRawFrames and the bot's
 // Output/TTS audio), keeps the two tracks time-aligned by padding silence for
-// wall-clock gaps, and delivers the recording through callbacks: a merged mix
+// wall-clock gaps, and hands the recording over through events: a merged mix
 // (mono) or interleaved stereo (user left, bot right), and the separate tracks.
 //
 // Recording is off until started, either automatically at pipeline start
 // (AutoStart) or by StartRecording / an AudioBufferStartRecordingFrame. It is
-// stopped by StopRecording, an AudioBufferStopRecordingFrame, or pipeline
-// shutdown, which flushes the final audio and fires OnRecordingStopped.
+// stopped by StopRecording, an AudioBufferStopRecordingFrame, or the pipeline
+// ending or being canceled, which flushes the final audio and raises
+// EventRecordingStopped.
 package audiobuffer
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -27,6 +29,61 @@ import (
 // triggers silence padding. It sits safely above normal jitter.
 const silenceGapThreshold = 200 * time.Millisecond
 
+// Events a Processor raises. Each handler runs as a task of its own, with the
+// processor as its source, so a slow handler (writing a file, uploading) does
+// not hold up the frames behind it.
+const (
+	// EventAudioData fires with the merged recording (mono mix or interleaved
+	// stereo) at each BufferSize boundary and once more when recording stops.
+	// It carries an AudioData.
+	//
+	//	event.On(rec.Events(), audiobuffer.EventAudioData,
+	//	    func(ctx context.Context, d audiobuffer.AudioData) { … })
+	EventAudioData = "on_audio_data"
+	// EventTrackAudioData fires with the separate, time-aligned user and bot
+	// tracks at each BufferSize boundary and once more when recording stops. It
+	// carries a TrackAudioData.
+	EventTrackAudioData = "on_track_audio_data"
+	// EventUserTurnAudio fires with everything the user said during one turn,
+	// mono, once that turn ends. It carries a TurnAudioData, and fires only with
+	// Config.EnableTurnAudio.
+	EventUserTurnAudio = "on_user_turn_audio"
+	// EventBotTurnAudio fires with everything the bot said during one turn,
+	// mono, once that turn ends. It carries a TurnAudioData, and fires only with
+	// Config.EnableTurnAudio.
+	EventBotTurnAudio = "on_bot_turn_audio"
+	// EventRecordingStarted fires when recording becomes active. It carries
+	// nothing.
+	EventRecordingStarted = "on_recording_started"
+	// EventRecordingStopped fires once recording has stopped and the final
+	// audio has been handed to EventAudioData and EventTrackAudioData. It
+	// carries nothing.
+	EventRecordingStopped = "on_recording_stopped"
+
+	// EventUserTurnAudioData fires with one run of the user's speech, mono,
+	// each time they stop speaking. A turn can hold several runs, so it fires
+	// more than once per turn and says nothing about which turn the audio
+	// belongs to. It carries an AudioData, and fires only with
+	// Config.EnableTurnAudio.
+	//
+	// Deprecated: use EventUserTurnAudio, which reports the turn whole.
+	EventUserTurnAudioData = "on_user_turn_audio_data"
+	// EventBotTurnAudioData fires with one run of the bot's speech, mono, each
+	// time it stops speaking. See EventUserTurnAudioData.
+	//
+	// Deprecated: use EventBotTurnAudio, which reports the turn whole.
+	EventBotTurnAudioData = "on_bot_turn_audio_data"
+)
+
+// deprecatedTurnAudioEvents maps each deprecated per-run event to the event
+// that replaces it.
+//
+//nolint:gochecknoglobals // a fixed table of event names
+var deprecatedTurnAudioEvents = [...][2]string{
+	{EventUserTurnAudioData, EventUserTurnAudio},
+	{EventBotTurnAudioData, EventBotTurnAudio},
+}
+
 // Config configures a recording Processor.
 type Config struct {
 	// SampleRate overrides the recording sample rate in Hz; 0 uses the pipeline
@@ -35,49 +92,46 @@ type Config struct {
 	// NumChannels is 1 for a mono mix of user and bot, or 2 for stereo with the
 	// user on the left and the bot on the right; 0 uses 1.
 	NumChannels int
-	// BufferSize is the byte threshold at which OnAudioData and OnTrackAudioData
-	// fire with the audio accumulated so far; 0 emits only when recording stops.
+	// BufferSize is the byte threshold at which EventAudioData and
+	// EventTrackAudioData fire with the audio accumulated so far; 0 emits only
+	// when recording stops.
 	BufferSize int
 	// AutoStart begins recording as soon as the pipeline starts.
 	AutoStart bool
 
-	// OnRecordingStarted is called when recording transitions to active.
-	OnRecordingStarted func()
-	// OnRecordingStopped is called after recording stops and the final audio has
-	// been delivered.
-	OnRecordingStopped func()
-	// OnAudioData receives the merged recording (mono mix or interleaved stereo)
-	// at each BufferSize boundary and once more on stop.
-	OnAudioData func(audio []byte, sampleRate, numChannels int)
-	// OnTrackAudioData receives the separate, time-aligned user and bot tracks at
-	// each BufferSize boundary and once more on stop.
-	OnTrackAudioData func(user, bot []byte, sampleRate, numChannels int)
-
-	// EnableTurnAudio delivers each turn's audio on its own, as that turn ends,
-	// through OnUserTurnAudio and OnBotTurnAudio. It is off by default: the
-	// session tracks are what a recording wants, and a turn's audio is for
-	// something that works turn by turn, scoring one utterance or handing it to a
-	// classifier. The session tracks cannot be cut into turns afterwards, since
-	// nothing in them marks where a turn began.
+	// EnableTurnAudio reports each turn's audio on its own, as that turn ends,
+	// through EventUserTurnAudio and EventBotTurnAudio. It is off by default:
+	// the session tracks are what a recording wants, and a turn's audio is for
+	// something that works turn by turn, scoring one utterance or handing it to
+	// a classifier. The session tracks cannot be cut into turns afterwards,
+	// since nothing in them marks where a turn began.
 	//
 	// It needs the worker to be tracking turns, which it does by default, since
 	// the turn tracker is what says where a turn ended.
 	EnableTurnAudio bool
-	// OnUserTurnAudio receives everything the user said during one turn, mono,
-	// once that turn ends.
-	OnUserTurnAudio func(d TurnAudioData)
-	// OnBotTurnAudio receives everything the bot said during one turn, mono, once
-	// that turn ends.
-	OnBotTurnAudio func(d TurnAudioData)
+}
 
-	// OnUserTurnAudioData receives one run of the user's speech, mono, each time
-	// they stop speaking. A turn can hold several runs, so it fires more than
-	// once per turn and says nothing about which turn the audio belongs to; use
-	// OnUserTurnAudio for that.
-	OnUserTurnAudioData func(audio []byte, sampleRate, numChannels int)
-	// OnBotTurnAudioData receives one run of the bot's speech, mono, each time it
-	// stops speaking. See OnUserTurnAudioData.
-	OnBotTurnAudioData func(audio []byte, sampleRate, numChannels int)
+// AudioData is audio handed over by EventAudioData, EventUserTurnAudioData and
+// EventBotTurnAudioData.
+type AudioData struct {
+	// Audio is raw PCM.
+	Audio []byte
+	// SampleRate is the rate of the audio, in Hz.
+	SampleRate int
+	// NumChannels is how many channels the audio has.
+	NumChannels int
+}
+
+// TrackAudioData is the two tracks handed over by EventTrackAudioData.
+type TrackAudioData struct {
+	// User is the user's track, as raw mono PCM.
+	User []byte
+	// Bot is the bot's track, as raw mono PCM, as long as User.
+	Bot []byte
+	// SampleRate is the rate of the tracks, in Hz.
+	SampleRate int
+	// NumChannels is how many channels the merged recording has.
+	NumChannels int
 }
 
 // TurnAudioData is one speaker's audio for one conversation turn.
@@ -96,6 +150,14 @@ type TurnAudioData struct {
 // Processor records the pipeline's audio. It is placed downstream, typically
 // after the output transport, so it sees both the user's input audio and the
 // bot's output audio.
+//
+// It reports what it records through its events (see EventAudioData and the
+// others), which any number of handlers can subscribe to:
+//
+//	event.On(rec.Events(), audiobuffer.EventTrackAudioData,
+//	    func(ctx context.Context, d audiobuffer.TrackAudioData) { … })
+//	event.OnSignal(rec.Events(), audiobuffer.EventRecordingStopped,
+//	    func(ctx context.Context) { … })
 type Processor struct {
 	*processor.Base
 	cfg Config
@@ -141,8 +203,21 @@ func New(cfg Config) *Processor {
 	if cfg.NumChannels == 0 {
 		cfg.NumChannels = 1
 	}
-	p := &Processor{cfg: cfg, channels: cfg.NumChannels}
+	p := &Processor{cfg: cfg, channels: cfg.NumChannels, bufSize: cfg.BufferSize}
 	p.Base = processor.New("AudioBuffer", p)
+	ev := p.Events()
+	ev.Register(EventAudioData, false)
+	ev.Register(EventTrackAudioData, false)
+	ev.Register(EventUserTurnAudioData, false)
+	ev.Register(EventBotTurnAudioData, false)
+	ev.Register(EventUserTurnAudio, false)
+	ev.Register(EventBotTurnAudio, false)
+	ev.Register(EventRecordingStarted, false)
+	ev.Register(EventRecordingStopped, false)
+	for _, d := range deprecatedTurnAudioEvents {
+		ev.Deprecate(d[0], fmt.Sprintf(
+			"audiobuffer: %s is deprecated and will be removed. Use %s instead.", d[0], d[1]))
+	}
 	return p
 }
 
@@ -169,24 +244,31 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 		return err
 	}
 
-	switch f := f.(type) {
-	case *frames.StartFrame:
-		p.onStart(f)
+	if _, ok := f.(*frames.StartFrame); ok {
+		if p.cfg.EnableTurnAudio {
+			p.attachTurnTracker()
+		}
+		if p.cfg.AutoStart {
+			p.startRecording(ctx)
+		}
+	}
+
+	switch f.(type) {
 	case *frames.AudioBufferStartRecordingFrame:
-		p.startRecording()
+		p.startRecording(ctx)
 	case *frames.AudioBufferStopRecordingFrame:
-		if err := p.stopRecording(); err != nil {
+		if err := p.stopRecording(ctx); err != nil {
 			return err
 		}
 	}
 
-	if err := p.record(f); err != nil {
+	if err := p.record(ctx, f); err != nil {
 		return err
 	}
 
 	switch f.(type) {
 	case *frames.CancelFrame, *frames.EndFrame:
-		if err := p.stopRecording(); err != nil {
+		if err := p.stopRecording(ctx); err != nil {
 			return err
 		}
 	}
@@ -194,7 +276,8 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	return p.PushFrame(ctx, f, dir)
 }
 
-// Cleanup releases the resamplers after the processor stops.
+// Cleanup waits for the event handlers still running and releases the
+// resamplers after the processor stops.
 func (p *Processor) Cleanup(ctx context.Context) error {
 	err := p.Base.Cleanup(ctx)
 	p.mu.Lock()
@@ -210,13 +293,20 @@ func (p *Processor) Cleanup(ctx context.Context) error {
 	return err
 }
 
-// StartRecording begins recording. It does nothing if already recording.
-func (p *Processor) StartRecording() { p.startRecording() }
+// StartRecording begins recording: it clears the tracks, starts the resamplers
+// afresh and raises EventRecordingStarted. It does nothing if already
+// recording.
+func (p *Processor) StartRecording(ctx context.Context) { p.startRecording(ctx) }
 
-// StopRecording flushes the buffered audio and stops recording. It does nothing
-// if not recording. It fails, and leaves the recording running, when the
-// buffered tracks cannot be merged (see MergeAudioBuffers).
-func (p *Processor) StopRecording() error { return p.stopRecording() }
+// StopRecording hands the buffered audio to EventAudioData and
+// EventTrackAudioData, stops recording and raises EventRecordingStopped. It
+// does nothing if not recording. It fails, and leaves the recording running,
+// when the buffered tracks cannot be merged (see MergeAudioBuffers).
+//
+// It stops at once, so bot audio still queued in the pipeline is not recorded.
+// To stop after the queued audio has played, push an
+// AudioBufferStopRecordingFrame instead.
+func (p *Processor) StopRecording(ctx context.Context) error { return p.stopRecording(ctx) }
 
 // Recording reports whether recording is active.
 func (p *Processor) Recording() bool {
@@ -271,19 +361,7 @@ func (p *Processor) mergeLocked(user, bot []byte) ([]byte, error) {
 	}
 }
 
-func (p *Processor) onStart(_ *frames.StartFrame) {
-	p.mu.Lock()
-	p.bufSize = p.cfg.BufferSize
-	p.mu.Unlock()
-	if p.cfg.EnableTurnAudio {
-		p.attachTurnTracker()
-	}
-	if p.cfg.AutoStart {
-		p.startRecording()
-	}
-}
-
-func (p *Processor) startRecording() {
+func (p *Processor) startRecording(ctx context.Context) {
 	p.mu.Lock()
 	if p.recording {
 		p.mu.Unlock()
@@ -295,12 +373,10 @@ func (p *Processor) startRecording() {
 	// audio converted before it.
 	p.resetResamplersLocked(true, true)
 	p.mu.Unlock()
-	if p.cfg.OnRecordingStarted != nil {
-		p.cfg.OnRecordingStarted()
-	}
+	p.Events().Call(ctx, EventRecordingStarted, p)
 }
 
-func (p *Processor) stopRecording() error {
+func (p *Processor) stopRecording(ctx context.Context) error {
 	p.mu.Lock()
 	if !p.recording {
 		p.mu.Unlock()
@@ -317,17 +393,15 @@ func (p *Processor) stopRecording() error {
 	p.recording = false
 	p.mu.Unlock()
 
-	p.deliver(snap)
-	if p.cfg.OnRecordingStopped != nil {
-		p.cfg.OnRecordingStopped()
-	}
+	p.deliver(ctx, snap)
+	p.Events().Call(ctx, EventRecordingStopped, p)
 	return nil
 }
 
 // record buffers one frame's audio when recording, keeping the user and bot
 // tracks time-aligned, and flushes when a buffer reaches BufferSize. It runs
-// under the lock; callbacks fire after it is released.
-func (p *Processor) record(f frames.Frame) error {
+// under the lock; the events are raised after it is released.
+func (p *Processor) record(ctx context.Context, f frames.Frame) error {
 	p.mu.Lock()
 	if !p.recording {
 		p.mu.Unlock()
@@ -372,8 +446,8 @@ func (p *Processor) record(f frames.Frame) error {
 	}
 	p.mu.Unlock()
 
-	p.deliver(snap)
-	p.deliverTurn(turn)
+	p.deliver(ctx, snap)
+	p.deliverTurn(ctx, turn)
 	return nil
 }
 
@@ -385,7 +459,7 @@ type turnRecording struct {
 }
 
 // recordTurn folds one frame into the turn buffers and reports a turn that has
-// just ended. It runs with the lock held; the callback fires after it is
+// just ended. It runs with the lock held; the event is raised after it is
 // released.
 //
 // The user's audio is buffered whether or not they are known to be speaking,
@@ -445,19 +519,20 @@ func (p *Processor) attachTurnTracker() {
 		tracker = running.TurnTracker()
 	}
 	if tracker == nil {
-		slog.Warn("turn audio is enabled but the worker is not tracking turns, "+
-			"so no turn audio will be reported", "processor", p.Name())
+		slog.Warn("EnableTurnAudio is set but turn tracking is off, so no turn audio will be "+
+			"reported. Construct the pipeline worker with EnableTurnTracking set to true.",
+			"processor", p.Name())
 		return
 	}
-	tracker.Add(observers.EventTurnEnded, func(_ context.Context, _ any, args ...any) {
+	tracker.Add(observers.EventTurnEnded, func(ctx context.Context, _ any, args ...any) {
 		turn, _ := args[0].(int)
-		p.emitTurnAudio(turn)
+		p.emitTurnAudio(ctx, turn)
 	})
 	p.turnTrackerAttached = true
 }
 
 // emitTurnAudio reports each speaker's audio for a turn that has just ended.
-func (p *Processor) emitTurnAudio(turn int) {
+func (p *Processor) emitTurnAudio(ctx context.Context, turn int) {
 	p.mu.Lock()
 	// A barge-in ends the turn before the bot stops, so the bot's last run is
 	// closed here. Closing the user's would pull the start of their interruption
@@ -468,34 +543,30 @@ func (p *Processor) emitTurnAudio(turn int) {
 	p.userTurnAudio, p.botTurnAudio = nil, nil
 	p.mu.Unlock()
 
-	if len(user) > 0 && p.cfg.OnUserTurnAudio != nil {
-		p.cfg.OnUserTurnAudio(TurnAudioData{
+	if len(user) > 0 {
+		p.Events().Call(ctx, EventUserTurnAudio, p, TurnAudioData{
 			TurnNumber: turn, Audio: user, SampleRate: rate, NumChannels: 1,
 		})
 	}
-	if len(bot) > 0 && p.cfg.OnBotTurnAudio != nil {
-		p.cfg.OnBotTurnAudio(TurnAudioData{
+	if len(bot) > 0 {
+		p.Events().Call(ctx, EventBotTurnAudio, p, TurnAudioData{
 			TurnNumber: turn, Audio: bot, SampleRate: rate, NumChannels: 1,
 		})
 	}
 }
 
-// deliverTurn hands one turn's audio over, outside the lock. A turn that
-// produced no audio is still reported, so a consumer counting turns sees them
+// deliverTurn hands one run of speech over, outside the lock. A run that
+// produced no audio is still reported, so a consumer counting runs sees them
 // all.
-func (p *Processor) deliverTurn(r *turnRecording) {
+func (p *Processor) deliverTurn(ctx context.Context, r *turnRecording) {
 	if r == nil {
 		return
 	}
+	name := EventBotTurnAudioData
 	if r.user {
-		if p.cfg.OnUserTurnAudioData != nil {
-			p.cfg.OnUserTurnAudioData(r.audio, r.sampleRate, 1)
-		}
-		return
+		name = EventUserTurnAudioData
 	}
-	if p.cfg.OnBotTurnAudioData != nil {
-		p.cfg.OnBotTurnAudioData(r.audio, r.sampleRate, 1)
-	}
+	p.Events().Call(ctx, name, p, AudioData{Audio: r.audio, SampleRate: r.sampleRate, NumChannels: 1})
 }
 
 // addUserAudio appends resampled user audio, padding the silence gap since the
@@ -525,20 +596,20 @@ func (p *Processor) addBotAudio(res []byte) {
 	p.botBuf = append(p.botBuf, res...)
 }
 
-// deliver fires the audio-data callbacks for a snapshot outside the lock.
-func (p *Processor) deliver(r *recording) {
+// deliver raises the audio-data events for a snapshot outside the lock.
+func (p *Processor) deliver(ctx context.Context, r *recording) {
 	if r == nil {
 		return
 	}
-	if p.cfg.OnAudioData != nil {
-		p.cfg.OnAudioData(r.merged, r.sampleRate, r.channels)
-	}
-	if p.cfg.OnTrackAudioData != nil {
-		p.cfg.OnTrackAudioData(r.user, r.bot, r.sampleRate, r.channels)
-	}
+	p.Events().Call(ctx, EventAudioData, p, AudioData{
+		Audio: r.merged, SampleRate: r.sampleRate, NumChannels: r.channels,
+	})
+	p.Events().Call(ctx, EventTrackAudioData, p, TrackAudioData{
+		User: r.user, Bot: r.bot, SampleRate: r.sampleRate, NumChannels: r.channels,
+	})
 }
 
-// recording is a snapshot of the buffered audio to hand to the callbacks.
+// recording is a snapshot of the buffered audio to hand to the events.
 type recording struct {
 	merged     []byte
 	user       []byte
