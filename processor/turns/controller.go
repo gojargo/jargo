@@ -595,7 +595,11 @@ func (c *UserTurnController) onUserTurnSpeculationCanceled(StopStrategy) {
 	if c.hooks.SpeculationCanceled != nil {
 		c.hooks.SpeculationCanceled(c.ctx)
 	}
-	c.processLocked(frames.NewUserTurnResponseCancelFrame())
+	if err := c.processLocked(frames.NewUserTurnResponseCancelFrame()); err != nil {
+		// Nothing is driving this frame for the error to be returned to: the
+		// withdrawal is a report from a strategy.
+		slog.Error("turns: a stop strategy failed on the withdrawn speculation", "err", err)
+	}
 }
 
 // onUserTurnStopped takes a stop strategy's report that the user is done.
