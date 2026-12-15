@@ -564,8 +564,14 @@ func (o *Observer) audioLevelMessageFor(f frames.Frame) (Message, bool, bool) {
 	if !lastSent.IsZero() && now.Sub(*lastSent) <= params.audioLevelPeriod() {
 		return Message{}, false, true
 	}
+	level, err := tracker.Volume()
+	if err != nil {
+		// The level is not sent, and is due again with the next audio.
+		slog.Error("rtvi: measuring the audio level failed", "err", err)
+		return Message{}, false, true
+	}
 	*lastSent = now
-	return build(tracker.Volume()), true, true
+	return build(level), true, true
 }
 
 // onUnlessOff reads a category that is reported unless it was explicitly turned

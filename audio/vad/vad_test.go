@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+
+	"github.com/gojargo/jargo/audio/loudness"
 )
 
 // fakeConfidencer returns scripted confidences, one per analysis frame, so the
@@ -339,4 +341,18 @@ func TestAnalysesOfOneAnalyzerRunOneAtATime(t *testing.T) {
 			t.Errorf("up to %d frames scored at once, want 1", g.most)
 		}
 	})
+}
+
+// TestAnalyzeAudioFailsWhenTheVolumeCannotBeMeasured checks a frame whose
+// volume cannot be measured (at a rate no loudness meter runs at) fails the
+// analysis rather than reading as silence.
+func TestAnalyzeAudioFailsWhenTheVolumeCannotBeMeasured(t *testing.T) {
+	fc := &fakeConfidencer{frameSamples: 8, confs: []float64{0.9}}
+	m := NewBase(fc, 0, DefaultParams())
+	if err := m.SetSampleRate(15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AnalyzeAudio(make([]byte, 16)); !errors.Is(err, loudness.ErrSampleRateOutOfRange) {
+		t.Errorf("AnalyzeAudio err = %v, want %v", err, loudness.ErrSampleRateOutOfRange)
+	}
 }

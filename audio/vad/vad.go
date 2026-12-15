@@ -323,7 +323,11 @@ func (m *Base) runAnalyzer(buffer []byte) (State, error) {
 		m.buf = m.buf[m.frameNumBytes:]
 		confidence := m.self.VoiceConfidence(frame)
 		m.volume.Update(frame, m.sampleRate)
-		m.prevVolume = loudness.Smooth(m.volume.Volume(), m.prevVolume, loudness.SmoothingFactor)
+		volume, err := m.volume.Volume()
+		if err != nil {
+			return m.state, err
+		}
+		m.prevVolume = loudness.Smooth(volume, m.prevVolume, loudness.SmoothingFactor)
 		m.advance(confidence >= m.params.Confidence && m.prevVolume >= m.params.MinVolume)
 	}
 

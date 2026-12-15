@@ -265,6 +265,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ProcessFrame`, so the processor hosting it (`vadproc.Processor`, the user
   aggregator) reports it as an error frame. An analyzer of your own that
   overrides `AnalyzeAudio` returns a nil error.
+- **Breaking:** `loudness.Volume` and `loudness.Tracker.Volume` return
+  `(float64, error)`. Audio shorter than a gating block fails with
+  `loudness.ErrAudioTooShort`, and a sample rate no meter measures at with
+  `loudness.ErrSampleRateOutOfRange`, where both read 0 as if silent. A tracker
+  whose measurement failed measures again at the next read. A voice activity
+  analysis whose volume cannot be measured fails with that error, and the RTVI
+  observer logs it and sends no audio level for that frame.
 
 ### Fixed
 

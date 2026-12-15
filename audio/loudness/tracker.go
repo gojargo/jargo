@@ -1,6 +1,9 @@
 package loudness
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // windowSecs is the span of audio a Tracker measures. Loudness is measured over
 // a BS.1770 gating block, which is 400 ms. The audio chunks flowing through a
@@ -32,23 +35,42 @@ type Tracker struct {
 	buf            []byte
 	volume         float64
 	// meter measures the window. It is nil while the sample rate is one no
-	// meter can measure at, which reads as silence.
+	// meter can measure at.
 	meter *Meter
 	// stale is set once the window holds audio that has not been measured yet.
 	stale bool
+	// measure measures the window, nil for measureWindow. A test replaces it
+	// to count the measurements.
+	measure func(t *Tracker) (float64, error)
 }
 
 // Volume is the volume of the audio in the rolling window, between 0 (quiet)
 // and 1 (loud). It reads 0 until the window holds a measurable amount of audio.
-func (t *Tracker) Volume() float64 {
+//
+// A full window at a sample rate no meter can measure at fails with
+// ErrSampleRateOutOfRange, and is measured again at the next read.
+func (t *Tracker) Volume() (float64, error) {
 	if t.stale {
-		t.volume = 0
-		if t.meter != nil {
-			t.volume = t.meter.volume(t.buf)
+		measure := t.measure
+		if measure == nil {
+			measure = measureWindow
 		}
+		volume, err := measure(t)
+		if err != nil {
+			return 0, err
+		}
+		t.volume = volume
 		t.stale = false
 	}
-	return t.volume
+	return t.volume, nil
+}
+
+// measureWindow measures the window through the tracker's meter.
+func measureWindow(t *Tracker) (float64, error) {
+	if t.meter == nil {
+		return 0, fmt.Errorf("%w: %d Hz", ErrSampleRateOutOfRange, t.sampleRate)
+	}
+	return t.meter.volume(t.buf)
 }
 
 // Update adds audio to the rolling window. Changing the sample rate discards
