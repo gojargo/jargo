@@ -180,7 +180,8 @@ func (m *Background) Stop(context.Context) error { return nil }
 // Mix blends the current sound into pcm at the current volume when enabled,
 // clipping to the 16-bit range, and advances the play position. It returns pcm
 // untouched when mixing is off, when no sound is selected, or when a
-// non-looping sound has run out.
+// non-looping sound has run out. Audio to mix into that is not a whole number
+// of 16-bit samples is refused with audio.ErrPartialSample.
 func (m *Background) Mix(_ context.Context, pcm []byte) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -190,10 +191,13 @@ func (m *Background) Mix(_ context.Context, pcm []byte) ([]byte, error) {
 		return pcm, nil
 	}
 
+	if len(pcm)%2 != 0 {
+		return nil, fmt.Errorf("mixer: %w: %d bytes", audio.ErrPartialSample, len(pcm))
+	}
 	// Take the next chunk of the sound whole, as long as the outgoing audio.
 	// Wrapping part-way through would splice two unrelated points of the
 	// waveform together, which is heard as a click.
-	n := len(pcm) - len(pcm)%2
+	n := len(pcm)
 	if n == 0 {
 		return pcm, nil
 	}

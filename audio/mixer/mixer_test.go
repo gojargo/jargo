@@ -3,8 +3,10 @@ package mixer_test
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/audio/mixer"
 	"github.com/gojargo/jargo/frames"
 )
@@ -388,5 +390,14 @@ func TestStartStop(t *testing.T) {
 	}
 	if err := m.Stop(t.Context()); err != nil {
 		t.Errorf("Stop: %v", err)
+	}
+}
+
+// TestMixRefusesPartialSamples checks audio that is not a whole number of
+// 16-bit samples is an error rather than having its last byte dropped.
+func TestMixRefusesPartialSamples(t *testing.T) {
+	m := one(t, mixer.Config{Volume: new(1.0)}, 1000, 1000)
+	if _, err := m.Mix(t.Context(), []byte{1, 2, 3}); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("Mix err = %v, want audio.ErrPartialSample", err)
 	}
 }

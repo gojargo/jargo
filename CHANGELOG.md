@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An error from an output mixer's `Mix` ends the output transport's audio
+  task, logged, where the audio was sent unmixed (or, between frames, as
+  silence) and the error dropped. `mixer.Background.Mix` refuses audio that is
+  not a whole number of 16-bit samples with `audio.ErrPartialSample`, where it
+  dropped the last byte.
+
 - **Breaking:** `mixer.Config.Volume` is a `*float64`, nil for the 0.4
   default, so a mixer can be built at volume 0 (a silent background for a
   "volume" setting to raise). It was a `float64` that took 0 for the default;

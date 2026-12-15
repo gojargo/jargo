@@ -729,12 +729,11 @@ func (s *mediaSender) nextFrameWithMixer() func(ctx context.Context, t *tasks.Ta
 			return nil, false
 		}
 		if f, ok := s.audioQueue.tryGet(); ok {
-			s.filterAudio(ctx, f)
-			if err := s.applyVolume(f); err != nil {
-				audioTaskFailed(err)
+			blended, err := s.prepareMixed(ctx, f)
+			if err != nil {
 				return nil, false
 			}
-			if s.blendMixer(ctx, f) {
+			if blended {
 				lastFrameAt = time.Now()
 			}
 			return f, true
@@ -746,7 +745,10 @@ func (s *mediaSender) nextFrameWithMixer() func(ctx context.Context, t *tasks.Ta
 		}
 		mixed, err := s.mixer.Mix(ctx, silence)
 		if err != nil {
-			mixed = silence
+			if !canceled(ctx) {
+				audioTaskFailed(err)
+			}
+			return nil, false
 		}
 		generated = true
 		return s.address(frames.NewOutputAudioRawFrame(mixed, s.sampleRate, s.channels)), true
@@ -803,19 +805,38 @@ func audioTaskFailed(err error) {
 	slog.Error("unexpected error in task", "task", name, "err", err)
 }
 
+// prepareMixed filters a frame taken from the queue, sets its volume and
+// blends the mixer into it, in place, reporting whether it carried audio to mix
+// into. An error ends the audio task, and is logged unless the task is being
+// canceled.
+func (s *mediaSender) prepareMixed(ctx context.Context, f frames.Frame) (bool, error) {
+	s.filterAudio(ctx, f)
+	if err := s.applyVolume(f); err != nil {
+		audioTaskFailed(err)
+		return false, err
+	}
+	blended, err := s.blendMixer(ctx, f)
+	if err != nil && !canceled(ctx) {
+		audioTaskFailed(err)
+	}
+	return blended, err
+}
+
 // blendMixer mixes the mixer's audio into a queued frame, in place. It reports
 // whether the frame carried any audio to mix into, which is how the task knows
-// when audio last flowed. A mix that fails leaves the frame as it was, so the
-// bot is still heard without the auxiliary audio behind it.
-func (s *mediaSender) blendMixer(ctx context.Context, f frames.Frame) bool {
+// when audio last flowed. A mix that fails returns its error, which ends the
+// audio task.
+func (s *mediaSender) blendMixer(ctx context.Context, f frames.Frame) (bool, error) {
 	pcm, _, _ := outputAudio(f)
 	if pcm == nil {
-		return false
+		return false, nil
 	}
-	if mixed, err := s.mixer.Mix(ctx, pcm); err == nil {
-		setOutputAudio(f, mixed)
+	mixed, err := s.mixer.Mix(ctx, pcm)
+	if err != nil {
+		return false, err
 	}
-	return true
+	setOutputAudio(f, mixed)
+	return true, nil
 }
 
 // sendEndSilence writes a short run of silence after the last of the audio, so
