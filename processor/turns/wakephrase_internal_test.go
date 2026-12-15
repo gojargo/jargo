@@ -46,12 +46,12 @@ func newWakeHarness(t *testing.T, startMode StrategyMode, start ...StartStrategy
 
 func (h *wakeHarness) end() { h.c.Locked(h.stop.ReportStopped) }
 
-func (h *wakeHarness) transcribe(text string) { h.c.Process(transcript(text)) }
+func (h *wakeHarness) transcribe(text string) { processFrame(h.c, transcript(text)) }
 
 // say is the VAD hearing the user, then the transcript.
 func (h *wakeHarness) say(text string) {
-	h.c.Process(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
-	h.c.Process(frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
+	processFrame(h.c, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+	processFrame(h.c, frames.NewVADUserStoppedSpeakingFrame(0, time.Now()))
 	h.transcribe(text)
 }
 
@@ -185,7 +185,7 @@ func TestWakeOnlyEnoughWordsInterruptTheBotOnceAwake(t *testing.T) {
 			NewMinWordsStart(MinWordsStartConfig{MinWords: 3}))
 		h.transcribe("hey jargo")
 		h.end()
-		h.c.Process(frames.NewBotStartedSpeakingFrame())
+		processFrame(h.c, frames.NewBotStartedSpeakingFrame())
 
 		h.transcribe("uh huh")
 		if n := h.count(); n != 1 {
@@ -396,7 +396,7 @@ func TestWakeAHandlerThatPushesAndWaitsDoesNotHoldUpTurns(t *testing.T) {
 			}
 		}
 
-		step("hearing the wake phrase", func() { c.Process(transcript("hey jargo")) })
+		step("hearing the wake phrase", func() { processFrame(c, transcript("hey jargo")) })
 		select {
 		case f := <-pushed:
 			if _, ok := f.(*frames.TTSSpeakFrame); !ok {
@@ -408,7 +408,7 @@ func TestWakeAHandlerThatPushesAndWaitsDoesNotHoldUpTurns(t *testing.T) {
 
 		step("ending the turn", func() { c.Locked(stop.ReportStopped) })
 		step("starting another turn", func() {
-			c.Process(frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
+			processFrame(c, frames.NewVADUserStartedSpeakingFrame(0, time.Now()))
 		})
 		n := 0
 		step("counting the turns", func() { c.Locked(func() { n = starts }) })
@@ -484,7 +484,7 @@ func TestWakeAHandlerStillRunningMayCallTheControllerWhileItIsCleanedUp(t *testi
 				t.Fatal(err)
 			}
 
-			runWithin(t, loop, "hearing the wake phrase", func() { c.Process(transcript("hey jargo")) })
+			runWithin(t, loop, "hearing the wake phrase", func() { processFrame(c, transcript("hey jargo")) })
 			select {
 			case <-running:
 			case <-time.After(time.Second):

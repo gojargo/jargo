@@ -118,7 +118,7 @@ func TestSmartTurnAnalyzesAgainAfterCleanup(t *testing.T) {
 
 		speech := make([]byte, logmel.SampleRate/50*2) // 20 ms
 		for i := range 2 {
-			s.AppendAudio(speech, true)
+			mustAppend(t, s, speech, true)
 			if _, _, err := s.AnalyzeEndOfTurn(); err != nil {
 				t.Fatalf("analysis %d: %v", i+1, err)
 			}

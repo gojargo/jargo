@@ -144,6 +144,7 @@ func (fakeTurn) SetSampleRate(int) {}
 func (fakeTurn) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
 	return turn.Incomplete, nil
 }
+
 func (fakeTurn) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 1}, nil
 }

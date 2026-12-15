@@ -10,6 +10,7 @@ package turns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,9 +75,25 @@ func (s *spy) send(str StartStrategy, f frames.Frame) ProcessFrameResult {
 	return str.Process(f)
 }
 
-// sendStop is send for stop strategies. It returns the error the strategy
-// failed the frame with.
-func (s *spy) sendStop(str StopStrategy, f frames.Frame) error {
+// sendStop is send for stop strategies, for a frame the strategy does not
+// fail: an error panics.
+func (s *spy) sendStop(str StopStrategy, f frames.Frame) {
+	if err := s.sendStopErr(str, f); err != nil {
+		panic(fmt.Sprintf("stop strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+}
+
+// processFrame hands a frame to the controller, for a frame no strategy fails:
+// an error panics.
+func processFrame(c *UserTurnController, f frames.Frame) {
+	if err := c.Process(f); err != nil {
+		panic(fmt.Sprintf("a strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+}
+
+// sendStopErr is sendStop for a frame the strategy may fail, returning the
+// error.
+func (s *spy) sendStopErr(str StopStrategy, f frames.Frame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := str.Process(f)
@@ -1458,6 +1475,7 @@ func (slowAnalyzer) SetSampleRate(int) {}
 func (slowAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
 	return turn.Incomplete, nil
 }
+
 func (a slowAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	time.Sleep(a.took)
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 0.9, E2EProcessing: a.took}, nil
@@ -2018,6 +2036,7 @@ func (failingAnalyzer) SetSampleRate(int) {}
 func (a failingAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
 	return a.complete, a.appendErr
 }
+
 func (failingAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Incomplete, nil, errModel
 }
@@ -2038,7 +2057,7 @@ func TestTurnAnalyzerStopReturnsAFailedAnalysisOnVADStop(t *testing.T) {
 		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 100*time.Millisecond))
 		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
 		spy.sendStop(s, transcript("hello"))
-		err := spy.sendStop(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		err := spy.sendStopErr(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
 		if !errors.Is(err, errModel) {
 			t.Fatalf("Process err = %v, want %v", err, errModel)
 		}
@@ -2065,7 +2084,7 @@ func TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet(t *testing.T) {
 	})
 	spy := attachStop(s)
 
-	err := spy.sendStop(s, frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
+	err := spy.sendStopErr(s, frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
 	if !errors.Is(err, errModel) {
 		t.Fatalf("Process err = %v, want %v", err, errModel)
 	}
@@ -2086,7 +2105,7 @@ func TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses(t *testing.T) {
 	})
 	spy := attachStop(s)
 
-	err := spy.sendStop(s, frames.NewInputAudioRawFrame(make([]byte, 641), 16000, 1))
+	err := spy.sendStopErr(s, frames.NewInputAudioRawFrame(make([]byte, 641), 16000, 1))
 	if !errors.Is(err, errAudio) {
 		t.Fatalf("Process err = %v, want %v", err, errAudio)
 	}

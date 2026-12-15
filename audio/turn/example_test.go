@@ -31,7 +31,9 @@ func (*energyTurn) PredictEndpoint(audio []float32) (turn.Prediction, error) {
 func ExampleNewBaseSmartTurn() {
 	var a turn.Analyzer = newEnergyTurn()
 	a.SetSampleRate(16000)
-	a.AppendAudio(make([]byte, 640), true) // 20 ms of silence counted as speech
+	if _, err := a.AppendAudio(make([]byte, 640), true); err != nil { // 20 ms of silence counted as speech
+		panic(err)
+	}
 
 	state, metrics, err := a.AnalyzeEndOfTurn()
 	if err != nil {

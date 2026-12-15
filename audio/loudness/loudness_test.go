@@ -213,7 +213,8 @@ func TestVolumeOfLessThanAGatingBlockFails(t *testing.T) {
 // A sample rate the meter cannot measure at fails rather than reading a number.
 func TestVolumeAtAnUnsupportedRateFails(t *testing.T) {
 	for _, rate := range []int{0, 15, 2822401} {
-		if _, err := loudness.Volume(pcmOf(lcgNoise(8000, 20000, 1)), rate); !errors.Is(err, loudness.ErrSampleRateOutOfRange) {
+		_, err := loudness.Volume(pcmOf(lcgNoise(8000, 20000, 1)), rate)
+		if !errors.Is(err, loudness.ErrSampleRateOutOfRange) {
 			t.Errorf("Volume() at %d Hz err = %v, want %v", rate, err, loudness.ErrSampleRateOutOfRange)
 		}
 		if m := loudness.NewMeter(rate); m != nil {

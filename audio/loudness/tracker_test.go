@@ -29,7 +29,7 @@ func tone(ms, rate int, amp float64) []byte {
 // noise builds n samples of Gaussian noise of standard deviation amp, as mono
 // 16-bit PCM, the same for the same seed.
 func noise(n int, amp float64, seed uint64) []byte {
-	rng := rand.New(rand.NewPCG(seed, 0))
+	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // seeded test noise
 	pcm := make([]byte, n*2)
 	for i := range n {
 		v := max(math.MinInt16, min(math.MaxInt16, rng.NormFloat64()*amp))
@@ -42,32 +42,32 @@ func noise(n int, amp float64, seed uint64) []byte {
 func windowNumBytes(rate int) int { return int(math.Ceil(windowSecs*float64(rate))) * 2 }
 
 // read is the tracker's volume, failing the test on an error.
-func read(t testing.TB, tr *Tracker) float64 {
-	t.Helper()
+func read(tb testing.TB, tr *Tracker) float64 {
+	tb.Helper()
 	v, err := tr.Volume()
 	if err != nil {
-		t.Fatalf("Volume: %v", err)
+		tb.Fatalf("Volume: %v", err)
 	}
 	return v
 }
 
 // feedRate gives the tracker audio in 20 ms chunks and returns the volume read
 // after each one.
-func feedRate(t testing.TB, tr *Tracker, pcm []byte, rate int) []float64 {
-	t.Helper()
+func feedRate(tb testing.TB, tr *Tracker, pcm []byte, rate int) []float64 {
+	tb.Helper()
 	chunk := rate / 50 * 2
 	var volumes []float64
 	for i := 0; i < len(pcm); i += chunk {
 		tr.Update(pcm[i:min(i+chunk, len(pcm))], rate)
-		volumes = append(volumes, read(t, tr))
+		volumes = append(volumes, read(tb, tr))
 	}
 	return volumes
 }
 
 // feed is feedRate at trackerRate.
-func feed(t testing.TB, tr *Tracker, pcm []byte) []float64 {
-	t.Helper()
-	return feedRate(t, tr, pcm, trackerRate)
+func feed(tb testing.TB, tr *Tracker, pcm []byte) []float64 {
+	tb.Helper()
+	return feedRate(tb, tr, pcm, trackerRate)
 }
 
 // TestTrackerReadsZeroUntilTheWindowFills checks a partly filled window measures

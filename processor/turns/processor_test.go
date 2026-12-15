@@ -278,6 +278,7 @@ func (stubAnalyzer) SetSampleRate(int) {}
 func (stubAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
 	return turn.Incomplete, nil
 }
+
 func (stubAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Incomplete, nil, nil
 }

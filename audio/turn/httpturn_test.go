@@ -69,7 +69,7 @@ func httpTurn(t *testing.T, h http.HandlerFunc, params *SmartTurnParams) *HTTPSm
 		t.Fatalf("NewHTTPSmartTurn: %v", err)
 	}
 	a.SetSampleRate(16000)
-	a.AppendAudio(make([]byte, 3200), true)
+	mustAppend(t, a, make([]byte, 3200), true)
 	return a
 }
 
@@ -194,7 +194,7 @@ func TestHTTPSmartTurnSendsItsHeaders(t *testing.T) {
 		t.Fatalf("NewHTTPSmartTurn: %v", err)
 	}
 	a.SetSampleRate(16000)
-	a.AppendAudio(make([]byte, 3200), true)
+	mustAppend(t, a, make([]byte, 3200), true)
 	if _, _, err := a.AnalyzeEndOfTurn(); err != nil {
 		t.Fatalf("AnalyzeEndOfTurn: %v", err)
 	}

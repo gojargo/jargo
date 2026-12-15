@@ -41,6 +41,16 @@ func newBufferTestBase(t *testing.T, params *SmartTurnParams) (*BaseSmartTurn, *
 	return b, p
 }
 
+// mustAppend appends audio to an analyzer, failing the test on an error.
+func mustAppend(t *testing.T, a Analyzer, pcm []byte, isSpeech bool) EndOfTurnState {
+	t.Helper()
+	state, err := a.AppendAudio(pcm, isSpeech)
+	if err != nil {
+		t.Fatalf("AppendAudio: %v", err)
+	}
+	return state
+}
+
 // pcmOf builds n samples of little-endian PCM all holding value, the wire format
 // AppendAudio takes.
 func pcmOf(value int16, n int) []byte {
@@ -64,7 +74,7 @@ func TestSmartTurnBufferKeepsSamplesAsInt16(t *testing.T) {
 		for i, s := range want {
 			binary.LittleEndian.PutUint16(pcm[i*2:], uint16(s))
 		}
-		b.AppendAudio(pcm, true)
+		mustAppend(t, b, pcm, true)
 
 		if len(b.buffer) != 1 {
 			t.Fatalf("buffered %d chunks, want 1", len(b.buffer))
@@ -91,7 +101,7 @@ func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 
 		const level = 16000
 		for range 4 {
-			b.AppendAudio(pcmOf(level, chunkSamples), true)
+			mustAppend(t, b, pcmOf(level, chunkSamples), true)
 		}
 
 		if _, _, err := b.processSpeechSegment(); err != nil {
@@ -127,7 +137,7 @@ func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
 
 		const appends = 30
 		for range appends {
-			b.AppendAudio(pcmOf(0, chunkSamples), false)
+			mustAppend(t, b, pcmOf(0, chunkSamples), false)
 			// The trim is by arrival time, so the chunks have to arrive apart.
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -153,7 +163,7 @@ func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 		b, _ := newBufferTestBase(t, params)
 
 		for range 4 {
-			b.AppendAudio(pcmOf(16000, chunkSamples), true)
+			mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 		}
 		if !b.SpeechTriggered() {
 			t.Fatal("four chunks of speech did not open a turn")
@@ -188,12 +198,12 @@ func TestSmartTurnClearDropsAudioFromTheEndedTurn(t *testing.T) {
 			next  = 2000
 		)
 		for range 4 {
-			b.AppendAudio(pcmOf(ended, chunkSamples), true)
+			mustAppend(t, b, pcmOf(ended, chunkSamples), true)
 		}
 		b.Clear()
 
 		for range 4 {
-			b.AppendAudio(pcmOf(next, chunkSamples), true)
+			mustAppend(t, b, pcmOf(next, chunkSamples), true)
 		}
 		if _, _, err := b.processSpeechSegment(); err != nil {
 			t.Fatalf("process segment: %v", err)
@@ -222,7 +232,7 @@ func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 		params.StopSecs = 0.2
 		b, p := newBufferTestBase(t, params)
 
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		// 20 ms per chunk, so the tenth crosses the 200 ms net.
 		var state EndOfTurnState
@@ -286,7 +296,7 @@ func TestSmartTurnWithoutAudioReportsNoMetrics(t *testing.T) {
 func TestSmartTurnReportsThePredictionMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, _ := newBufferTestBase(t, nil)
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if err != nil {
@@ -312,7 +322,7 @@ func TestSmartTurnTimeoutCompletesTheTurn(t *testing.T) {
 			return Prediction{}, fmt.Errorf("request exceeded 3 seconds: %w", ErrSmartTurnTimeout)
 		}), SmartTurnConfig{})
 		b.SetSampleRate(bufferTestRate)
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if err != nil {
@@ -339,7 +349,7 @@ func TestSmartTurnPredictorErrorIsReturned(t *testing.T) {
 			return Prediction{}, boom
 		}), SmartTurnConfig{})
 		b.SetSampleRate(bufferTestRate)
-		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if !errors.Is(err, boom) {
@@ -410,7 +420,7 @@ func TestSmartTurnZeroMaxDurationKeepsTheSegment(t *testing.T) {
 		params.MaxDurationSecs = 0
 		b, p := newBufferTestBase(t, params)
 		for range 4 {
-			b.AppendAudio(pcmOf(16000, chunkSamples), true)
+			mustAppend(t, b, pcmOf(16000, chunkSamples), true)
 		}
 
 		if _, _, err := b.processSpeechSegment(); err != nil {
@@ -429,7 +439,7 @@ func TestSmartTurnMaxDurationKeepsTheEnd(t *testing.T) {
 		params.MaxDurationSecs = 0.04 // two chunks
 		b, p := newBufferTestBase(t, params)
 		for i := range 4 {
-			b.AppendAudio(pcmOf(int16(1000*(i+1)), chunkSamples), true)
+			mustAppend(t, b, pcmOf(int16(1000*(i+1)), chunkSamples), true)
 		}
 
 		if _, _, err := b.processSpeechSegment(); err != nil {

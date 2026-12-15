@@ -303,7 +303,7 @@ type sequenceVAD struct {
 }
 
 func newSequenceVAD(states ...vad.State) *sequenceVAD {
-	return &sequenceVAD{fakeVAD: fakeVAD{states: states, params: vad.DefaultParams()}}
+	return &sequenceVAD{fakeVAD{states: states, params: vad.DefaultParams()}}
 }
 
 func (s *sequenceVAD) AnalyzeAudio([]byte) (vad.State, error) {

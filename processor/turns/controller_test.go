@@ -157,7 +157,9 @@ func (h *harness) do(fn func()) { h.c.Locked(fn) }
 
 func (h *harness) send(fs ...frames.Frame) {
 	for _, f := range fs {
-		h.c.Process(f)
+		if err := h.c.Process(f); err != nil {
+			h.t.Fatalf("Process(%T): %v", f, err)
+		}
 	}
 }
 
