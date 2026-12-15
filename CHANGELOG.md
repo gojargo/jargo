@@ -398,6 +398,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   number of frames half to even. A window exactly half way between two counts
   rounded up, so with Silero's 32 ms frames a 0.4 s stop window confirmed after
   13 frames (416 ms) instead of 12 (384 ms), and 0.08 s after 3 instead of 2.
+- The analyses of one voice activity analyzer run one at a time, in the order
+  they were asked for. Two callers sharing an analyzer (two controllers, or two
+  sessions) analyzed at once, reading and writing the same buffered audio,
+  detection state, volume window and model state.
 
 ### Added
 

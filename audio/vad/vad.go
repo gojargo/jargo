@@ -160,6 +160,12 @@ type Base struct {
 	volume loudness.Tracker
 	// prevVolume is the running volume each new reading is smoothed against.
 	prevVolume float64
+
+	// analyzing holds a token while an analysis runs, so the analyses of one
+	// analyzer never overlap: one asked for while another runs, by a second
+	// caller sharing the analyzer, waits for it, in the order they were asked
+	// for, as on a single worker.
+	analyzing chan struct{}
 }
 
 // NewBase builds the detection logic for an analyzer that scores frames with
@@ -169,7 +175,13 @@ type Base struct {
 // to take the rate from SetSampleRate, which is what a pipeline calls at setup
 // with its input rate. A nonzero rate is kept whatever SetSampleRate is given.
 func NewBase(scorer Scorer, sampleRate int, params Params) *Base {
-	return &Base{self: scorer, initSampleRate: sampleRate, params: params, state: StateQuiet}
+	return &Base{
+		self:           scorer,
+		initSampleRate: sampleRate,
+		params:         params,
+		state:          StateQuiet,
+		analyzing:      make(chan struct{}, 1),
+	}
 }
 
 // vadBase seals Analyzer: a type is an analyzer by embedding Base.
@@ -281,13 +293,18 @@ func (m *Base) advance(speaking bool) {
 // SetSampleRate has set a rate the chunk is buffered and the analysis fails.
 //
 // The analysis runs a model, so a task of a session that calls this lets the
-// session's other tasks run until it returns.
+// session's other tasks run until it returns. The analyses of one analyzer run
+// one at a time, in the order they were asked for.
 func (m *Base) AnalyzeAudio(buffer []byte) (State, error) {
 	var (
 		state State
 		err   error
 	)
-	tasks.Await(func() { state, err = m.runAnalyzer(buffer) })
+	tasks.Await(func() {
+		m.analyzing <- struct{}{}
+		defer func() { <-m.analyzing }()
+		state, err = m.runAnalyzer(buffer)
+	})
 	return state, err
 }
 

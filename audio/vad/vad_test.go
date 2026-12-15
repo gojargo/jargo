@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"math"
+	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 // fakeConfidencer returns scripted confidences, one per analysis frame, so the
@@ -282,4 +284,59 @@ func TestAnalyzeAudioFailsBeforeTheSampleRateIsSet(t *testing.T) {
 	if got := analyze(t, m, nil); got != StateStarting {
 		t.Errorf("state = %v once the rate is set, want starting on the audio kept", got)
 	}
+}
+
+// gatedConfidencer holds each frame it scores until the test lets it go, and
+// counts the frames being scored at once.
+type gatedConfidencer struct {
+	gate    chan struct{}
+	mu      sync.Mutex
+	scoring int
+	most    int
+}
+
+func (*gatedConfidencer) NumFramesRequired() int { return 1600 }
+
+func (g *gatedConfidencer) VoiceConfidence([]byte) float64 {
+	g.mu.Lock()
+	g.scoring++
+	g.most = max(g.most, g.scoring)
+	g.mu.Unlock()
+	<-g.gate
+	g.mu.Lock()
+	g.scoring--
+	g.mu.Unlock()
+	return 0
+}
+
+// TestAnalysesOfOneAnalyzerRunOneAtATime checks two callers sharing an
+// analyzer do not analyze at once: the second waits for the first, since both
+// read and write the same buffer, state and model.
+func TestAnalysesOfOneAnalyzerRunOneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &gatedConfidencer{gate: make(chan struct{})}
+		m := NewBase(g, 0, DefaultParams())
+		if err := m.SetSampleRate(16000); err != nil {
+			t.Fatal(err)
+		}
+
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Go(func() { _, _ = m.AnalyzeAudio(make([]byte, frameBytes)) })
+		}
+		synctest.Wait()
+		g.mu.Lock()
+		scoring := g.scoring
+		g.mu.Unlock()
+		if scoring != 1 {
+			t.Fatalf("%d frames scored at once with the first held, want 1", scoring)
+		}
+
+		g.gate <- struct{}{}
+		g.gate <- struct{}{}
+		wg.Wait()
+		if g.most != 1 {
+			t.Errorf("up to %d frames scored at once, want 1", g.most)
+		}
+	})
 }
