@@ -217,3 +217,33 @@ func TestSetSampleRateKeepsTheRateTheAnalyzerWasBuiltFor(t *testing.T) {
 		t.Errorf("SampleRate() = %d, want 16000", got)
 	}
 }
+
+// TestFrameCountsRoundHalfToEven checks a start or stop window that lands
+// exactly half way between two frame counts rounds to the even count. With
+// Silero's 32 ms frames every odd multiple of 16 ms does: 0.4 s is 12.5 frames
+// and confirms after 12 (384 ms), not 13.
+func TestFrameCountsRoundHalfToEven(t *testing.T) {
+	cases := []struct {
+		rate, frameSamples int
+		secs               float64
+		want               int
+	}{
+		{16000, 512, 0.4, 12},
+		{16000, 512, 0.08, 2},
+		{16000, 512, 0.72, 22},
+		{16000, 512, 0.016, 0},
+		{8000, 256, 0.4, 12},
+		{16000, 512, 0.2, 6},
+	}
+	for _, c := range cases {
+		fc := &fakeConfidencer{frameSamples: c.frameSamples, confs: []float64{0}}
+		m := NewBase(fc, 0, Params{Confidence: 0.7, StartSecs: c.secs, StopSecs: c.secs})
+		if err := m.SetSampleRate(c.rate); err != nil {
+			t.Fatal(err)
+		}
+		if m.startFrames != c.want || m.stopFrames != c.want {
+			t.Errorf("%v s at %d Hz: start %d, stop %d frames, want %d",
+				c.secs, c.rate, m.startFrames, m.stopFrames, c.want)
+		}
+	}
+}

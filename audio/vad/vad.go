@@ -209,8 +209,10 @@ func (m *Base) SetSampleRate(sampleRate int) error {
 	frames := m.self.NumFramesRequired()
 	m.frameNumBytes = frames * 2 // mono, 16-bit
 	framesPerSec := float64(frames) / float64(sampleRate)
-	m.startFrames = int(math.Round(m.params.StartSecs / framesPerSec))
-	m.stopFrames = int(math.Round(m.params.StopSecs / framesPerSec))
+	// A count that lands exactly half way between two rounds to the even one:
+	// with 32 ms frames every odd multiple of 16 ms does, 0.4 s among them.
+	m.startFrames = int(math.RoundToEven(m.params.StartSecs / framesPerSec))
+	m.stopFrames = int(math.RoundToEven(m.params.StopSecs / framesPerSec))
 	m.resetDetection()
 	return nil
 }

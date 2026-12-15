@@ -362,3 +362,27 @@ func TestSileroKeepsTheSampleRateItWasBuiltFor(t *testing.T) {
 		t.Errorf("context = %d samples, want 32", len(s.context))
 	}
 }
+
+// TestSileroStopWindowOfAHalfFrameRoundsToEven checks a 0.4 s stop window,
+// which is 12.5 of Silero's 32 ms frames, confirms after 12 frames (384 ms) at
+// either rate.
+func TestSileroStopWindowOfAHalfFrameRoundsToEven(t *testing.T) {
+	if !onnxrt.Available() {
+		t.Skip("ONNX runtime not configured; set JARGO_ONNXRUNTIME_LIB")
+	}
+	for _, rate := range []int{16000, 8000} {
+		params := DefaultParams()
+		params.StopSecs = 0.4
+		s, err := NewSilero(WithParams(params))
+		if err != nil {
+			t.Fatalf("NewSilero: %v", err)
+		}
+		if err := s.SetSampleRate(rate); err != nil {
+			t.Fatal(err)
+		}
+		if s.stopFrames != 12 {
+			t.Errorf("at %d Hz a 0.4 s stop window is %d frames, want 12", rate, s.stopFrames)
+		}
+		_ = s.Close()
+	}
+}

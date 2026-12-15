@@ -388,6 +388,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stop-seconds safety net ended, the result of every analysis and the model
   loading; at the level below debug, each prediction, its probability and how
   long it took, and a segment skipped for being empty.
+- A voice activity detector rounds the start and stop windows to a whole
+  number of frames half to even. A window exactly half way between two counts
+  rounded up, so with Silero's 32 ms frames a 0.4 s stop window confirmed after
+  13 frames (416 ms) instead of 12 (384 ms), and 0.08 s after 3 instead of 2.
 
 ### Added
 
