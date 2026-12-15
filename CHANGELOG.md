@@ -306,6 +306,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The RNNoise filter at 48 kHz refuses audio that is not a whole number of
+  16-bit samples with `audio.ErrPartialSample`, so the transport reports it and
+  passes audio through. It used to buffer the stray byte, which shifted every
+  later sample by a byte and fed the denoiser noise.
 - A second `Start` of the RNNoise filter without a `Stop` freed the earlier
   denoiser state only on `Stop` (leaking it) and kept the earlier resamplers,
   so restarting at 48 kHz after another rate resampled 48 kHz audio as if it

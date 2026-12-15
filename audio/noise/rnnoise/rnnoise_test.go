@@ -8,6 +8,8 @@ import (
 	"math"
 	"math/rand/v2"
 	"testing"
+
+	"github.com/gojargo/jargo/audio"
 )
 
 // startFilter builds and starts a filter at the given rate, skipping the test
@@ -213,5 +215,20 @@ func TestRestartReplacesTheDenoiserAndResamplers(t *testing.T) {
 	}
 	if destroyed != 2 {
 		t.Errorf("destroyed %d denoisers after Stop, want both", destroyed)
+	}
+}
+
+// At 48 kHz, audio that is not a whole number of samples is an error rather
+// than shifting every later frame by a byte.
+func TestFilterRefusesPartialSamplesAt48kHz(t *testing.T) {
+	stubDenoiser(t)
+	f := newFilter()
+	if err := f.Start(t.Context(), 48000); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = f.Stop(t.Context()) })
+
+	if _, err := f.Filter(t.Context(), make([]byte, 961)); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("Filter err = %v, want audio.ErrPartialSample", err)
 	}
 }

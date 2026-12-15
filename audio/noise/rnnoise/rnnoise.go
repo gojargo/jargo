@@ -238,6 +238,8 @@ func (f *filter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 		if wide, err = f.up.Process(pcm); err != nil {
 			return nil, err
 		}
+	} else if len(pcm)%2 != 0 {
+		return nil, fmt.Errorf("rnnoise: %w: %d bytes", audio.ErrPartialSample, len(pcm))
 	}
 	f.buf = append(f.buf, wide...)
 
