@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 
 	"github.com/gojargo/jargo/audio/resample"
@@ -15,6 +16,9 @@ import (
 //go:embed smart-turn-v3.2-cpu.onnx
 //nolint:gochecknoglobals // embedded model weights
 var smartTurnModel []byte
+
+// embeddedModelName names the model built into the package.
+const embeddedModelName = "smart-turn-v3.2-cpu.onnx"
 
 var errUnexpectedTensor = errors.New("turn: unexpected output tensor type")
 
@@ -49,10 +53,12 @@ func NewSmartTurnV3(opts ...Option) (*SmartTurnV3, error) {
 		opt(&cfg)
 	}
 
+	slog.Debug(fmt.Sprintf("Loading Local Smart Turn v3.x model from %s...", embeddedModelName))
 	session, err := newSmartTurnSession()
 	if err != nil {
 		return nil, err
 	}
+	slog.Debug("Loaded Local Smart Turn v3.x")
 
 	s := &SmartTurnV3{session: session}
 	// Nothing closes the session while the analyzer is in use, since a cleaned

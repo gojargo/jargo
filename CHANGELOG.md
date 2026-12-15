@@ -382,6 +382,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   closed session. The session is now released when the analyzer is garbage
   collected. The predictions of one smart-turn analyzer run one at a time, in
   the order they were asked for.
+- A smart-turn `MaxDurationSecs` of zero keeps the whole segment. It dropped
+  all of it, so the model scored 8 seconds of padding.
+- The smart-turn analyzers log their decisions: at debug, a turn the
+  stop-seconds safety net ended, the result of every analysis and the model
+  loading; at the level below debug, each prediction, its probability and how
+  long it took, and a segment skipped for being empty.
 
 ### Added
 

@@ -1,8 +1,11 @@
 package turn
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/gojargo/jargo/tasks"
@@ -17,6 +20,9 @@ const (
 
 // smartTurnMetricsProcessor labels the metrics a smart-turn analyzer reports.
 const smartTurnMetricsProcessor = "BaseSmartTurn"
+
+// levelTrace is the level below debug that the most verbose logs go out at.
+const levelTrace = slog.LevelDebug - 4
 
 // SmartTurnParams configures the smart-turn analyzers.
 type SmartTurnParams struct {
@@ -173,6 +179,7 @@ func (b *BaseSmartTurn) AppendAudio(buffer []byte, isSpeech bool) EndOfTurnState
 		chunkMs := float64(len(samples)) / (float64(b.sampleRate) / 1000)
 		b.silenceMs += chunkMs
 		if b.silenceMs >= b.stopMs {
+			slog.Debug(fmt.Sprintf("End of Turn complete due to stop_secs. Silence in ms: %v", b.silenceMs))
 			state = Complete
 			b.clear(Complete)
 		}
@@ -198,6 +205,7 @@ func (b *BaseSmartTurn) AnalyzeEndOfTurn() (EndOfTurnState, *MetricsData, error)
 	if state == Complete {
 		b.clear(Complete)
 	}
+	slog.Debug(fmt.Sprintf("End of Turn result: %v", state))
 	return state, metrics, nil
 }
 
@@ -233,10 +241,6 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 	for _, seg := range b.buffer[startIndex:] {
 		total += len(seg.samples)
 	}
-	if total == 0 {
-		// An empty segment is not judged, so there is no prediction to report.
-		return Incomplete, nil, nil
-	}
 	audio := make([]float32, 0, total)
 	for _, seg := range b.buffer[startIndex:] {
 		for _, s := range seg.samples {
@@ -244,10 +248,19 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 		}
 	}
 
-	// Keep only the most recent MaxDurationSecs of audio.
+	// Keep only the most recent MaxDurationSecs of audio. A cap of zero keeps
+	// the whole segment.
 	maxSamples := int(b.params.MaxDurationSecs * float64(b.sampleRate))
-	if len(audio) > maxSamples {
+	if maxSamples > 0 && len(audio) > maxSamples {
 		audio = audio[len(audio)-maxSamples:]
+	}
+
+	if len(audio) == 0 {
+		// An empty segment is not judged, so there is no prediction to report.
+		ctx := context.Background()
+		slog.Log(ctx, levelTrace, fmt.Sprintf("params: %+v, stop_ms: %v", b.params, b.stopMs))
+		slog.Log(ctx, levelTrace, "Captured empty audio segment, skipping prediction.")
+		return Incomplete, nil, nil
 	}
 
 	// The prediction runs a model or calls a service, so a task of a session
@@ -259,6 +272,7 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 	)
 	tasks.Await(func() { pred, elapsed, err = b.predict(audio) })
 	if errors.Is(err, ErrSmartTurnTimeout) {
+		slog.Debug(fmt.Sprintf("End of Turn complete due to stop_secs. Silence in ms: %v", b.silenceMs))
 		return Complete, nil, nil
 	}
 	if err != nil {
@@ -269,6 +283,16 @@ func (b *BaseSmartTurn) processSpeechSegment() (EndOfTurnState, *MetricsData, er
 		Complete:      pred.Complete,
 		Probability:   pred.Probability,
 		E2EProcessing: elapsed,
+	}
+	if ctx := context.Background(); slog.Default().Enabled(ctx, levelTrace) {
+		verdict := "Incomplete"
+		if metrics.Complete {
+			verdict = "Complete"
+		}
+		slog.Log(ctx, levelTrace, "Prediction: "+verdict)
+		slog.Log(ctx, levelTrace, fmt.Sprintf("Probability of complete: %.4f", metrics.Probability))
+		slog.Log(ctx, levelTrace, fmt.Sprintf("E2E processing time: %.2fms",
+			float64(metrics.E2EProcessing)/float64(time.Millisecond)))
 	}
 	if pred.Complete {
 		return Complete, metrics, nil

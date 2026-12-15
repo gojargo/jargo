@@ -402,3 +402,44 @@ func TestSmartTurnPredictionsDoNotOverlap(t *testing.T) {
 		}
 	})
 }
+
+// A segment cap of zero keeps the whole segment rather than none of it.
+func TestSmartTurnZeroMaxDurationKeepsTheSegment(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultSmartTurnParams()
+		params.MaxDurationSecs = 0
+		b, p := newBufferTestBase(t, params)
+		for range 4 {
+			b.AppendAudio(pcmOf(16000, chunkSamples), true)
+		}
+
+		if _, _, err := b.processSpeechSegment(); err != nil {
+			t.Fatalf("process segment: %v", err)
+		}
+		if len(p.captured) != 4*chunkSamples {
+			t.Errorf("the model saw %d samples, want the whole %d", len(p.captured), 4*chunkSamples)
+		}
+	})
+}
+
+// A segment longer than the cap is cut to its most recent audio.
+func TestSmartTurnMaxDurationKeepsTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultSmartTurnParams()
+		params.MaxDurationSecs = 0.04 // two chunks
+		b, p := newBufferTestBase(t, params)
+		for i := range 4 {
+			b.AppendAudio(pcmOf(int16(1000*(i+1)), chunkSamples), true)
+		}
+
+		if _, _, err := b.processSpeechSegment(); err != nil {
+			t.Fatalf("process segment: %v", err)
+		}
+		if len(p.captured) != 2*chunkSamples {
+			t.Fatalf("the model saw %d samples, want %d", len(p.captured), 2*chunkSamples)
+		}
+		if first := p.captured[0]; first != float32(3000)/32768 {
+			t.Errorf("the segment starts with %v, want the third chunk's %v", first, float32(3000)/32768)
+		}
+	})
+}
