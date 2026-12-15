@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"github.com/gojargo/jargo/audio/turn"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
 )
@@ -30,6 +31,10 @@ func init() {
 	Types.Register("LLMSettings", &settings.LLM{})
 	Types.Register("STTSettings", &settings.STT{})
 	Types.Register("TTSSettings", &settings.TTS{})
+
+	// The end-of-turn parameters a SpeechControlParamsFrame carries, which are
+	// of the analyzer's own kind.
+	Types.Register("SmartTurnParams", &turn.SmartTurnParams{})
 
 	// The bus's own messages.
 	Types.Register("FrameMessage", &FrameMessage{})

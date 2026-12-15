@@ -146,7 +146,7 @@ func (fakeTurn) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, erro
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 1}, nil
 }
 func (fakeTurn) SpeechTriggered() bool      { return false }
-func (fakeTurn) Params() turn.Params        { return turn.DefaultParams() }
+func (fakeTurn) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (fakeTurn) UpdateVADStartSecs(float64) {}
 func (fakeTurn) Clear()                     {}
 func (fakeTurn) Cleanup() error             { return nil }

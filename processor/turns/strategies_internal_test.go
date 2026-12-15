@@ -1459,7 +1459,7 @@ func (a slowAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 0.9, E2EProcessing: a.took}, nil
 }
 func (slowAnalyzer) SpeechTriggered() bool      { return false }
-func (slowAnalyzer) Params() turn.Params        { return turn.DefaultParams() }
+func (slowAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (slowAnalyzer) Clear()                     {}
 func (slowAnalyzer) Cleanup() error             { return nil }
 func (slowAnalyzer) UpdateVADStartSecs(float64) {}

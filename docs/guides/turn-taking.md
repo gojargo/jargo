@@ -148,7 +148,9 @@ VAD, transcription, min-words and wake-phrase starts; Smart-Turn, speech-timeout
 external and eager stops. Smart Turn runs locally by default
 (`turn.NewSmartTurnV3`); `turn.NewHTTPSmartTurn` asks a remote service for the
 same verdict instead, for a deployment that scores turns somewhere other than in
-the bot. Mute strategies (`turns.NewAlwaysUserMute`, …) suppress user input
+the bot. An analyzer of your own embeds `turn.BaseSmartTurn`
+(`turn.NewBaseSmartTurn`), which buffers and segments the user's audio, and
+supplies only the prediction as a `turn.Predictor`. Mute strategies (`turns.NewAlwaysUserMute`, …) suppress user input
 while the bot speaks or a tool call runs.
 
 Every strategy sees every frame and reports its own decision (`ReportStarted`,

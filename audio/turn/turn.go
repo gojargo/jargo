@@ -43,30 +43,21 @@ type MetricsData struct {
 	E2EProcessing time.Duration
 }
 
-// Default timing parameters, matching the Smart Turn defaults.
-const (
-	defaultStopSecs        = 3.0
-	defaultPreSpeechMs     = 500.0
-	defaultMaxDurationSecs = 8.0
-)
-
-// Params configures end-of-turn analysis.
-type Params struct {
-	// StopSecs is the silence duration that forces a turn complete even if the
-	// model has not fired, as a safety net.
-	StopSecs float64
-	// PreSpeechMs is how much audio before speech onset to include in the
-	// analyzed segment.
-	PreSpeechMs float64
-	// MaxDurationSecs caps the analyzed segment length; only the most recent
-	// audio is kept.
-	MaxDurationSecs float64
+// Params are the parameters an end-of-turn analyzer runs with. Each kind of
+// analyzer has parameters of its own (SmartTurnParams for the smart-turn
+// analyzers), and a type is turn parameters by embedding BaseParams, so an
+// analyzer written outside jargo can publish parameters of its own kind.
+type Params interface {
+	// turnParams is provided only by BaseParams.
+	turnParams()
 }
 
-// DefaultParams returns the default analysis parameters.
-func DefaultParams() Params {
-	return Params{StopSecs: defaultStopSecs, PreSpeechMs: defaultPreSpeechMs, MaxDurationSecs: defaultMaxDurationSecs}
-}
+// BaseParams is what the parameters of every end-of-turn analyzer embed. It
+// carries no parameters of its own.
+type BaseParams struct{}
+
+// turnParams makes a pointer to a type embedding BaseParams turn parameters.
+func (*BaseParams) turnParams() {}
 
 // Analyzer decides when a user's turn has ended. An analyzer is built by
 // embedding Base, which supplies the sample rate and the defaults for
@@ -96,7 +87,8 @@ type Analyzer interface {
 	// UpdateVADStartSecs informs the analyzer of the VAD start delay so it can
 	// align its pre-speech buffering.
 	UpdateVADStartSecs(secs float64)
-	// Params are the analysis parameters in force. They are published to the
+	// Params are the analysis parameters in force, of the analyzer's own kind
+	// (a *SmartTurnParams for a smart-turn analyzer). They are published to the
 	// pipeline when it starts, so a processor downstream can size its own
 	// behavior to them and clients and observers can mirror them.
 	Params() Params

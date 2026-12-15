@@ -257,7 +257,11 @@ func TestTurnAnalyzerStopPublishesItsParams(t *testing.T) {
 
 		if !await(seen, func(f frames.Frame) bool {
 			sc, ok := f.(*frames.SpeechControlParamsFrame)
-			return ok && sc.TurnParams != nil && sc.TurnParams.StopSecs == turn.DefaultParams().StopSecs
+			if !ok {
+				return false
+			}
+			params, ok := sc.TurnParams.(*turn.SmartTurnParams)
+			return ok && params.StopSecs == turn.DefaultSmartTurnParams().StopSecs
 		}) {
 			t.Error("the end-of-turn parameters were never published")
 		}
@@ -275,7 +279,7 @@ func (stubAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, 
 }
 func (stubAnalyzer) SpeechTriggered() bool      { return false }
 func (stubAnalyzer) UpdateVADStartSecs(float64) {}
-func (stubAnalyzer) Params() turn.Params        { return turn.DefaultParams() }
+func (stubAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (stubAnalyzer) Clear()                     {}
 func (stubAnalyzer) Cleanup() error             { return nil }
 

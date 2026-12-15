@@ -2,6 +2,8 @@ package turn
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -22,18 +24,18 @@ type recordingPredictor struct {
 	calls    int
 }
 
-func (p *recordingPredictor) predictEndpoint(audio []float32) (bool, float64, error) {
+func (p *recordingPredictor) PredictEndpoint(audio []float32) (Prediction, error) {
 	p.captured = append([]float32(nil), audio...)
 	p.calls++
-	return true, 0.99, nil
+	return Prediction{Complete: true, Probability: 0.99}, nil
 }
 
 // newBufferTestBase builds a base analyzer on a recording predictor, at the test
 // sample rate.
-func newBufferTestBase(t *testing.T, params Params) (*smartTurnBase, *recordingPredictor) {
+func newBufferTestBase(t *testing.T, params *SmartTurnParams) (*BaseSmartTurn, *recordingPredictor) {
 	t.Helper()
 	p := &recordingPredictor{}
-	b := newSmartTurnBase(p, params)
+	b := NewBaseSmartTurn(p, SmartTurnConfig{Params: params})
 	b.SetSampleRate(bufferTestRate)
 	return b, p
 }
@@ -54,7 +56,7 @@ func pcmOf(value int16, n int) []byte {
 // chunk on the way in.
 func TestSmartTurnBufferKeepsSamplesAsInt16(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, _ := newBufferTestBase(t, DefaultParams())
+		b, _ := newBufferTestBase(t, nil)
 
 		want := []int16{100, -200, 300, -400}
 		pcm := make([]byte, len(want)*2)
@@ -84,7 +86,7 @@ func TestSmartTurnBufferKeepsSamplesAsInt16(t *testing.T) {
 // the exact value to keep it that way.
 func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		const level = 16000
 		for range 4 {
@@ -119,7 +121,7 @@ func TestSmartTurnSegmentIsNormalizedFloat32(t *testing.T) {
 func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A short window, so the trim can be observed without a slow test.
-		params := Params{PreSpeechMs: 50, StopSecs: 0.05, MaxDurationSecs: 0.1}
+		params := &SmartTurnParams{PreSpeechMs: 50, StopSecs: 0.05, MaxDurationSecs: 0.1}
 		b, _ := newBufferTestBase(t, params)
 
 		const appends = 30
@@ -145,7 +147,7 @@ func TestSmartTurnTrimsThePreSpeechBuffer(t *testing.T) {
 // ends a turn that is no longer running, in the middle of the bot's reply.
 func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		params := DefaultParams()
+		params := DefaultSmartTurnParams()
 		params.StopSecs = 0.2
 		b, _ := newBufferTestBase(t, params)
 
@@ -178,7 +180,7 @@ func TestSmartTurnClearKillsTheStaleSilenceTimer(t *testing.T) {
 // utterance spliced together from two different turns.
 func TestSmartTurnClearDropsAudioFromTheEndedTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		const (
 			ended = 1000
@@ -215,7 +217,7 @@ func TestSmartTurnClearDropsAudioFromTheEndedTurn(t *testing.T) {
 // and clears the analyzer behind it.
 func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		params := DefaultParams()
+		params := DefaultSmartTurnParams()
 		params.StopSecs = 0.2
 		b, p := newBufferTestBase(t, params)
 
@@ -264,7 +266,7 @@ func TestSmartTurnSilenceClosesTheTurn(t *testing.T) {
 // prediction and no metrics.
 func TestSmartTurnWithoutAudioReportsNoMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, p := newBufferTestBase(t, DefaultParams())
+		b, p := newBufferTestBase(t, nil)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
 		if err != nil {
@@ -282,7 +284,7 @@ func TestSmartTurnWithoutAudioReportsNoMetrics(t *testing.T) {
 // A prediction the model made comes back with its metrics.
 func TestSmartTurnReportsThePredictionMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b, _ := newBufferTestBase(t, DefaultParams())
+		b, _ := newBufferTestBase(t, nil)
 		b.AppendAudio(pcmOf(16000, chunkSamples), true)
 
 		state, metrics, err := b.AnalyzeEndOfTurn()
@@ -297,6 +299,56 @@ func TestSmartTurnReportsThePredictionMetrics(t *testing.T) {
 		}
 		if metrics.Processor != "BaseSmartTurn" || !metrics.Complete || metrics.Probability != 0.99 {
 			t.Errorf("metrics = %+v, want BaseSmartTurn, complete, probability 0.99", metrics)
+		}
+	})
+}
+
+// A predictor that could not predict in time ends the turn, as the stop-seconds
+// safety net would, and reports no metrics since nothing was predicted.
+func TestSmartTurnTimeoutCompletesTheTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := NewBaseSmartTurn(PredictorFunc(func([]float32) (Prediction, error) {
+			return Prediction{}, fmt.Errorf("request exceeded 3 seconds: %w", ErrSmartTurnTimeout)
+		}), SmartTurnConfig{})
+		b.SetSampleRate(bufferTestRate)
+		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+
+		state, metrics, err := b.AnalyzeEndOfTurn()
+		if err != nil {
+			t.Fatalf("AnalyzeEndOfTurn: %v", err)
+		}
+		if state != Complete || metrics != nil {
+			t.Errorf("AnalyzeEndOfTurn = (%v, %+v), want (complete, no metrics)", state, metrics)
+		}
+		if b.SpeechTriggered() || len(b.buffer) != 0 {
+			t.Error("the completed turn left the analyzer holding state from it")
+		}
+	})
+}
+
+// errModelFailed is a predictor failure other than a timeout.
+var errModelFailed = errors.New("model failed")
+
+// Any other failure of the predictor is the caller's to handle, and leaves the
+// turn open.
+func TestSmartTurnPredictorErrorIsReturned(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errModelFailed
+		b := NewBaseSmartTurn(PredictorFunc(func([]float32) (Prediction, error) {
+			return Prediction{}, boom
+		}), SmartTurnConfig{})
+		b.SetSampleRate(bufferTestRate)
+		b.AppendAudio(pcmOf(16000, chunkSamples), true)
+
+		state, metrics, err := b.AnalyzeEndOfTurn()
+		if !errors.Is(err, boom) {
+			t.Fatalf("AnalyzeEndOfTurn error = %v, want %v", err, boom)
+		}
+		if state != Incomplete || metrics != nil {
+			t.Errorf("AnalyzeEndOfTurn = (%v, %+v), want (incomplete, no metrics)", state, metrics)
+		}
+		if !b.SpeechTriggered() {
+			t.Error("a failed prediction closed the turn")
 		}
 	})
 }

@@ -249,6 +249,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
+- **Breaking:** end-of-turn parameters are of the analyzer's own kind.
+  `turn.Params` is now the interface every analyzer's parameters satisfy by
+  embedding `turn.BaseParams`, and the smart-turn parameters are
+  `turn.SmartTurnParams`, so an analyzer with other parameters can publish them.
+  `Analyzer.Params()` returns a `turn.Params` (a `*turn.SmartTurnParams` for a
+  smart-turn analyzer) and `SpeechControlParamsFrame.TurnParams` is a
+  `turn.Params`: type-assert it to `*turn.SmartTurnParams` to read the fields.
+  Use `turn.DefaultSmartTurnParams()` (a pointer) for `turn.DefaultParams()`;
+  `turn.WithParams` and `turn.HTTPConfig.Params` take a `*turn.SmartTurnParams`.
+  The parameters cross a bus as `SmartTurnParams`.
 
 ### Fixed
 
@@ -413,6 +423,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.
+- `turn.BaseSmartTurn` is public: an end-of-turn analyzer of your own embeds it
+  (`turn.NewBaseSmartTurn`) and supplies only the model as a `turn.Predictor`
+  (or a `turn.PredictorFunc`), and inherits the audio buffering, the pre-speech
+  window, the stop-seconds safety net, the segment cap and the metrics. A
+  predictor that returns `turn.ErrSmartTurnTimeout` has the turn reported
+  complete, with no metrics.
 
 ## [1.8.0] - 2026-12-10
 

@@ -106,8 +106,7 @@ func (s *TurnAnalyzerStop) Process(f frames.Frame) ProcessFrameResult {
 		// processor downstream can size its own behavior to them and clients and
 		// observers can mirror them.
 		s.BroadcastFrame(func() frames.Frame {
-			params := s.analyzer.Params()
-			return frames.NewSpeechControlParamsFrame(nil, &params)
+			return frames.NewSpeechControlParamsFrame(nil, s.analyzer.Params())
 		})
 	case *frames.STTMetadataFrame:
 		s.sttTimeout = fr.TTFSP99Latency
