@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/vadproc"
 	"github.com/gojargo/jargo/workers"
@@ -293,4 +294,97 @@ func TestVADSetupFailsAtAnInputRateTheDetectorRejects(t *testing.T) {
 	if !errors.Is(err, errRateUnsupported) {
 		t.Errorf("setup err = %v, want %v", err, errRateUnsupported)
 	}
+}
+
+// sequenceVAD returns the scripted states, one per AnalyzeAudio call, and quiet
+// once they run out.
+type sequenceVAD struct {
+	fakeVAD
+}
+
+func newSequenceVAD(states ...vad.State) *sequenceVAD {
+	return &sequenceVAD{fakeVAD: fakeVAD{states: states, params: vad.DefaultParams()}}
+}
+
+func (s *sequenceVAD) AnalyzeAudio([]byte) (vad.State, error) {
+	if s.i >= len(s.states) {
+		return vad.StateQuiet, nil
+	}
+	state := s.states[s.i]
+	s.i++
+	return state, nil
+}
+
+// audioFrame is 512 samples of silence at 16 kHz; the scripted detector decides
+// what it is heard as.
+func audioFrame() frames.Frame { return frames.NewInputAudioRawFrame(make([]byte, 1024), 16000, 1) }
+
+// runOrder runs a VAD processor over the frames with the detector hearing the
+// states, and checks every frame that comes out of it, in order: the
+// parameters reported on start, each audio frame forwarded before what the
+// detector made of it, and the speaking frames.
+func runOrder(t *testing.T, states []vad.State, send []frames.Frame, want []frames.Frame) {
+	t.Helper()
+	p := vadproc.New(vadproc.Config{VAD: newSequenceVAD(states...)})
+	pipelinetest.RunTest(t, p, pipelinetest.Options{FramesToSend: send, ExpectedDownFrames: want})
+}
+
+func TestVADProcessorForwardsAudioFrames(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateQuiet},
+		[]frames.Frame{audioFrame()},
+		[]frames.Frame{&frames.SpeechControlParamsFrame{}, &frames.InputAudioRawFrame{}})
+}
+
+func TestVADProcessorPushesStartedSpeakingAfterTheAudio(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateQuiet, vad.StateSpeaking},
+		[]frames.Frame{audioFrame(), audioFrame()},
+		[]frames.Frame{
+			&frames.SpeechControlParamsFrame{},
+			&frames.InputAudioRawFrame{},
+			&frames.InputAudioRawFrame{},
+			&frames.VADUserStartedSpeakingFrame{},
+			&frames.UserSpeakingFrame{},
+		})
+}
+
+func TestVADProcessorPushesStoppedSpeakingAfterTheAudio(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateSpeaking, vad.StateQuiet},
+		[]frames.Frame{audioFrame(), audioFrame()},
+		[]frames.Frame{
+			&frames.SpeechControlParamsFrame{},
+			&frames.InputAudioRawFrame{},
+			&frames.VADUserStartedSpeakingFrame{},
+			&frames.UserSpeakingFrame{},
+			&frames.InputAudioRawFrame{},
+			&frames.VADUserStoppedSpeakingFrame{},
+		})
+}
+
+func TestVADProcessorPushesUserSpeakingAfterTheAudio(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateSpeaking},
+		[]frames.Frame{audioFrame()},
+		[]frames.Frame{
+			&frames.SpeechControlParamsFrame{},
+			&frames.InputAudioRawFrame{},
+			&frames.VADUserStartedSpeakingFrame{},
+			&frames.UserSpeakingFrame{},
+		})
+}
+
+func TestVADProcessorPushesNoVADFramesWhileStarting(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateStarting},
+		[]frames.Frame{audioFrame()},
+		[]frames.Frame{&frames.SpeechControlParamsFrame{}, &frames.InputAudioRawFrame{}})
+}
+
+func TestVADProcessorPushesNoVADFramesWhileStopping(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateStopping},
+		[]frames.Frame{audioFrame()},
+		[]frames.Frame{&frames.SpeechControlParamsFrame{}, &frames.InputAudioRawFrame{}})
+}
+
+func TestVADProcessorPushesNoVADFramesWhenQuiet(t *testing.T) {
+	runOrder(t, []vad.State{vad.StateQuiet, vad.StateQuiet},
+		[]frames.Frame{audioFrame(), audioFrame()},
+		[]frames.Frame{&frames.SpeechControlParamsFrame{}, &frames.InputAudioRawFrame{}, &frames.InputAudioRawFrame{}})
 }
