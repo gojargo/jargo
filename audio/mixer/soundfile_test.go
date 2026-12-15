@@ -191,6 +191,21 @@ func TestUpdateSettingsIgnoresUnknownSound(t *testing.T) {
 	}
 }
 
+// A sound that was configured but did not load can still be selected: the
+// background then goes silent rather than the previous sound playing on.
+func TestUpdateSettingsSelectsConfiguredSoundThatDidNotLoad(t *testing.T) {
+	a := writeWAV(t, "a.wav", rate, 100, 200, 300, 400)
+	b := writeWAV(t, "b.wav", 8000, 5, 6, 7, 8)
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a, "b": b}, Default: "a", Volume: 1.0})
+
+	processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"sound": "b"}))
+
+	audio := pcm(1, 2)
+	if got := mixBytes(t, m, audio); !bytes.Equal(got, audio) {
+		t.Errorf("mix = %v, want the input unchanged", samples(got))
+	}
+}
+
 func TestUpdateSettingsChangesVolumeAndLoop(t *testing.T) {
 	a := writeWAV(t, "a.wav", rate, 1000, 1000, 1000, 1000)
 	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a}, Default: "a", Volume: 1.0})

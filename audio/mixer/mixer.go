@@ -258,15 +258,26 @@ func (m *Background) updateSettings(settings map[string]any) {
 
 // changeSound selects another sound and restarts it, so a sound asked for is
 // heard from its beginning rather than from wherever the last one had reached.
-// A name that is not loaded is refused: switching to silence would be
-// indistinguishable from a sound that failed to play.
+// Any configured name is taken, including one that did not load: the mixer
+// then passes the audio through until a sound that loaded is selected. A name
+// that was never configured is refused, and the current sound plays on.
 func (m *Background) changeSound(name string) {
-	if _, ok := m.sounds[name]; !ok {
-		slog.Error("mixer: no such sound", "sound", name)
+	if !m.configured(name) {
+		slog.Error("Sound is not available", "sound", name)
 		return
 	}
 	m.current = name
 	m.pos = 0
+}
+
+// configured reports whether name is one of the sounds the mixer was built
+// with, whether or not it loaded.
+func (m *Background) configured(name string) bool {
+	if _, ok := m.cfg.SoundFiles[name]; ok {
+		return true
+	}
+	_, ok := m.cfg.Sounds[name]
+	return ok
 }
 
 // Compile-time interface check.

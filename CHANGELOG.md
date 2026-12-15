@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The background mixer's "sound" setting takes any sound it was configured
+  with, including one that failed to load: the background then goes silent
+  until a sound that loaded is selected. It used to refuse that name and keep
+  the previous sound playing. A name that was never configured is still
+  refused and logged.
+
 - **Breaking:** `resample.Resampler.Process` returns an error with its result,
   and it and `resample.Resample` reject audio that is not a whole number of
   16-bit frames with `resample.ErrPartialFrame`, where the bytes left over
