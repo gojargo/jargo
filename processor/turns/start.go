@@ -260,7 +260,8 @@ var wakePunctuation = regexp.MustCompile(`[^\p{L}\p{N}_\s\p{Z}\x{85}\x{1C}-\x{1F
 // is deprecated, along with ProcessFrameResult.
 func (s *WakePhraseStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 	if !s.awake {
-		return s.processIdle(f), nil
+		s.processIdle(f)
+		return Stop, nil
 	}
 	s.processAwake(f)
 	return Continue, nil
@@ -268,17 +269,16 @@ func (s *WakePhraseStart) Process(f frames.Frame) (ProcessFrameResult, error) {
 
 // processIdle handles a frame while asleep. Only a final transcript is checked
 // for the phrase; one that does not match has its text dropped, so speech before
-// the wake phrase never reaches the conversation. Every frame returns Stop, for
-// a StrategyModeFirst list.
-func (s *WakePhraseStart) processIdle(f frames.Frame) ProcessFrameResult {
+// the wake phrase never reaches the conversation. Process returns Stop for
+// every frame it handles asleep, for a StrategyModeFirst list.
+func (s *WakePhraseStart) processIdle(f frames.Frame) {
 	if fr, ok := f.(*frames.TranscriptionFrame); ok {
 		if s.checkWakePhrase(fr.Text) {
 			s.ReportStarted()
-			return Stop
+			return
 		}
 		s.TriggerResetAggregation()
 	}
-	return Stop
 }
 
 // processAwake handles a frame while awake: it starts a turn when the user

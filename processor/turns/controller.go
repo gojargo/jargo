@@ -610,7 +610,8 @@ func (c *UserTurnController) onUserTurnSpeculationCanceled(s StopStrategy) {
 	}
 	if err := c.processLocked(frames.NewUserTurnResponseCancelFrame()); err != nil {
 		slog.Error("uncaught exception in event handler",
-			"event", "on_user_turn_speculation_cancelled", "source", strategyName(s), "err", err)
+			"event", "on_user_turn_speculation_cancelled", //nolint:misspell // the event's name
+			"source", strategyName(s), "err", err)
 	}
 }
 

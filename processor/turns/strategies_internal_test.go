@@ -2155,7 +2155,7 @@ func TestAStrategyFailingAWithdrawnSpeculationIsLogged(t *testing.T) {
 	c.Locked(withdrawing.CancelSpeculation)
 	logs := buf.String()
 	if !strings.Contains(logs, "uncaught exception in event handler") ||
-		!strings.Contains(logs, "on_user_turn_speculation_cancelled") ||
+		!strings.Contains(logs, "on_user_turn_speculation_cancelled") || //nolint:misspell // the event's name
 		!strings.Contains(logs, errModel.Error()) {
 		t.Errorf("logs = %q, want the failure logged against the withdrawal", logs)
 	}
