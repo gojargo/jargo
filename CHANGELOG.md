@@ -448,6 +448,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the user never made.
 - The VAD controller starts the audio idle clock when it is set up, rather
   than each time it is started, so starting it again does not reset the clock.
+- A turn strategy failing the frame that runs the user turn's inference is no
+  longer let go by the user aggregator. In the turn controller's hooks it is
+  logged at error as an uncaught failure of that event handler, which goes no
+  further (no `on_user_turn_message_added`, no `on_user_turn_inference_triggered`).
+  At the end of the session it is returned from `ProcessFrame` and reported as
+  an error frame; the controllers are then not stopped, and a `CancelFrame` is
+  not forwarded. In speech-to-speech mode the deferred write logs it as its task
+  failing, and the write at the end of a response returns it from the assistant
+  aggregator.
 
 ### Added
 
