@@ -440,6 +440,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   idle watch could end the speech while a chunk that arrived just in time was
   still being analyzed, and the chunk then started it again: a stop and a start
   the user never made.
+- The VAD controller starts the audio idle clock when it is set up, rather
+  than each time it is started, so starting it again does not reset the clock.
 
 ### Added
 

@@ -192,7 +192,8 @@ func (c *Controller) ReportParams(ctx context.Context) {
 
 // Setup sets the detector to the pipeline's input rate, which is known from the
 // moment the controller is set up, and keeps the task manager the audio idle
-// task is created with.
+// task is created with. The audio idle watch counts from here until the first
+// audio arrives.
 //
 // The detector analyzes the input audio as it arrives, at the input rate. One
 // that does not support that rate (Silero takes only 8000 and 16000 Hz) fails
@@ -200,6 +201,7 @@ func (c *Controller) ReportParams(ctx context.Context) {
 func (c *Controller) Setup(s processor.Setup) error {
 	c.mu.Lock()
 	c.taskManager = s.TaskManager
+	c.lastAudioAt = time.Now()
 	c.mu.Unlock()
 	return c.analyzer.SetSampleRate(s.AudioInSampleRate)
 }
@@ -268,7 +270,6 @@ func (c *Controller) createAudioIdleTask(ctx context.Context) {
 	if c.audioIdleTask != nil {
 		return
 	}
-	c.lastAudioAt = time.Now()
 	// Detached from the frame's context, which does not outlive the frame.
 	c.audioIdleTask = c.taskManager.CreateTask(context.WithoutCancel(ctx),
 		"VADController::audio_idle_handler", c.audioIdleHandler)
