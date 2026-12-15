@@ -312,3 +312,39 @@ func TestStartAfterAbortIsAllowed(t *testing.T) {
 		t.Fatalf("nothing stored at %s", location)
 	}
 }
+
+// The key template fills its two fields and keeps a doubled brace as a literal
+// one; a field it does not know, or a lone brace, fails the template.
+func TestKeyTemplateFillsItsFieldsAndRejectsOthers(t *testing.T) {
+	fields := map[string]string{"recording_id": "abc", "start_time": "20261216T000000Z"}
+	for _, tc := range []struct {
+		template, want string
+		fails          bool
+	}{
+		{template: "recordings/{start_time}-{recording_id}.wav", want: "recordings/20261216T000000Z-abc.wav"},
+		{template: "a/{{literal}}/{recording_id}", want: "a/{literal}/abc"},
+		{template: "plain.wav", want: "plain.wav"},
+		{template: "{call_id}.wav", fails: true},
+		{template: "{recording_id", fails: true},
+		{template: "recording}.wav", fails: true},
+	} {
+		got, err := formatKey(tc.template, fields)
+		if tc.fails {
+			if err == nil {
+				t.Errorf("formatKey(%q) = %q, want an error", tc.template, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("formatKey(%q) = %q, %v; want %q", tc.template, got, err, tc.want)
+		}
+	}
+}
+
+// A recording whose key template names an unknown field fails when it starts.
+func TestStartFailsOnAnUnknownKeyField(t *testing.T) {
+	u := &uploader{cfg: Config{Key: "{call_id}.wav"}}
+	if err := u.Start(context.Background(), 16000, 1); err == nil {
+		t.Error("Start succeeded with an unknown key field")
+	}
+}

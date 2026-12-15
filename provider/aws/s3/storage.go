@@ -3,6 +3,8 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -101,11 +103,54 @@ func (u *uploader) Start(_ context.Context, sampleRate, numChannels int) error {
 	u.reset()
 	u.sampleRate = sampleRate
 	u.numChannels = numChannels
-	u.key = strings.NewReplacer(
-		"{recording_id}", strings.ReplaceAll(uuid.NewString(), "-", ""),
-		"{start_time}", time.Now().UTC().Format("20060102T150405Z"),
-	).Replace(u.cfg.Key)
+	key, err := formatKey(u.cfg.Key, map[string]string{
+		"recording_id": strings.ReplaceAll(uuid.NewString(), "-", ""),
+		"start_time":   time.Now().UTC().Format("20060102T150405Z"),
+	})
+	if err != nil {
+		return err
+	}
+	u.key = key
 	return nil
+}
+
+// errKeyTemplate is what a key template that cannot be filled fails with.
+var errKeyTemplate = errors.New("s3: bad key template")
+
+// formatKey fills the {name} fields of a key template from fields. Doubled
+// braces stand for a literal brace. A field that is not in fields, a format
+// spec or conversion after the name, and a brace left unmatched are errors,
+// which fail the recording.
+func formatKey(template string, fields map[string]string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(template); i++ {
+		c := template[i]
+		switch {
+		case c == '{' && i+1 < len(template) && template[i+1] == '{':
+			b.WriteByte('{')
+			i++
+		case c == '}' && i+1 < len(template) && template[i+1] == '}':
+			b.WriteByte('}')
+			i++
+		case c == '}':
+			return "", fmt.Errorf("%w %q: single '}' encountered", errKeyTemplate, template)
+		case c == '{':
+			end := strings.IndexByte(template[i+1:], '}')
+			if end < 0 {
+				return "", fmt.Errorf("%w %q: single '{' encountered", errKeyTemplate, template)
+			}
+			name := template[i+1 : i+1+end]
+			value, ok := fields[name]
+			if !ok {
+				return "", fmt.Errorf("%w %q: unknown field %q", errKeyTemplate, template, name)
+			}
+			b.WriteString(value)
+			i += end + 1
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), nil
 }
 
 // Write adds audio to the recording, uploading each part as it fills.

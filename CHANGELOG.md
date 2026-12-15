@@ -486,7 +486,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   uploaded last, once the size is known, and a recording smaller than a part
   is a single `PutObject`. Keys follow `Config.Key`, with `{start_time}` (UTC,
   `YYYYMMDDTHHMMSSZ`) and `{recording_id}` (`recordings/{start_time}-{recording_id}.wav`
-  by default). `Config.EndpointURL` points it at an S3-compatible store.
+  by default); `{{` and `}}` stand for literal braces, and any other field
+  fails the recording when it starts. `Config.EndpointURL` points it at an
+  S3-compatible store.
   Credentials and region come from the config, then the default AWS chain,
   and the region falls back to us-east-1. An aborted recording's uploaded
   parts are removed, and a failure to remove them is logged.
