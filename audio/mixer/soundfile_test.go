@@ -51,7 +51,7 @@ func processFrame(t *testing.T, m *mixer.Background, f frames.MixerControlFrame)
 
 func TestStartLoadsFilesMatchingSampleRate(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1, 2, 3)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(1.0)})
 
 	if got := mix(t, m, pcm(0, 0, 0)); !equal(got, 1, 2, 3) {
 		t.Errorf("samples = %v, want the file's samples [1 2 3]", got)
@@ -96,7 +96,7 @@ func TestStartIgnoresFileThatIsNotMono(t *testing.T) {
 
 func TestMixAddsSoundScaledByVolume(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1000, 1000, 1000)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 0.5})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(0.5)})
 
 	if got := mix(t, m, pcm(100, 200, 300)); !equal(got, 600, 700, 800) {
 		t.Errorf("samples = %v, want [600 700 800]", got)
@@ -104,17 +104,21 @@ func TestMixAddsSoundScaledByVolume(t *testing.T) {
 }
 
 func TestMixClipsToInt16Range(t *testing.T) {
-	path := writeWAV(t, "a.wav", rate, 30000, -30000)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1.0})
+	// A volume of 1 as an integer setting and as a float.
+	for _, volume := range []any{1, 1.0} {
+		path := writeWAV(t, "a.wav", rate, 30000, -30000)
+		m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a"})
+		processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"volume": volume}))
 
-	if got := mix(t, m, pcm(30000, -30000)); !equal(got, 32767, -32768) {
-		t.Errorf("samples = %v, want [32767 -32768]", got)
+		if got := mix(t, m, pcm(30000, -30000)); !equal(got, 32767, -32768) {
+			t.Errorf("volume %T: samples = %v, want [32767 -32768]", volume, got)
+		}
 	}
 }
 
 func TestMixConsumesSoundSequentially(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1, 2, 3, 4)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(1.0)})
 
 	first := mix(t, m, pcm(0, 0))
 	second := mix(t, m, pcm(0, 0))
@@ -129,7 +133,7 @@ func TestMixConsumesSoundSequentially(t *testing.T) {
 
 func TestMixLoopsWhenSoundRunsOut(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1, 2, 3, 4)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(1.0)})
 
 	mix(t, m, pcm(0, 0, 0))
 	if looped := mix(t, m, pcm(0, 0, 0)); !equal(looped, 1, 2, 3) {
@@ -140,7 +144,7 @@ func TestMixLoopsWhenSoundRunsOut(t *testing.T) {
 func TestMixPassesAudioThroughWhenNotLooping(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1, 2, 3, 4)
 	m := startedFileMixer(t, mixer.Config{
-		SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1.0, NoLoop: true,
+		SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(1.0), NoLoop: true,
 	})
 
 	mix(t, m, pcm(0, 0, 0))
@@ -152,7 +156,7 @@ func TestMixPassesAudioThroughWhenNotLooping(t *testing.T) {
 
 func TestMixerEnableFrameTogglesMixing(t *testing.T) {
 	path := writeWAV(t, "a.wav", rate, 1000, 1000)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": path}, Default: "a", Volume: new(1.0)})
 	audio := pcm(1, 1)
 
 	processFrame(t, m, frames.NewMixerEnableFrame(false))
@@ -169,7 +173,7 @@ func TestMixerEnableFrameTogglesMixing(t *testing.T) {
 func TestUpdateSettingsChangesSoundAndRestartsIt(t *testing.T) {
 	a := writeWAV(t, "a.wav", rate, 100, 200, 300, 400)
 	b := writeWAV(t, "b.wav", rate, 5, 6, 7, 8)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a, "b": b}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a, "b": b}, Default: "a", Volume: new(1.0)})
 
 	mix(t, m, pcm(0, 0))
 	processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"sound": "b"}))
@@ -182,7 +186,7 @@ func TestUpdateSettingsChangesSoundAndRestartsIt(t *testing.T) {
 
 func TestUpdateSettingsIgnoresUnknownSound(t *testing.T) {
 	a := writeWAV(t, "a.wav", rate, 100, 200, 300, 400)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a}, Default: "a", Volume: new(1.0)})
 
 	processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"sound": "nope"}))
 
@@ -196,7 +200,7 @@ func TestUpdateSettingsIgnoresUnknownSound(t *testing.T) {
 func TestUpdateSettingsSelectsConfiguredSoundThatDidNotLoad(t *testing.T) {
 	a := writeWAV(t, "a.wav", rate, 100, 200, 300, 400)
 	b := writeWAV(t, "b.wav", 8000, 5, 6, 7, 8)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a, "b": b}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a, "b": b}, Default: "a", Volume: new(1.0)})
 
 	processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"sound": "b"}))
 
@@ -208,7 +212,7 @@ func TestUpdateSettingsSelectsConfiguredSoundThatDidNotLoad(t *testing.T) {
 
 func TestUpdateSettingsChangesVolumeAndLoop(t *testing.T) {
 	a := writeWAV(t, "a.wav", rate, 1000, 1000, 1000, 1000)
-	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a}, Default: "a", Volume: 1.0})
+	m := startedFileMixer(t, mixer.Config{SoundFiles: map[string]string{"a": a}, Default: "a", Volume: new(1.0)})
 
 	processFrame(t, m, frames.NewMixerUpdateSettingsFrame(map[string]any{"volume": 0.5, "loop": false}))
 

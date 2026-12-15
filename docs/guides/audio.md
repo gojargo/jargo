@@ -145,7 +145,7 @@ params.AudioOutMixer = mixer.NewBackground(mixer.Config{
         "ambient": "assets/room-24000-mono.wav",
     },
     Default: "hold",
-    Volume:  0.4,
+    Volume:  new(0.4), // nil plays at 0.4; 0 starts it silent
 })
 ```
 

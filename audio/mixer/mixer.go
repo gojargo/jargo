@@ -8,10 +8,12 @@ package mixer
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"reflect"
 	"sync"
 
 	"github.com/gojargo/jargo/audio"
@@ -23,8 +25,13 @@ import (
 // defaultVolume scales the background when none is configured.
 const defaultVolume = 0.4
 
-// errNotMono is a sound file of more than one channel.
-var errNotMono = errors.New("mixer: the sound file is not mono")
+// The ways a sound file or a setting is refused.
+var (
+	// errNotMono is a sound file of more than one channel.
+	errNotMono = errors.New("mixer: the sound file is not mono")
+	// errVolumeNotNumber is a "volume" setting that is not a number.
+	errVolumeNotNumber = errors.New("mixer: the volume is not a number")
+)
 
 // Sound is one named piece of background audio already in memory.
 type Sound struct {
@@ -53,8 +60,9 @@ type Config struct {
 	// loaded, starts the mixer with nothing to play, and it passes audio
 	// through until a "sound" setting names one that is.
 	Default string
-	// Volume scales the background (0..1); 0 uses 0.4.
-	Volume float64
+	// Volume scales the background (0 to 1); nil uses 0.4. 0 starts it silent,
+	// for a "volume" setting to raise later.
+	Volume *float64
 	// StartDisabled starts the mixer inactive, passing audio through until a
 	// MixerEnableFrame enables it. A mixer is otherwise active from the start,
 	// since mixing is what it was added to the pipeline to do.
@@ -84,9 +92,9 @@ type Background struct {
 
 // NewBackground builds a Background mixer.
 func NewBackground(cfg Config) *Background {
-	v := cfg.Volume
-	if v == 0 {
-		v = defaultVolume
+	v := defaultVolume
+	if cfg.Volume != nil {
+		v = *cfg.Volume
 	}
 	return &Background{
 		sounds:  map[string][]byte{},
@@ -226,12 +234,14 @@ func clamp(v float64) int16 {
 
 // ProcessFrame applies a runtime control frame. A MixerUpdateSettingsFrame
 // carries "sound" (string, a name from Config.SoundFiles or Config.Sounds),
-// "volume" (float64) and "loop" (bool); a MixerEnableFrame turns mixing on or
-// off without disturbing the settings.
+// "volume" (a number of any Go numeric type, or a json.Number) and "loop"
+// (bool); a MixerEnableFrame turns mixing on or off without disturbing the
+// settings. A volume that is not a number is returned as an error, the other
+// settings of the frame still applied.
 func (m *Background) ProcessFrame(_ context.Context, f frames.MixerControlFrame) error {
 	switch fr := f.(type) {
 	case *frames.MixerUpdateSettingsFrame:
-		m.updateSettings(fr.Settings)
+		return m.updateSettings(fr.Settings)
 	case *frames.MixerEnableFrame:
 		m.mu.Lock()
 		m.enabled = fr.Enable
@@ -242,28 +252,55 @@ func (m *Background) ProcessFrame(_ context.Context, f frames.MixerControlFrame)
 
 // updateSettings applies the settings a MixerUpdateSettingsFrame carries,
 // leaving any it does not name untouched.
-func (m *Background) updateSettings(settings map[string]any) {
+func (m *Background) updateSettings(settings map[string]any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if name, ok := settings["sound"].(string); ok {
-		m.changeSound(name)
+	var err error
+	if sound, ok := settings["sound"]; ok {
+		m.changeSound(sound)
 	}
-	if v, ok := settings["volume"].(float64); ok {
-		m.volume = v
+	if v, ok := settings["volume"]; ok {
+		if volume, isNumber := number(v); isNumber {
+			m.volume = volume
+		} else {
+			err = fmt.Errorf("%w: %v (%T)", errVolumeNotNumber, v, v)
+		}
 	}
 	if l, ok := settings["loop"].(bool); ok {
 		m.loop = l
 	}
+	return err
+}
+
+// number converts a setting of any Go numeric type, or a json.Number, to
+// float64.
+func number(v any) (float64, bool) {
+	if n, ok := v.(json.Number); ok {
+		f, err := n.Float64()
+		return f, err == nil
+	}
+	rv := reflect.ValueOf(v)
+	switch {
+	case rv.CanFloat():
+		return rv.Float(), true
+	case rv.CanInt():
+		return float64(rv.Int()), true
+	case rv.CanUint():
+		return float64(rv.Uint()), true
+	}
+	return 0, false
 }
 
 // changeSound selects another sound and restarts it, so a sound asked for is
 // heard from its beginning rather than from wherever the last one had reached.
 // Any configured name is taken, including one that did not load: the mixer
 // then passes the audio through until a sound that loaded is selected. A name
-// that was never configured is refused, and the current sound plays on.
-func (m *Background) changeSound(name string) {
-	if !m.configured(name) {
-		slog.Error("Sound is not available", "sound", name)
+// that was never configured (or a setting that is not a name) is refused, and
+// the current sound plays on.
+func (m *Background) changeSound(sound any) {
+	name, ok := sound.(string)
+	if !ok || !m.configured(name) {
+		slog.Error("Sound is not available", "sound", sound)
 		return
 	}
 	m.current = name

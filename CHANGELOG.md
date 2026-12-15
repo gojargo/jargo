@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `mixer.Config.Volume` is a `*float64`, nil for the 0.4
+  default, so a mixer can be built at volume 0 (a silent background for a
+  "volume" setting to raise). It was a `float64` that took 0 for the default;
+  write `Volume: new(0.4)` where it was `Volume: 0.4`. The "volume" setting of
+  a `MixerUpdateSettingsFrame` takes a number of any Go numeric type or a
+  `json.Number`, where only a `float64` was taken and anything else was
+  dropped without a word; one that is not a number makes `ProcessFrame`
+  return an error, which the output transport logs. A "sound" setting that is
+  not a string is logged as not available.
+
 - The background mixer's "sound" setting takes any sound it was configured
   with, including one that failed to load: the background then goes silent
   until a sound that loaded is selected. It used to refuse that name and keep
