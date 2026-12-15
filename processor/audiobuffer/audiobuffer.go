@@ -6,13 +6,14 @@
 //
 // Recording is off until started, either automatically at pipeline start
 // (AutoStart) or by StartRecording / an AudioBufferStartRecordingFrame. It is
-// stopped by StopRecording, an AudioBufferStopRecordingFrame, or the pipeline
-// ending or being canceled, which flushes the final audio and raises
-// EventRecordingStopped.
+// stopped by StopRecording, an AudioBufferStopRecordingFrame, the pipeline
+// ending or being canceled, or the processor being cleaned up, which flushes
+// the final audio and raises EventRecordingStopped.
 package audiobuffer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -276,10 +277,16 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	return p.PushFrame(ctx, f, dir)
 }
 
-// Cleanup waits for the event handlers still running and releases the
-// resamplers after the processor stops.
+// Cleanup stops the recording, which hands over the audio still buffered and
+// raises EventRecordingStopped, then waits for the event handlers still running
+// and releases the resamplers. A pipeline torn down without an EndFrame or a
+// CancelFrame reaching the processor still delivers its last audio this way.
+//
+// The processor is cleaned up whatever stopping returns; an error from either
+// is returned.
 func (p *Processor) Cleanup(ctx context.Context) error {
-	err := p.Base.Cleanup(ctx)
+	stopErr := p.stopRecording(ctx)
+	err := errors.Join(stopErr, p.Base.Cleanup(ctx))
 	p.mu.Lock()
 	if p.inRes != nil {
 		p.inRes.Close()

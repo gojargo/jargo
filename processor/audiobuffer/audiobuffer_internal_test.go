@@ -774,6 +774,33 @@ func TestStoppingDeliversBeforeAnnouncing(t *testing.T) {
 	}
 }
 
+// Cleaning the processor up stops the recording, so a pipeline torn down
+// without an EndFrame or a CancelFrame reaching it (a StopFrame, a failed
+// start) still hands its last audio over and announces the stop. The handlers
+// have run by the time Cleanup returns.
+func TestCleanupStopsTheRecording(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{}, got, true)
+
+	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
+	userAudio(t, p, audio)
+	if err := p.Cleanup(context.Background()); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+
+	if p.Recording() {
+		t.Fatal("still recording after Cleanup")
+	}
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if !bytes.Equal(got.user, audio) {
+		t.Fatalf("user track = %x, want %x handed over by Cleanup", got.user, audio)
+	}
+	if got.stopped != 1 {
+		t.Fatalf("EventRecordingStopped fired %d times, want once", got.stopped)
+	}
+}
+
 // A pipeline ending without a recording having started announces nothing.
 func TestEndingWithoutARecordingAnnouncesNothing(t *testing.T) {
 	got := &capture{}

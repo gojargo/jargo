@@ -321,6 +321,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Cleaning up an `audiobuffer.Processor` stops its recording first, so the
+  audio still buffered is handed to `EventAudioData` and
+  `EventTrackAudioData` and `EventRecordingStopped` fires. A pipeline torn
+  down without an EndFrame or a CancelFrame reaching the processor (a
+  StopFrame, a processor error ending the run) used to lose the last chunk of
+  the recording and never announce the stop.
 - The RNNoise filter at 48 kHz refuses audio that is not a whole number of
   16-bit samples with `audio.ErrPartialSample`, so the transport reports it and
   passes audio through. It used to buffer the stray byte, which shifted every
