@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `rnnoise.New` returns the filter alone, with no error.
+  librnnoise is loaded when the filter starts: `Start` returns
+  `rnnoise.ErrNotAvailable` when the library is missing (or the denoiser
+  error when it cannot be created), the input transport reports it and passes
+  the audio through unfiltered, and `Filter` passes audio through. Write
+  `params.AudioInFilter = rnnoise.New()` where the error used to be checked.
+  The filter logs at info level when it resamples to and from 48 kHz.
+
 - An error from an output mixer's `Mix` ends the output transport's audio
   task, logged, where the audio was sent unmixed (or, between frames, as
   silence) and the error dropped. `mixer.Background.Mix` refuses audio that is
@@ -298,6 +306,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A second `Start` of the RNNoise filter without a `Stop` freed the earlier
+  denoiser state only on `Stop` (leaking it) and kept the earlier resamplers,
+  so restarting at 48 kHz after another rate resampled 48 kHz audio as if it
+  were at the old rate. The earlier state and resamplers are now released.
 - An `audiobuffer` recording with more than two channels hands its callbacks
   no merged audio, which is what `MergeAudioBuffers` returns for it, instead of
   a mono mix of the tracks.

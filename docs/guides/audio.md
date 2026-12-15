@@ -85,16 +85,16 @@ default is the highest.
 RNNoise, loaded at run time through purego:
 
 ```go
-if filter, err := rnnoise.New(); err != nil {
-    slog.Warn("noise reduction unavailable", "err", err)
-} else {
-    params.AudioInFilter = filter
-}
+params.AudioInFilter = rnnoise.New()
 ```
 
-Treat the error as "run without it" rather than fatal, so the bot works on
-machines that do not have the library. `AudioInFilter` takes any `audio.Filter`,
-so a custom one (gain, a high-pass, your own model) drops in the same way.
+The library is loaded when the transport starts the filter. On a machine that
+does not have it, the filter fails to start with `rnnoise.ErrNotAvailable`: the
+input transport pushes that error upstream (it does not mark the transport
+unusable) and passes the audio through unfiltered for the session, so the bot
+still works. A filter that fails while filtering is handled the same way.
+`AudioInFilter` takes any `audio.Filter`, so a custom one (gain, a high-pass,
+your own model) drops in the same way.
 
 Denoising helps in genuinely noisy rooms and can hurt otherwise: it removes
 information the VAD uses. Measure before shipping it.

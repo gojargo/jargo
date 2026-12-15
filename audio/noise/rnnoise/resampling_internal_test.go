@@ -17,10 +17,15 @@ func stubDenoiser(t *testing.T) *int {
 	t.Helper()
 	prevCreate, prevDestroy := rnnoiseCreate, rnnoiseDestroy
 	prevFrameSize, prevProcess := rnnoiseGetFrameSize, rnnoiseProcessFrame
+	prevLoad := loadLibrary
 	t.Cleanup(func() {
 		rnnoiseCreate, rnnoiseDestroy = prevCreate, prevDestroy
 		rnnoiseGetFrameSize, rnnoiseProcessFrame = prevFrameSize, prevProcess
+		loadLibrary = prevLoad
 	})
+
+	// Loading librnnoise would bind the real functions over the stubs.
+	loadLibrary = func() error { return nil }
 
 	const frameSize = 480
 	var frames int
@@ -36,6 +41,11 @@ func stubDenoiser(t *testing.T) *int {
 		return 0.99
 	}
 	return &frames
+}
+
+// newFilter builds a filter as New does.
+func newFilter() *filter {
+	return New().(*filter) //nolint:forcetypeassert // New always returns *filter
 }
 
 // peakFrequency returns the frequency of the strongest bin of the discrete
@@ -71,9 +81,7 @@ func TestResamplingTo48kHzAndBackKeepsLengthAndPitch(t *testing.T) {
 		binary.LittleEndian.PutUint16(in[2*i:], uint16(v))
 	}
 
-	// Built as New builds it, without loading librnnoise: the stubs stand in
-	// for it, and loading it would bind the real functions over them.
-	f := &filter{filtering: true}
+	f := newFilter()
 	ctx := t.Context()
 	if err := f.Start(ctx, rate); err != nil {
 		t.Fatalf("Start: %v", err)

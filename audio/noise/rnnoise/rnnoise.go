@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"runtime"
 	"sync"
@@ -34,13 +35,16 @@ var (
 	rnnoiseDestroy      func(st uintptr)
 	rnnoiseGetFrameSize func() int32
 	rnnoiseProcessFrame func(st uintptr, out, in *float32) float32
+
+	// loadLibrary is what Start calls to load librnnoise.
+	loadLibrary = load
 )
 
 //nolint:gochecknoglobals // sentinel errors
 var (
 	errCreate = errors.New("rnnoise: failed to create denoise state")
-	// ErrNotAvailable is returned by New when librnnoise cannot be located, so
-	// callers can fall back to running without noise reduction.
+	// ErrNotAvailable is returned by Start when librnnoise cannot be located.
+	// The transport reports it and passes the audio through unfiltered.
 	ErrNotAvailable = errors.New("rnnoise: librnnoise not available")
 )
 
@@ -87,24 +91,29 @@ func openLib() (uintptr, error) {
 	return 0, fmt.Errorf("%w (set %s): tried %v: %w", ErrNotAvailable, LibPathEnv, candidates, last)
 }
 
-// New builds an RNNoise input audio filter. It loads librnnoise via purego (no
-// cgo) on first use and returns ErrNotAvailable if the library cannot be found,
-// so the caller can choose to run without noise reduction.
-func New() (audio.Filter, error) {
-	if err := load(); err != nil {
-		return nil, err
-	}
-	return &filter{filtering: true}, nil
+// New builds an RNNoise input audio filter. librnnoise is loaded via purego
+// (no cgo) when the filter starts: Start returns ErrNotAvailable if the library
+// cannot be found, and the filter then passes audio through unchanged.
+func New() audio.Filter {
+	return &filter{filtering: true}
+}
+
+// streamResampler is what the filter needs of a resample.Resampler.
+type streamResampler interface {
+	Process(pcm []byte) ([]byte, error)
+	Clear()
+	Close()
 }
 
 type filter struct {
-	mu        sync.Mutex
-	st        uintptr // RNNoise DenoiseState*
-	frame     int     // samples RNNoise consumes per call (480)
-	filtering bool    // false once a FilterEnableFrame switches denoising off
+	mu         sync.Mutex
+	st         uintptr // RNNoise DenoiseState*, 0 until a Start succeeds
+	sampleRate int     // the transport's rate, from Start
+	frame      int     // samples RNNoise consumes per call (480)
+	filtering  bool    // false once a FilterEnableFrame switches denoising off
 
-	up   *resample.Resampler // input rate -> 48 kHz
-	down *resample.Resampler // 48 kHz -> input rate
+	up   streamResampler // input rate -> 48 kHz
+	down streamResampler // 48 kHz -> input rate
 
 	buf    []byte    // buffered 48 kHz S16LE mono awaiting whole frames
 	in     []float32 // scratch: one frame of input samples
@@ -112,14 +121,24 @@ type filter struct {
 	frameB int       // frame size in bytes (frame * 2)
 }
 
-// Start allocates the denoiser and, when the transport runs at another rate, the
-// resamplers to and from 48 kHz.
+// Start loads librnnoise, allocates the denoiser and, when the transport runs
+// at another rate, the resamplers to and from 48 kHz. When the library is
+// missing or the denoiser cannot be created it returns the error, and Filter
+// passes audio through unchanged.
 func (f *filter) Start(_ context.Context, sampleRate int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.st = rnnoiseCreate(0)
-	if f.st == 0 {
+	f.sampleRate = sampleRate
+	// A Start that is not paired with a Stop replaces what the last one set up.
+	f.releaseLocked()
+
+	if err := loadLibrary(); err != nil {
+		return err
+	}
+	// RNNoise always requires 48 kHz.
+	st := rnnoiseCreate(0)
+	if st == 0 {
 		return errCreate
 	}
 	f.frame = int(rnnoiseGetFrameSize())
@@ -129,23 +148,27 @@ func (f *filter) Start(_ context.Context, sampleRate int) error {
 	f.buf = nil
 
 	if sampleRate != rnnoiseRate {
-		var err error
+		slog.Info(fmt.Sprintf("RNNoise filter enabling resampling: %d <-> %d", sampleRate, rnnoiseRate))
 		cfg := resample.Config{}
-		if f.up, err = resample.NewWithConfig(sampleRate, rnnoiseRate, 1, cfg); err != nil {
+		up, err := resample.NewWithConfig(sampleRate, rnnoiseRate, 1, cfg)
+		if err != nil {
+			rnnoiseDestroy(st)
 			return err
 		}
-		if f.down, err = resample.NewWithConfig(rnnoiseRate, sampleRate, 1, cfg); err != nil {
+		down, err := resample.NewWithConfig(rnnoiseRate, sampleRate, 1, cfg)
+		if err != nil {
+			up.Close()
+			rnnoiseDestroy(st)
 			return err
 		}
+		f.up, f.down = up, down
 	}
+	f.st = st
 	return nil
 }
 
-// Stop frees the denoiser and resamplers.
-func (f *filter) Stop(context.Context) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
+// releaseLocked frees the denoiser and the resamplers. The caller holds f.mu.
+func (f *filter) releaseLocked() {
 	if f.st != 0 {
 		rnnoiseDestroy(f.st)
 		f.st = 0
@@ -159,6 +182,13 @@ func (f *filter) Stop(context.Context) error {
 		f.down = nil
 	}
 	f.buf = nil
+}
+
+// Stop frees the denoiser and resamplers.
+func (f *filter) Stop(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.releaseLocked()
 	return nil
 }
 
@@ -182,7 +212,7 @@ func (f *filter) ProcessFrame(_ context.Context, fr frames.FilterControlFrame) e
 // resetResamplersLocked discards the audio the resamplers hold. The caller
 // holds f.mu.
 func (f *filter) resetResamplersLocked() {
-	for _, r := range []*resample.Resampler{f.up, f.down} {
+	for _, r := range []streamResampler{f.up, f.down} {
 		if r != nil {
 			r.Clear()
 		}
@@ -198,11 +228,12 @@ func (f *filter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 	defer f.mu.Unlock()
 
 	if f.st == 0 || !f.filtering {
-		return pcm, nil // not started, or switched off: passthrough
+		return pcm, nil // not started, failed to start, or switched off: passthrough
 	}
 
+	resampling := f.sampleRate != rnnoiseRate && f.up != nil
 	wide := pcm
-	if f.up != nil {
+	if resampling {
 		var err error
 		if wide, err = f.up.Process(pcm); err != nil {
 			return nil, err
@@ -237,7 +268,7 @@ func (f *filter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 	copy(tail, f.buf[nFrames*f.frameB:])
 	f.buf = tail
 
-	if f.down != nil {
+	if resampling {
 		return f.down.Process(denoised)
 	}
 	return denoised, nil
