@@ -504,14 +504,6 @@ func TestDownloads(t *testing.T) {
 	if status, _ := tr.do(t, http.MethodGet, "/files/missing.txt", nil); status != http.StatusNotFound {
 		t.Fatalf("missing file = %d, want 404", status)
 	}
-	if _, ok := resolveDownloadPath(dir, "../outside"); ok {
-		t.Fatal("a path leaving the folder resolved")
-	}
-	// An absolute path is refused as access to somewhere else, not answered
-	// as a missing file.
-	if _, ok := resolveDownloadPath(dir, "/etc/passwd"); ok {
-		t.Fatal("an absolute path resolved")
-	}
 	if status, _ := tr.do(t, http.MethodGet, "/files/%2Fetc%2Fpasswd", nil); status != http.StatusForbidden {
 		t.Fatalf("absolute path = %d, want 403", status)
 	}

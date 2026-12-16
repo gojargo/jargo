@@ -200,3 +200,23 @@ func TestTruthy(t *testing.T) {
 		}
 	}
 }
+
+// ParseInt reads what Python's int() reads from a string, and fails where it
+// raises.
+func TestParseInt(t *testing.T) {
+	cases := map[string]string{
+		"12": "12", "\t-0\n": "0", "+5": "5", "1_000": "1000", "0012": "12", " ٣ ": "3",
+		"-123456789012345678901234567890": "-123456789012345678901234567890",
+	}
+	for in, want := range cases {
+		n, ok := pytext.ParseInt(in)
+		if !ok || n.String() != want {
+			t.Errorf("ParseInt(%q) = %v, %v, want %s", in, n, ok, want)
+		}
+	}
+	for _, in := range []string{"", "-", "+_1", "_1", "1_", "1__0", "1 2", "\x1c3", "1.5", "²"} {
+		if _, ok := pytext.ParseInt(in); ok {
+			t.Errorf("ParseInt(%q) succeeded, want it to fail", in)
+		}
+	}
+}

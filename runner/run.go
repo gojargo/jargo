@@ -13,12 +13,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -609,38 +607,10 @@ func (s *server) setupFrontendRoutes(mux *http.ServeMux) {
 	})
 }
 
-// resolveDownloadPath resolves filename inside folder, refusing a path that
-// leaves it. An absolute filename names a path of its own, not one inside the
-// folder, so it is refused as leaving it.
-func resolveDownloadPath(folder, filename string) (string, bool) {
-	if filepath.IsAbs(filename) || strings.HasPrefix(filename, "/") {
-		return "", false
-	}
-	base, err := filepath.Abs(folder)
-	if err != nil {
-		return "", false
-	}
-	path, err := filepath.Abs(filepath.Join(base, filename))
-	if err != nil {
-		return "", false
-	}
-	if resolved, linkErr := filepath.EvalSymlinks(path); linkErr == nil {
-		path = resolved
-	}
-	if realBase, linkErr := filepath.EvalSymlinks(base); linkErr == nil {
-		base = realBase
-	}
-	rel, err := filepath.Rel(base, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return path, true
-}
-
 // setupWebRTCRoutes serves the WebRTC signaling routes, the session proxy and
 // file downloads.
 func (s *server) setupWebRTCRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /files/{filename...}", s.downloadFile)
+	mux.HandleFunc("/files/{filename...}", s.downloadFile)
 
 	// The configured ICE servers are what the bot's own peer connection gathers
 	// server-reflexive and relay candidates from; without them it offers host
@@ -666,43 +636,6 @@ func (s *server) setupWebRTCRoutes(mux *http.ServeMux) {
 		s.iceCandidate(w, req)
 	})
 	mux.HandleFunc("/sessions/{session_id}/{path...}", s.proxyRequest)
-}
-
-func (s *server) downloadFile(w http.ResponseWriter, r *http.Request) {
-	filename := r.PathValue("filename")
-	if s.args.DownloadsFolder == "" {
-		slog.Warn("runner: download requested, but no downloads folder is set up", "file", filename)
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	path, ok := resolveDownloadPath(s.args.DownloadsFolder, filename)
-	if !ok {
-		writeDetail(w, http.StatusForbidden, "Access denied")
-		return
-	}
-	root, err := os.OpenRoot(s.args.DownloadsFolder)
-	if err != nil {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	defer func() { _ = root.Close() }()
-	// Opened through the folder's root, so the file cannot be one outside it.
-	f, err := root.Open(filepath.Clean(filename))
-	if err != nil {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
 }
 
 // writeRequestError answers a refused signaling request.
