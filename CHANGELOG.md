@@ -819,6 +819,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cancels it. Off by default.
 - `event.Registry.SkipIfRunning` has a call of an asynchronous event skipped
   while a handler from an earlier call is still running.
+- `pipeline.WithRetryOnFailover` for `NewLLMSwitcher`: when the active LLM
+  fails a request before it produced text, audio or a tool call, the request
+  is sent again to the LLM the switcher fails over to, once the failed LLM is
+  done with it. An interruption, another switch or a speculative inference
+  drops the retry.
 
 ### Deprecated
 
