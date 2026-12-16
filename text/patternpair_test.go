@@ -710,7 +710,7 @@ func TestPatternPairHandlerErrorDoesNotStopAggregation(t *testing.T) {
 	calls := 0
 	a.OnPatternMatch("note", func(text.Aggregation) error {
 		calls++
-		return errors.New("boom")
+		return errBoom
 	})
 	got := a.Aggregate("One <n>a</n>done. Two <n>b</n>done. Three")
 	if calls != 2 {
@@ -720,3 +720,6 @@ func TestPatternPairHandlerErrorDoesNotStopAggregation(t *testing.T) {
 		t.Fatalf("aggregations = %+v, want both sentences", got)
 	}
 }
+
+// errBoom is the failure a pattern handler under test returns.
+var errBoom = errors.New("boom")

@@ -55,12 +55,12 @@ func IsUnambiguousSentenceEnding(r rune) bool {
 	return sentenceEndingPunctuation[r] && !latinSentenceEndingPunctuation[r]
 }
 
-// ReplaceMatch replaces every old with new inside the section of text that
+// ReplaceMatch replaces every from with to inside the section of text that
 // match spans, a start and end byte offset as regexp's FindStringIndex returns
 // them, and leaves the rest of text as it is.
-func ReplaceMatch(text string, match []int, old, new string) string {
+func ReplaceMatch(text string, match []int, from, to string) string {
 	start, end := match[0], match[1]
-	return text[:start] + strings.ReplaceAll(text[start:end], old, new) + text[end:]
+	return text[:start] + strings.ReplaceAll(text[start:end], from, to) + text[end:]
 }
 
 // ResolveSentenceTokenizerLanguage normalizes a language code for the sentence

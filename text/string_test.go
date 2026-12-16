@@ -153,7 +153,7 @@ func TestEndOfSentenceCJKWithLookahead(t *testing.T) {
 	}
 }
 
-// The CJK fallback does not change behaviour for Latin text.
+// The CJK fallback does not change how Latin text is handled.
 func TestEndOfSentenceLatinNotAffectedByFallback(t *testing.T) {
 	// The Latin "." is not in the unambiguous set.
 	for _, s := range []string{"Mr. S", "Ok, Mr. Smith let's ", "The number pi is 3.14159", "America, or the U.S"} {
@@ -293,7 +293,8 @@ func checkTags(t *testing.T, s string, tags []text.StartEndTags, index int, want
 	t.Helper()
 	open, next := text.ParseStartEndTags(s, tags, nil, index)
 	if next != want.index || (open == nil) != (want.open == nil) || (open != nil && *open != *want.open) {
-		t.Errorf("ParseStartEndTags(%q, %v, nil, %d) = %v, %d; want %v, %d", s, tags, index, open, next, want.open, want.index)
+		t.Errorf("ParseStartEndTags(%q, %v, nil, %d) = %v, %d; want %v, %d",
+			s, tags, index, open, next, want.open, want.index)
 	}
 }
 

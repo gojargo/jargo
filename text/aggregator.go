@@ -101,7 +101,7 @@ func NewBaseAggregator(aggregationType frames.TextType, language string) *BaseAg
 		aggregationType = frames.TextTypeSentence
 	}
 	if !isBuiltinTextType(aggregationType) {
-		panic(fmt.Sprintf("text: %q is not a valid TextType", aggregationType))
+		panic(fmt.Sprintf("text: %q is not a valid TextType", aggregationType)) //nolint:forbidigo // a mistake in the program
 	}
 	return &BaseAggregator{aggregationType: aggregationType, language: ResolveSentenceTokenizerLanguage(language)}
 }

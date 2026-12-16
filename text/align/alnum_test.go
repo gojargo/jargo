@@ -76,7 +76,7 @@ func TestFoldCaseAndAccentsPreservesLength(t *testing.T) {
 func alnumOf(transform ttstext.Transform, text string) (before, after string) {
 	out, err := transform(context.Background(), text, frames.AnyTextType)
 	if err != nil {
-		panic(err)
+		panic(err) //nolint:forbidigo // a test input that should not fail
 	}
 	return alnumOnly(text), alnumOnly(out)
 }
