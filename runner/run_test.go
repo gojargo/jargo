@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -1205,5 +1206,31 @@ func TestNargsOptions(t *testing.T) {
 	a = parse("--allowed-origins=https://one", "--ice-servers", "-1", "-.5")
 	if !reflect.DeepEqual(a.AllowedOrigins, []string{"https://one"}) || !reflect.DeepEqual(urls(a), []any{"-1", "-.5"}) {
 		t.Fatalf("args = %+v", a)
+	}
+}
+
+// An option value outside its choices is an argument error, which exits with
+// status 2; a configuration checked after parsing is a configuration error,
+// which Main logs before returning.
+func TestStartupErrorKinds(t *testing.T) {
+	t.Setenv("JARGO_ICE_SERVERS", "")
+	for _, tc := range []struct {
+		raw  rawFlags
+		want error
+	}{
+		{rawFlags{args: Args{Host: "localhost", WSAuth: "none", Transport: "carrier-pigeon"}}, ErrInvalidArgs},
+		{rawFlags{args: Args{Host: "localhost", WSAuth: "maybe"}}, ErrInvalidArgs},
+		{rawFlags{args: Args{Host: "localhost", WSAuth: "none", ESP32: true}}, ErrInvalidConfig},
+		{
+			rawFlags{
+				args:       Args{Host: "localhost", WSAuth: "none"},
+				iceServers: nargsFlag{given: true, values: []string{`{"x": 1}`}},
+			},
+			ErrInvalidConfig,
+		},
+	} {
+		if _, err := tc.raw.resolve(); !errors.Is(err, tc.want) {
+			t.Errorf("%+v: err = %v, want %v", tc.raw.args, err, tc.want)
+		}
 	}
 }

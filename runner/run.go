@@ -1714,8 +1714,15 @@ var supportedTransports = map[string]bool{ //nolint:gochecknoglobals // a fixed 
 	transportDaily: true, transportMoQ: true, transportSIP: true,
 }
 
-// ErrInvalidArgs reports command-line arguments the runner cannot start with.
+// ErrInvalidArgs reports command-line arguments the runner cannot parse, such
+// as a value outside an option's choices. Main exits with status 2 on it, as
+// for any flag the flag set rejects.
 var ErrInvalidArgs = errors.New("runner: invalid arguments")
+
+// ErrInvalidConfig reports a configuration the runner checks after parsing
+// and cannot start with, such as malformed ICE servers. Main logs it and
+// returns, without a failing exit status.
+var ErrInvalidConfig = errors.New("runner: invalid configuration")
 
 // resolve checks the parsed flags and completes them from the environment.
 func (f *rawFlags) resolve() (*Args, error) {
@@ -1743,7 +1750,7 @@ func (f *rawFlags) resolve() (*Args, error) {
 	}
 	servers, err := parseICEServers(iceEnv, iceTokens)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ICE server configuration: %w", err)
+		return nil, fmt.Errorf("%w: invalid ICE server configuration: %w", ErrInvalidConfig, err)
 	}
 	a.ICEServers = servers
 
@@ -1758,7 +1765,7 @@ func (f *rawFlags) resolve() (*Args, error) {
 
 	if a.ESP32 && a.Host == defaultHost {
 		return nil, fmt.Errorf("%w: for ESP32, you need to specify `--host IP` so we can do SDP munging",
-			ErrInvalidArgs)
+			ErrInvalidConfig)
 	}
 	return &a, nil
 }
@@ -1774,8 +1781,20 @@ func (f *rawFlags) resolve() (*Args, error) {
 // parsed with the runner's.
 //
 // Main exits the process when the runner cannot start.
+//
+// An argument it cannot parse exits with status 2. A configuration it cannot
+// start with is logged, and Main returns. Any other failure exits with
+// status 1.
 func Main(bot Bot) {
-	if err := Run(context.Background(), flag.CommandLine, os.Args[1:], bot); err != nil {
+	err := Run(context.Background(), flag.CommandLine, os.Args[1:], bot)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrInvalidConfig):
+		slog.Error("runner: cannot start", "err", err)
+	case errors.Is(err, ErrInvalidArgs):
+		slog.Error("runner: cannot start", "err", err)
+		os.Exit(2) //nolint:forbidigo,mnd // Main is the program's entry point; 2 is a usage error
+	default:
 		slog.Error("runner: cannot start", "err", err)
 		os.Exit(1) //nolint:forbidigo // Main is the program's entry point
 	}
