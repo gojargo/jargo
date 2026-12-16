@@ -38,8 +38,8 @@ type FormatterOptions struct {
 	ExpandNumbers bool
 	// NumberDigitCutoff is passed to ExpandNumbers when it is enabled: numbers
 	// above it are read digit-by-digit, unless written with thousand separators
-	// ("5,000"). Zero or less spells every number.
-	NumberDigitCutoff int
+	// ("5,000"). Nil spells every number as a quantity.
+	NumberDigitCutoff *int
 	// CustomReplacements are {pattern, replacement} regex rules applied last.
 	CustomReplacements [][2]string
 }
@@ -110,7 +110,11 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 		ts = append(ts, NormalizeAcronyms)
 	}
 	if opts.ExpandNumbers {
-		ts = append(ts, ExpandNumbers(opts.NumberDigitCutoff))
+		cutoff := WithoutDigitCutoff()
+		if opts.NumberDigitCutoff != nil {
+			cutoff = WithDigitCutoff(*opts.NumberDigitCutoff)
+		}
+		ts = append(ts, ExpandNumbers(cutoff))
 	}
 	if len(opts.CustomReplacements) > 0 {
 		r, err := ReplaceText(opts.CustomReplacements)

@@ -12,6 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `text.ExpandNumbers` takes options and cuts off at
+  `text.DefaultDigitCutoff` (2025) by default. Use
+  `text.ExpandNumbers(text.WithDigitCutoff(n))` where `text.ExpandNumbers(n)`
+  was called with a positive `n`, and `text.WithoutDigitCutoff()` where it was
+  called with zero or less. Any cutoff can now be set, zero and below
+  included. `text.FormatterOptions.NumberDigitCutoff` is a `*int`: nil spells
+  every number, as zero did.
 - **Breaking:** `text.Transform` is the one text transform shape,
   `func(ctx, text, textType) (string, error)`, shared by the STT and TTS
   services and the LLM text processor: `tts.TextTransform` and

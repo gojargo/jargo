@@ -1385,11 +1385,36 @@ func numberStartsAt(text string, p int) bool {
 	return p < 2 || (text[p-1] != '.' && text[p-1] != ':') || !isDigit(text[p-2])
 }
 
+// DefaultDigitCutoff is the digit cutoff ExpandNumbers uses unless an option
+// sets another.
+const DefaultDigitCutoff = 2025
+
+// NumbersOption configures ExpandNumbers.
+type NumbersOption func(*numbersConfig)
+
+// numbersConfig is what ExpandNumbers is configured with.
+type numbersConfig struct {
+	cutoff    int
+	hasCutoff bool
+}
+
+// WithDigitCutoff has ExpandNumbers read a number above n digit by digit.
+func WithDigitCutoff(n int) NumbersOption {
+	return func(c *numbersConfig) { c.cutoff, c.hasCutoff = n, true }
+}
+
+// WithoutDigitCutoff has ExpandNumbers spell every number as a quantity,
+// whatever its magnitude.
+func WithoutDigitCutoff() NumbersOption {
+	return func(c *numbersConfig) { c.hasCutoff = false }
+}
+
 // ExpandNumbers returns a transform that expands numbers into spoken form. A
-// number whose whole part exceeds digitCutoff is read digit-by-digit ("2026" →
-// "2 0 2 6"); at or below the cutoff, or written with thousand separators
-// ("5,000"), it is spelled as a quantity ("42" → "forty-two"). A digitCutoff of
-// zero or less disables the cutoff, so every number is spelled as a quantity.
+// number whose whole part exceeds the digit cutoff (DefaultDigitCutoff unless
+// WithDigitCutoff sets another) is read digit-by-digit ("2026" → "2 0 2 6");
+// at or below the cutoff, or written with thousand separators ("5,000"), it is
+// spelled as a quantity ("42" → "forty-two"). WithoutDigitCutoff spells every
+// number as a quantity.
 //
 // Decimals are read as the whole part followed by their fractional digits, one
 // at a time, so every written digit is spoken ("1.0" → "one point zero"). A
@@ -1398,12 +1423,16 @@ func numberStartsAt(text string, p int) bool {
 // five"; a hyphen between numbers ("5-10", "COVID-19") is kept. A dotted
 // sequence such as a version ("1.2.3") or an IP address, and a clock time
 // ("9:05") or ratio ("3:1"), are left whole.
-func ExpandNumbers(digitCutoff int) Transform {
-	return transformOf(expandNumbers(digitCutoff))
+func ExpandNumbers(opts ...NumbersOption) Transform {
+	c := numbersConfig{cutoff: DefaultDigitCutoff, hasCutoff: true}
+	for _, opt := range opts {
+		opt(&c)
+	}
+	return transformOf(expandNumbers(c))
 }
 
 // expandNumbers is the rewrite ExpandNumbers returns.
-func expandNumbers(digitCutoff int) rewrite {
+func expandNumbers(c numbersConfig) rewrite {
 	return func(text string) string {
 		text = insertMissingZeros(text, func(text string, i int) bool {
 			return !wordRuneAt(text, i) && !dotDigitAt(text, i) && !colonDigitAt(text, i)
@@ -1419,7 +1448,7 @@ func expandNumbers(digitCutoff int) rewrite {
 			// Thousand separators mark a quantity ("5,000 people"), never an ID
 			// or a year.
 			grouped := wholeStr != m.whole
-			if digitCutoff > 0 && whole > int64(digitCutoff) && !grouped {
+			if c.hasCutoff && whole > int64(c.cutoff) && !grouped {
 				out := decimalDigits(wholeStr)
 				if frac != "" {
 					out += " point " + decimalDigits(frac)

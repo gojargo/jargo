@@ -1074,7 +1074,7 @@ func TestExpandUnitsTimeAbbreviationSingularAndCase(t *testing.T) {
 }
 
 func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"-5":                               "minus five",
 		"(-5)":                             "(minus five)",
 		"It is -5 outside and -2.5 inside": "It is minus five outside and minus two point five inside",
@@ -1084,7 +1084,7 @@ func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
 }
 
 func TestExpandNumbersHyphenBetweenNumbersIsKept(t *testing.T) {
-	expand := ExpandNumbers(0)
+	expand := ExpandNumbers(WithoutDigitCutoff())
 	for _, in := range []string{"5-10", "555-1234", "2024-01-05", "COVID-19", "10 - 5"} {
 		if got := apply(expand, in); strings.Contains(got, "minus") {
 			t.Errorf("ExpandNumbers(%q) = %q, want no minus", in, got)
@@ -1098,7 +1098,7 @@ func TestExpandNumbersHyphenBetweenNumbersIsKept(t *testing.T) {
 }
 
 func TestExpandNumbers(t *testing.T) {
-	expand := ExpandNumbers(2025)
+	expand := ExpandNumbers(WithDigitCutoff(2025))
 	cases := map[string]string{
 		"Room 42":       "Room forty-two",
 		"opens in 2026": "opens in 2 0 2 6", // above cutoff → digit-by-digit
@@ -1110,10 +1110,10 @@ func TestExpandNumbers(t *testing.T) {
 		}
 	}
 	// No cutoff spells everything.
-	if got := apply(ExpandNumbers(0), "year 2026"); got != "year two thousand and twenty-six" {
-		t.Errorf("ExpandNumbers(0) = %q", got)
+	if got := apply(ExpandNumbers(WithoutDigitCutoff()), "year 2026"); got != "year two thousand and twenty-six" {
+		t.Errorf("ExpandNumbers(WithoutDigitCutoff()) = %q", got)
 	}
-	assertTransform(t, "ExpandNumbers(0)", ExpandNumbers(0), map[string]string{
+	assertTransform(t, "ExpandNumbers(WithoutDigitCutoff())", ExpandNumbers(WithoutDigitCutoff()), map[string]string{
 		"9999": "nine thousand, nine hundred and ninety-nine",
 		"3.5":  "three point five",
 	})
@@ -1123,7 +1123,7 @@ func TestExpandNumbers(t *testing.T) {
 // Thousand separators mark a quantity, so the cutoff for IDs and years does not
 // apply.
 func TestExpandNumbersGroupedNumberAboveTheCutoffExpandsToWords(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"5,000 people": "five thousand people",
 		"10,000,000":   "ten million",
 		"12,345.5":     "twelve thousand, three hundred and forty-five point five",
@@ -1135,7 +1135,7 @@ func TestExpandNumbersGroupedNumberAboveTheCutoffExpandsToWords(t *testing.T) {
 // read as a single quantity, matching ExpandCurrency, rather than split at the
 // first comma ("1,00,000" → "one,zero").
 func TestExpandNumbersReadsIndianDigitGrouping(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"1,00,000 people": "one hundred thousand people",
 		"2,50,000":        "two hundred and fifty thousand",
 		"2,50,000.50":     "two hundred and fifty thousand point five zero",
@@ -1158,7 +1158,7 @@ func TestExpandNumbersReadsIndianDigitGrouping(t *testing.T) {
 }
 
 func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"2025": "two thousand and twenty-five",
 	})
 }
@@ -1166,7 +1166,7 @@ func TestExpandNumbersCutoffIsInclusive(t *testing.T) {
 // A version or an IP address is not a decimal. Like ExpandCurrency ("$1.2.3"),
 // it is left whole rather than reading "1.2" as a decimal and keeping ".3".
 func TestExpandNumbersLeavesADottedNumberSequenceAlone(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithoutDigitCutoff()), map[string]string{
 		"Update to version 1.2.3 today.": "Update to version 1.2.3 today.",
 		"Connect to 192.168.1.1 now":     "Connect to 192.168.1.1 now",
 		"It costs 3.5.":                  "It costs three point five.",
@@ -1176,7 +1176,7 @@ func TestExpandNumbersLeavesADottedNumberSequenceAlone(t *testing.T) {
 // "9:05" read as two numbers becomes "nine:five", which loses the "oh"; TTS
 // engines read a clock time or a ratio correctly as written.
 func TestExpandNumbersLeavesAClockTimeAlone(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(0), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithoutDigitCutoff()), map[string]string{
 		"The meeting is at 9:05 today.": "The meeting is at 9:05 today.",
 		"Doors open at 12:00.":          "Doors open at 12:00.",
 		"It ran for 1:30:45":            "It ran for 1:30:45",
@@ -1188,7 +1188,7 @@ func TestExpandNumbersLeavesAClockTimeAlone(t *testing.T) {
 // ".5" is "0.5": the fraction is read as a decimal, not left behind a stray
 // dot.
 func TestExpandNumbersDecimalWithoutALeadingZero(t *testing.T) {
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(2025), map[string]string{
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"a .5 chance":   "a zero point five chance",
 		"a rate of .25": "a rate of zero point two five",
 		"(.75)":         "(zero point seven five)",
@@ -1331,7 +1331,7 @@ func TestVoiceFormatterAppliesCustomReplacements(t *testing.T) {
 func TestVoiceFormatterExpandsNumbersWhenEnabled(t *testing.T) {
 	opts := DefaultFormatterOptions()
 	opts.ExpandNumbers = true
-	opts.NumberDigitCutoff = 2025
+	opts.NumberDigitCutoff = new(2025)
 	if got := format(t, newFormatter(t, opts), "Room 42"); got != "Room forty-two" {
 		t.Errorf("VoiceFormatter = %q, want %q", got, "Room forty-two")
 	}
@@ -1382,7 +1382,7 @@ func TestVoiceFormatterOrderingPreventsCorruption(t *testing.T) {
 	// transform to touch, and "42" carries no letters for the acronym transform.
 	opts := DefaultFormatterOptions()
 	opts.ExpandNumbers = true
-	opts.NumberDigitCutoff = 2025
+	opts.NumberDigitCutoff = new(2025)
 	fn, err := NewVoiceFormatter(opts)
 	if err != nil {
 		t.Fatalf("NewVoiceFormatter: %v", err)
@@ -1434,7 +1434,7 @@ func TestExpandUnitsSingular(t *testing.T) {
 // Every written digit is spoken, trailing zeros included, so a decimal keeps
 // agreeing with the plural unit ExpandUnits picked for it.
 func TestExpandNumbersSpeaksEveryFractionalDigit(t *testing.T) {
-	expand := ExpandNumbers(2025)
+	expand := ExpandNumbers(WithDigitCutoff(2025))
 	cases := map[string]string{
 		"1.0":    "one point zero",
 		"1.00":   "one point zero zero",
@@ -1471,7 +1471,7 @@ func TestUnitsAndNumbersComposition(t *testing.T) {
 	alone, err := NewVoiceFormatter(FormatterOptions{
 		ExpandUnits:       true,
 		ExpandNumbers:     true,
-		NumberDigitCutoff: 2025,
+		NumberDigitCutoff: new(2025),
 	})
 	if err != nil {
 		t.Fatalf("NewVoiceFormatter: %v", err)
@@ -1501,4 +1501,17 @@ func TestUnitsAndNumbersComposition(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ExpandNumbers cuts off at 2025 by default, and any cutoff can be set,
+// including zero, above which every positive number is read digit by digit.
+func TestExpandNumbersDigitCutoffDefaultAndZero(t *testing.T) {
+	assertTransform(t, "ExpandNumbers()", ExpandNumbers(), map[string]string{
+		"in 2025": "in two thousand and twenty-five",
+		"in 2026": "in 2 0 2 6",
+	})
+	assertTransform(t, "ExpandNumbers(WithDigitCutoff(0))", ExpandNumbers(WithDigitCutoff(0)), map[string]string{
+		"0 items":  "zero items",
+		"12 items": "1 2 items",
+	})
 }
