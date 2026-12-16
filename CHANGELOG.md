@@ -652,6 +652,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   so the processors behind it hear the pipeline end or stop. Frames still held
   when the pipeline ends are dropped; a stop keeps them for the gate's next
   opening.
+- The assistant aggregator no longer drops the LLM run a tool result or an
+  appended message held for the bot to stop speaking when the assistant turn
+  closes first, as it does when the TTS holds the reply's end behind its
+  audio, or when a `TTSSpeakFrame` turn is committed. Only an upstream context
+  push, a response starting, or an interruption settles a held or owed run;
+  the downstream push that records a finished turn leaves it in place. An
+  interruption now also drops an owed run, since the user's new turn brings
+  its own.
 
 ### Added
 
