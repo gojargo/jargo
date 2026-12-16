@@ -3,6 +3,7 @@ package wsserver
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/processor"
@@ -52,5 +53,28 @@ func TestTheSendIntervalAt48kHzStereo(t *testing.T) {
 	out := setUpPacing(t, transport.Params{AudioOutEnabled: true, AudioOutChannels: 2, AudioOut10msChunks: 4}, 48000)
 	if out.sendInterval != 40*time.Millisecond {
 		t.Errorf("send interval = %v, want 40ms", out.sendInterval)
+	}
+}
+
+// Audio is sent at the speed it plays unless pacing is skipped. The clock
+// stands still between the two chunks, so the second waits out all of the
+// first one's playback.
+func TestAudioIsPacedUnlessPacingIsSkipped(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			out := setUpPacing(t, transport.Params{
+				AudioOutEnabled: true, AudioOutChannels: 1, AudioOut10msChunks: 4, AudioOutSkipPacing: skip,
+			}, 16000)
+			start := time.Now()
+			out.writeAudioSleep(t.Context())
+			out.writeAudioSleep(t.Context())
+			want := 40 * time.Millisecond
+			if skip {
+				want = 0
+			}
+			if got := time.Since(start); got != want {
+				t.Errorf("skip %v: two chunks waited %v, want %v", skip, got, want)
+			}
+		})
 	}
 }

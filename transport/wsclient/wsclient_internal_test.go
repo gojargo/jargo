@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -315,5 +316,30 @@ func TestAMessageThatFailsEndsTheReading(t *testing.T) {
 	}
 	if n := handled.Load(); n != 1 {
 		t.Errorf("%d messages handled, want the reading to end at the first", n)
+	}
+}
+
+// Audio is sent at the speed it plays unless pacing is skipped. The clock
+// stands still between the two chunks, so the second waits out all of the
+// first one's playback.
+func TestAudioIsPacedUnlessPacingIsSkipped(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			params := Params{AudioOutEnabled: true, AudioOut10msChunks: 4, AudioOutSkipPacing: skip}
+			out := NewTransport("ws://127.0.0.1:0", params).outputTransport()
+			setUpOutput(t, out, 16000)
+			// 40 ms chunks, so each chunk takes 40 ms to play.
+			out.sendInterval = 40 * time.Millisecond
+			start := time.Now()
+			out.writeAudioSleep(t.Context())
+			out.writeAudioSleep(t.Context())
+			want := 40 * time.Millisecond
+			if skip {
+				want = 0
+			}
+			if got := time.Since(start); got != want {
+				t.Errorf("skip %v: two chunks waited %v, want %v", skip, got, want)
+			}
+		})
 	}
 }

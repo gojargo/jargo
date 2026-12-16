@@ -74,6 +74,15 @@ type Params struct {
 	// A transport that frames the audio itself (Opus at 20 ms, say) re-splits
 	// what it is given, so this sizes the buffering rather than the framing.
 	AudioOut10msChunks int
+	// AudioOutSkipPacing sends audio as soon as it is produced instead of at the
+	// speed it plays. It is for peers that buffer audio and need to be kept
+	// ahead of realtime, such as some WebSocket media endpoints. The peer then
+	// sets when the audio plays, so the bot stops speaking once its last audio
+	// is sent rather than once it has played. The WebSocket transports support
+	// it; transports whose SDK plays the audio always send it at the speed it
+	// plays. It cannot be combined with AudioOutMixer or AudioOutMixers, which
+	// need a paced output to mix into.
+	AudioOutSkipPacing bool
 	// AudioOutFilter, when set, transforms the audio the pipeline sends to the
 	// default destination, before the mixer and the write. Audio the transport
 	// generates itself (mixer audio, end silence, DTMF tones) is not filtered.
@@ -182,6 +191,12 @@ var errVideoInSourcesWithoutVideoIn = errors.New("transport: VideoInSources requ
 //nolint:gochecknoglobals // sentinel error
 var errFramerateOnRequestOnly = errors.New("transport: a framerate does not apply with OnRequestOnly")
 
+// errSkipPacingWithMixer reports unpaced audio output combined with a mixer,
+// which needs a paced output to mix into.
+//
+//nolint:gochecknoglobals // sentinel error
+var errSkipPacingWithMixer = errors.New("transport: AudioOutSkipPacing can't be combined with AudioOutMixer")
+
 // errNegativeVideoParam reports a video size or rate below zero.
 //
 //nolint:gochecknoglobals // sentinel error
@@ -197,8 +212,8 @@ func (p VideoInSourceParams) Rate() int {
 }
 
 // Validate checks the parameters: no negative sizes or rates, video sources
-// only with video input enabled, and no framerate on a source captured only on
-// request.
+// only with video input enabled, no framerate on a source captured only on
+// request, and no mixer on unpaced audio output.
 //
 // The checks are written out rather than read from struct tags: the parameters
 // hold the application's own filters and mixers, which a tag-driven validator
@@ -207,6 +222,9 @@ func (p Params) Validate() error {
 	if p.AudioOutWriteTimeout > 0 {
 		warnDeprecated("transport: `Params.AudioOutWriteTimeout` is deprecated and will be removed. " +
 			"Use `WriteTimeout` instead.")
+	}
+	if p.AudioOutSkipPacing && (p.AudioOutMixer != nil || len(p.AudioOutMixers) > 0) {
+		return errSkipPacingWithMixer
 	}
 	if p.VideoOutWidth < 0 || p.VideoOutHeight < 0 || p.VideoOutFramerate < 0 {
 		return errNegativeVideoParam

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -921,4 +922,56 @@ func TestBaseOutputDTMFReachesAnOverrideOfWriteDTMF(t *testing.T) {
 			t.Errorf("handled %v, want both DTMF frames", handled)
 		}
 	})
+}
+
+// skipPacingTurn is 100 ms of audio, then 50 ms the user can't interrupt.
+func skipPacingTurn() []frames.Frame {
+	first := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1, 2}, 1600), 16000, 1)
+	second := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{3, 4}, 800), 16000, 1)
+	second.SetInterruptible(false)
+	return []frames.Frame{first, second, frames.NewTTSStoppedFrame()}
+}
+
+func TestBaseOutputAudioIsWrittenInChunksWhetherPacedOrNot(t *testing.T) {
+	for _, skipPacing := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			params := writeTestParams()
+			params.AudioOutSkipPacing = skipPacing
+			o := newWritingOutput(params)
+			run := runWriting(t, o)
+			for _, f := range skipPacingTurn() {
+				run.worker.QueueFrame(f)
+			}
+			time.Sleep(time.Second)
+
+			// 40 ms chunks, each with the flag of its audio, the last one padded
+			// with silence.
+			var sizes []int
+			var interruptible []bool
+			for _, f := range o.writtenAudio() {
+				sizes = append(sizes, len(f.(frames.AudioFrame).AudioData().Audio)) //nolint:forcetypeassert // audio only
+				interruptible = append(interruptible, frames.Interruptible(f))
+			}
+			if want := []int{1280, 1280, 1280, 1280}; !slices.Equal(sizes, want) {
+				t.Errorf("skip pacing %v: chunk sizes = %v, want %v", skipPacing, sizes, want)
+			}
+			if want := []bool{true, true, false, false}; !slices.Equal(interruptible, want) {
+				t.Errorf("skip pacing %v: interruptible = %v, want %v", skipPacing, interruptible, want)
+			}
+		})
+	}
+}
+
+func TestBaseOutputUnpacedAudioCannotBeMixed(t *testing.T) {
+	params := writeTestParams()
+	params.AudioOutSkipPacing = true
+	params.AudioOutMixer = &controlMixer{}
+	if err := params.Validate(); err == nil {
+		t.Error("unpaced audio output with a mixer was accepted")
+	}
+	params.AudioOutMixer = nil
+	params.AudioOutMixers = map[string]audio.Mixer{"": &controlMixer{}}
+	if err := params.Validate(); err == nil {
+		t.Error("unpaced audio output with destination mixers was accepted")
+	}
 }

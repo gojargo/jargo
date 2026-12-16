@@ -907,9 +907,12 @@ func (out *OutputTransport) dropBufferedPacket() {
 }
 
 // writeAudioSleep waits until the next chunk is due, so audio leaves at the
-// rate it plays rather than the rate it is produced. The rest of the session
-// runs meanwhile.
+// rate it plays rather than the rate it is produced, unless pacing is skipped.
+// The rest of the session runs meanwhile.
 func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
+	if out.params.AudioOutSkipPacing {
+		return
+	}
 	out.paceMu.Lock()
 	interval, next := out.sendInterval, out.nextSend
 	out.paceMu.Unlock()

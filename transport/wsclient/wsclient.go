@@ -591,8 +591,11 @@ func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) (bool
 }
 
 // writeAudioSleep simulates audio playback timing, waiting until the next
-// chunk is due while the rest of the session runs.
+// chunk is due while the rest of the session runs, unless pacing is skipped.
 func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
+	if out.params.AudioOutSkipPacing {
+		return
+	}
 	out.paceMu.Lock()
 	interval, next := out.sendInterval, out.nextSendTime
 	out.paceMu.Unlock()

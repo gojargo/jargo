@@ -835,6 +835,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   is sent again to the LLM the switcher fails over to, once the failed LLM is
   done with it. An interruption, another switch or a speculative inference
   drops the retry.
+- `transport.Params.AudioOutSkipPacing` sends audio as soon as it is
+  produced instead of at the speed it plays, for peers that buffer audio and
+  need to be kept ahead of realtime. The WebSocket server and client
+  transports support it. It can't be combined with a mixer: `Validate`
+  rejects it.
 
 ### Deprecated
 
