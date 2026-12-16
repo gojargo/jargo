@@ -676,6 +676,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pipeline.EventIdleTimeout` no longer fires again while a handler from an
   earlier firing is still running, so a slow handler (one that says goodbye
   before ending the call, say) is not run several times over.
+- A worker's job handler that panics now answers the job with a `JobError`
+  response carrying the panic as its `"error"`, so the requester learns the
+  job failed instead of waiting until it gives up. The panic is still
+  reported by the task.
 
 ### Added
 

@@ -32,7 +32,9 @@ var ErrNoRegistry = errors.New("worker is not attached to a registry")
 
 // JobHandler does the work one kind of job asks for. Report progress with
 // SendJobUpdate and finish with SendJobResponse; a handler that returns without
-// answering leaves the requester waiting until it gives up.
+// answering leaves the requester waiting until it gives up. A handler that
+// panics answers the job with a JobError response carrying the panic as its
+// "error".
 type JobHandler func(ctx context.Context, m *bus.JobRequestMessage)
 
 // ReadyHandler is called when the worker it was declared for becomes ready.
@@ -461,6 +463,19 @@ func (w *Base) handleJobRequest(ctx context.Context, m *bus.JobRequestMessage) {
 // and one called off while it waits leaves the queue.
 func (w *Base) runJobHandler(ctx context.Context, m *bus.JobRequestMessage, fn JobHandler, lock *tasks.Mutex) {
 	defer w.forgetJobHandler(m.JobID)
+	// A handler that panics answers the requester with the error, so it is not
+	// left waiting, and the panic goes on to the task, which reports it.
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		if _, active := w.activeJob(m.JobID); active {
+			_ = w.SendJobResponse(ctx, m.JobID, map[string]any{"error": fmt.Sprint(v)},
+				JobResponseOptions{Status: jobcontext.JobError})
+		}
+		panic(v) //nolint:forbidigo // re-raised so the task reports it
+	}()
 	if lock != nil {
 		if lock.Acquire(ctx) != nil {
 			return
