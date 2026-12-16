@@ -492,11 +492,11 @@ type OutputDriver interface {
 	// EndFrame, CancelFrame, InterruptionFrame and the mixer, filter and volume
 	// control frames). Output frames from upstream arrive only if they are
 	// system frames, such as urgent transport messages and DTMF: the others are
-	// written in order with the audio going downstream. System frames and frames
-	// from upstream arrive right away, audio and video frames and frames with a
-	// timestamp when they are due to play, and any other frame once the audio
-	// queued before it has been sent. The bot started, stopped and speaking
-	// frames arrive when the output creates them. A transport writes the frames
+	// written in order with the audio going downstream. System frames,
+	// heartbeats and frames from upstream arrive right away. Audio, video and
+	// timestamped frames arrive when they are due to play. Other frames arrive
+	// once the audio queued before them has been sent. The bot started,
+	// stopped and speaking frames arrive when the output creates them. A transport writes the frames
 	// it supports and reports the others as not written.
 	//
 	// It reports whether the transport wrote the frame. The output passes an

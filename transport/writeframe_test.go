@@ -205,6 +205,53 @@ func TestBaseOutputDownstreamSystemFramesAreWrittenRightAway(t *testing.T) {
 	})
 }
 
+func TestBaseOutputHeartbeatPassesQueuedAudioWhileOtherControlFramesWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newWritingOutput(writeTestParams())
+		release := make(chan struct{})
+		o.holdAudio = release
+		run := runWriting(t, o)
+
+		run.worker.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 16000*2), 16000, 1))
+		time.Sleep(50 * time.Millisecond)
+
+		nextTurn := frames.NewTTSStartedFrame()
+		heartbeat := frames.NewHeartbeatFrame(0)
+		run.worker.QueueFrame(nextTurn)
+		run.worker.QueueFrame(heartbeat)
+		synctest.Wait()
+		if !run.pushed(heartbeat) {
+			t.Error("the heartbeat waited behind the audio before going on")
+		}
+		if !o.wrote(heartbeat) {
+			t.Error("the heartbeat was not written right away")
+		}
+		if o.wrote(nextTurn) {
+			t.Error("the control frame was written before the audio ahead of it")
+		}
+
+		close(release)
+		time.Sleep(2 * time.Second)
+		if !o.wrote(nextTurn) {
+			t.Error("the control frame was not written once the audio was sent")
+		}
+		if n := countFrame(o.writtenFrames(), heartbeat); n != 1 {
+			t.Errorf("the heartbeat was written %d times, want once", n)
+		}
+		run.mu.Lock()
+		var order []frames.Frame
+		for _, p := range run.passed {
+			if p.frame == heartbeat || p.frame == nextTurn {
+				order = append(order, p.frame)
+			}
+		}
+		run.mu.Unlock()
+		if !slices.Equal(order, []frames.Frame{heartbeat, nextTurn}) {
+			t.Errorf("pushed %v, want the heartbeat ahead of the control frame", order)
+		}
+	})
+}
+
 func TestBaseOutputInputFramesAreNotWritten(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newWritingOutput(writeTestParams())

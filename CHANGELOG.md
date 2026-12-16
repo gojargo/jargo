@@ -690,6 +690,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `OutputImageRawFrame`, `UserImageRawFrame`, `URLImageRawFrame`,
   `SpriteFrame`, `UserTurnIdleFrame`, `UserTurnResponseCancelFrame` and the
   background work frames, so a bridged worker refused them on arrival.
+- The output transport writes and passes on a `HeartbeatFrame` right away,
+  like a system frame, instead of queueing it behind the audio still to play,
+  so heartbeats measure the pipeline's progress rather than playout.
 
 ### Added
 

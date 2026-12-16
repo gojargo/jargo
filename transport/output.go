@@ -315,7 +315,7 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 			return err
 		}
 		return bo.handleUpstreamFrame(ctx, f)
-	case isSystem:
+	case passesRightAway(f):
 		if err := bo.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
@@ -326,10 +326,11 @@ func (bo *BaseOutput) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 }
 
 // handleFrame routes a frame to the sender for the destination it names. An
-// interruption cuts that stream, a system frame is written right away, audio is
-// buffered and chunked, a frame carrying a presentation timestamp waits on the
-// clock, and anything else is queued behind the audio already there, so it is
-// written and forwarded in step with playback rather than as it arrives.
+// interruption cuts that stream, a system frame or heartbeat is written right
+// away, audio is buffered and chunked, a frame carrying a presentation
+// timestamp waits on the clock, and anything else is queued behind the audio
+// already there, so it is written and forwarded in step with playback rather
+// than as it arrives.
 func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 	s := bo.senderFor(f)
 	if s == nil {
@@ -339,7 +340,7 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 		s.handleInterruption(ctx)
 		return nil
 	}
-	if _, ok := f.(frames.SystemFrame); ok {
+	if passesRightAway(f) {
 		return s.handleImmediateFrame(ctx, f)
 	}
 	switch fr := f.(type) {
@@ -362,6 +363,18 @@ func (bo *BaseOutput) handleFrame(ctx context.Context, f frames.Frame) error {
 		s.handleSyncFrame(ctx, f)
 	}
 	return nil
+}
+
+// passesRightAway reports whether a frame going downstream is passed on and
+// written as it arrives, rather than in step with the audio queued before it:
+// a system frame, or a heartbeat, since heartbeats track processor progress
+// independently of audio playout.
+func passesRightAway(f frames.Frame) bool {
+	switch f.(type) {
+	case frames.SystemFrame, *frames.HeartbeatFrame:
+		return true
+	}
+	return false
 }
 
 // handleUpstreamFrame writes a frame that came from downstream right away.
