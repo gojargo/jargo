@@ -718,6 +718,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`wsservice.WithConnectGate`). Plivo and HeyGen TTS use it in place of
   their own `Retry-After` handling, and check `ConnectHeldBack` to skip a
   text's handshake quietly.
+- Word tracking no longer takes a comparison for markup. A `<` opens a tag
+  only when a letter, `/`, `!` or `?` follows it, or when it starts a single
+  digit- or `#`-led word such as `<500.0>`, `<400ms>` or `<#0.5#>`. In
+  "Is 3 < 5 and 7 > 2?" or "a <= b" the signs are text, so the spoken words
+  and the LLM text they map to no longer skip past them. The rule is decided
+  in one place for every helper in `text/align`.
 
 ### Added
 
