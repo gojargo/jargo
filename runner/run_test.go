@@ -1246,3 +1246,39 @@ func TestDeprecatedFolderOption(t *testing.T) {
 		t.Fatalf("downloads folder = %q", raw.args.DownloadsFolder)
 	}
 }
+
+// A runner body file that cannot be read or parsed fails the session: the
+// socket is closed with an internal error and no bot runs. An empty file is
+// no body.
+func TestRunnerBodyFailureFailsTheSession(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.yaml")
+	if err := os.WriteFile(broken, []byte("a: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{broken, filepath.Join(dir, "missing.yaml")} {
+		tr := newTestRunner(t, &Args{RunnerBody: file})
+		c, _ := tr.dialWS(t, "/ws", nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, err := c.Read(ctx)
+		cancel()
+		if websocket.CloseStatus(err) != websocket.StatusInternalError {
+			t.Errorf("%s: read = %v, want a close with an internal error", file, err)
+		}
+		select {
+		case <-tr.started:
+			t.Errorf("%s: a bot was started", file)
+		default:
+		}
+	}
+
+	empty := filepath.Join(dir, "empty.yaml")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr := newTestRunner(t, &Args{RunnerBody: empty})
+	tr.dialWS(t, "/ws", nil)
+	if body := tr.waitSession(t).Base().Body; body != nil {
+		t.Fatalf("body from an empty file = %s, want none", body)
+	}
+}

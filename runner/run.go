@@ -24,6 +24,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo-web/prebuilt"
@@ -415,28 +416,49 @@ func (s *server) callBot(args Arguments, sessionID string) {
 }
 
 // runnerBody is the --runner-body file's contents as JSON, or nil when none
-// was given. A WebSocket session has no /start to carry a body, so a bot that
-// needs session data reads it from this file instead.
-func (s *server) runnerBody() json.RawMessage {
+// was given or the file holds nothing. A WebSocket session has no /start to
+// carry a body, so a bot that needs session data reads it from this file
+// instead. A file that cannot be read or parsed is an error, and the session
+// does not start.
+func (s *server) runnerBody() (json.RawMessage, error) {
 	if s.args.RunnerBody == "" {
-		return nil
+		return nil, nil //nolint:nilnil // no file is no body
 	}
 	data, err := os.ReadFile(s.args.RunnerBody) //nolint:gosec // a file the operator names on the command line
 	if err != nil {
-		slog.Error("runner: read runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: read runner body: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: %s", errRunnerBodyNotUTF8, s.args.RunnerBody)
 	}
 	var v any
 	if err = yaml.Unmarshal(data, &v); err != nil {
-		slog.Error("runner: parse runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: parse runner body %s: %w", s.args.RunnerBody, err)
+	}
+	if v == nil {
+		return nil, nil //nolint:nilnil // an empty file is no body
 	}
 	body, err := json.Marshal(v)
 	if err != nil {
-		slog.Error("runner: encode runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: encode runner body %s: %w", s.args.RunnerBody, err)
 	}
-	return body
+	return body, nil
+}
+
+// errRunnerBodyNotUTF8 reports a --runner-body file that is not UTF-8 text.
+var errRunnerBodyNotUTF8 = errors.New("runner: runner body file is not UTF-8")
+
+// webSocketSessionBody is the body of a WebSocket session about to start. When
+// the --runner-body file fails, the session fails as an unhandled error
+// would: logged, and the socket closed with an internal error.
+func (s *server) webSocketSessionBody(conn *websocket.Conn) (json.RawMessage, bool) {
+	body, err := s.runnerBody()
+	if err != nil {
+		slog.Error("runner: Exception in WebSocket session", "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "")
+		return nil, false
+	}
+	return body, true
 }
 
 // writeJSON writes v as a JSON response.
@@ -1289,8 +1311,12 @@ func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
 			return
 		}
 		slog.Debug("runner: WebSocket connection accepted")
+		body, ok := s.webSocketSessionBody(conn)
+		if !ok {
+			return
+		}
 		args := &WebSocketRunnerArguments{
-			BaseArguments: newRunnerArguments(s.runnerBody(), uuid.NewString()),
+			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
 		}
 		args.CLIArgs = s.args
@@ -1323,8 +1349,12 @@ func (s *server) setupWebSocketRoutes(mux *http.ServeMux) {
 			return
 		}
 		slog.Debug("runner: plain WebSocket connection accepted")
+		body, ok := s.webSocketSessionBody(conn)
+		if !ok {
+			return
+		}
 		args := &WebSocketRunnerArguments{
-			BaseArguments: newRunnerArguments(s.runnerBody(), uuid.NewString()),
+			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
 			TransportType: transportWebSocket,
 		}
