@@ -638,16 +638,15 @@ func TestScreenShareTransceiverSharesTheTransport(t *testing.T) {
 	}
 }
 
-// TestVideoJitterBuffer covers the screen share's receiver holding enough
-// packets to assemble a frame of many of them, while the camera keeps the
-// default.
+// TestVideoJitterBuffer covers every video receiver holding enough packets to
+// assemble a frame of many of them.
 func TestVideoJitterBuffer(t *testing.T) {
 	conn := answeredConnection(t)
-	if c := conn.VideoInputTrack().capacity; c != defaultJitterBufferCapacity {
+	if c := conn.VideoInputTrack().capacity; c != videoJitterBufferCapacity {
 		t.Errorf("camera capacity = %d", c)
 	}
 	screen := conn.ScreenVideoInputTrack()
-	if screen.capacity != screenVideoJitterBufferCapacity {
+	if screen.capacity != videoJitterBufferCapacity {
 		t.Fatalf("screen capacity = %d", screen.capacity)
 	}
 

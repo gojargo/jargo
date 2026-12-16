@@ -49,19 +49,11 @@ const (
 	ScreenVideoTransceiverIndex = 2
 )
 
-// screenVideoJitterBufferCapacity is how many packets the screen share
-// receiver holds while it assembles a frame, which bounds the size of a frame
-// it can assemble. The camera's default, defaultJitterBufferCapacity, is
-// smaller than a keyframe of a detailed, high-resolution screen share, so such
-// a keyframe would be dropped, the next keyframe asked for would be as large,
-// and no frame would ever decode. 512 packets fit frames of about 600 KB. The
-// capacity does not delay frames, but it is how many packets arrive before a
-// lost one is given up on, so the camera keeps the default.
-const screenVideoJitterBufferCapacity = 512
-
-// defaultJitterBufferCapacity is how many packets a camera receiver holds
-// while it assembles a frame.
-const defaultJitterBufferCapacity = 128
+// videoJitterBufferCapacity is how many packets a video receiver, the camera's
+// or the screen share's, holds while it assembles a frame, which bounds the
+// size of a frame it can assemble. 512 packets fit frames of about 600 KB, a
+// keyframe of a detailed, high-resolution screen share included.
+const videoJitterBufferCapacity = 512
 
 // errConnectionClosed is returned when the peer connection closes while a
 // caller is waiting on it.
@@ -739,13 +731,13 @@ func (c *Connection) ReplaceScreenVideoTrack(track webrtc.TrackLocal) {
 // VideoInputTrack returns the client's camera, the track of the second
 // transceiver, or nil when the client offered none.
 func (c *Connection) VideoInputTrack() *Track {
-	return c.inputTrack(VideoTransceiverIndex, defaultJitterBufferCapacity, "video")
+	return c.inputTrack(VideoTransceiverIndex, videoJitterBufferCapacity, "video")
 }
 
 // ScreenVideoInputTrack returns the client's screen share, the track of the
 // third transceiver, or nil when the client offered none.
 func (c *Connection) ScreenVideoInputTrack() *Track {
-	return c.inputTrack(ScreenVideoTransceiverIndex, screenVideoJitterBufferCapacity, "screen video")
+	return c.inputTrack(ScreenVideoTransceiverIndex, videoJitterBufferCapacity, "screen video")
 }
 
 // inputTrack returns the Track of the transceiver at index, creating it the

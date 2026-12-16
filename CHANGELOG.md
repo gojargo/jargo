@@ -435,6 +435,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Params.MetricsEnabled` and `Params.UsageMetricsEnabled`.
   `pipelinetest.RunTest` keeps both off when it is given no pipeline params,
   and the examples no longer turn them on.
+- The WebRTC camera receiver now holds 512 packets while it assembles a
+  frame, as the screen share's already did, so a large camera keyframe is no
+  longer dropped.
 
 ### Fixed
 
