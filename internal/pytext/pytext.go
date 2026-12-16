@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // The models were trained on text written by Python, and their inputs and
@@ -85,6 +86,36 @@ func DecimalValue(r rune) int {
 		start--
 	}
 	return int(r-start) % 10
+}
+
+// ParseInt is Python's int(s) for a string: decimal digits in any script,
+// with an optional sign, white space around them, and single underscores
+// between digits, whatever its size. It reports false where int() raises
+// ValueError. The white space is C's among ASCII characters, so the
+// separators U+001C to U+001F are not, and str.isspace's beyond them.
+func ParseInt(s string) (*big.Int, bool) {
+	s = strings.TrimFunc(s, func(r rune) bool {
+		if r < utf8.RuneSelf {
+			return strings.ContainsRune(" \t\n\v\f\r", r)
+		}
+		return IsSpace(r)
+	})
+	negative := false
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		negative = s[0] == '-'
+		s = s[1:]
+	}
+	if s == "" || strings.HasPrefix(s, "_") || strings.HasSuffix(s, "_") || strings.Contains(s, "__") {
+		return nil, false
+	}
+	n, ok := Int(strings.ReplaceAll(s, "_", ""))
+	if !ok {
+		return nil, false
+	}
+	if negative {
+		n.Neg(n)
+	}
+	return n, true
 }
 
 // Int reads s, a run of decimal digits in any script, as Python's int() does,

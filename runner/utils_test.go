@@ -386,13 +386,16 @@ func TestCreateTransportEvalConnectWithoutEvalParamsFails(t *testing.T) {
 	}
 }
 
+// Params that configure some transports must configure the one a session
+// arrives on.
 func TestCreateTransportNeedsParams(t *testing.T) {
+	configured := TransportParams{LiveKit: transport.DefaultParams}
 	args := telephonySocket(t, `{"start":{"streamId":"s","callId":"c"}}`)
-	_, err := CreateTransport(context.Background(), args, TransportParams{})
+	_, err := CreateTransport(context.Background(), args, configured)
 	if err == nil || !strings.Contains(err.Error(), "TransportParams.Plivo") {
 		t.Fatalf("err = %v, want it to name the missing params", err)
 	}
-	if _, err := CreateTransport(context.Background(), &WebRTCRunnerArguments{}, TransportParams{}); err == nil {
+	if _, err := CreateTransport(context.Background(), &WebRTCRunnerArguments{}, configured); err == nil {
 		t.Fatal("WebRTC without params accepted")
 	}
 }
@@ -446,5 +449,78 @@ func TestGenerateSessionTokensSuffixesIdentities(t *testing.T) {
 			claims.Video.Agent != tc.agent {
 			t.Fatalf("claims = %+v, video = %+v", claims, claims.Video)
 		}
+	}
+}
+
+// The room and server come from -r/--room and -u/--url, read the way
+// argparse's parse_known_args reads them, before the environment.
+func TestConfigureLiveKitWithArgs(t *testing.T) {
+	t.Setenv("LIVEKIT_ROOM_NAME", "env-room")
+	t.Setenv("LIVEKIT_URL", "wss://env.example.com")
+	t.Setenv("LIVEKIT_API_KEY", "key")
+	t.Setenv("LIVEKIT_API_SECRET", "a-secret-long-enough-for-hmac-signing")
+	cases := []struct {
+		args      []string
+		room, url string
+	}{
+		{nil, "env-room", "wss://env.example.com"},
+		{[]string{"-r=foo"}, "foo", "wss://env.example.com"},
+		{[]string{"-rfoo"}, "foo", "wss://env.example.com"},
+		{[]string{"--ro", "foo"}, "foo", "wss://env.example.com"},
+		{[]string{"--room="}, "env-room", "wss://env.example.com"},
+		{[]string{"--u=x", "-r", "a", "-r", "b"}, "b", "x"},
+		{[]string{"--rooms", "x"}, "env-room", "wss://env.example.com"},
+		{[]string{"-x", "-r", "a"}, "a", "wss://env.example.com"},
+		{[]string{"--", "-r", "a"}, "env-room", "wss://env.example.com"},
+		{[]string{"-r", "-1"}, "-1", "wss://env.example.com"},
+		{[]string{"-r", "-x y"}, "-x y", "wss://env.example.com"},
+		{[]string{"-r", "-1x"}, "-1x", "wss://env.example.com"},
+		{[]string{"-r", "-.5"}, "-.5", "wss://env.example.com"},
+	}
+	for _, tc := range cases {
+		url, token, room, err := ConfigureLiveKitWithArgs(tc.args)
+		if err != nil || room != tc.room || url != tc.url || token == "" {
+			t.Errorf("ConfigureLiveKitWithArgs(%q) = %q, %q, %v, want room %q and url %q",
+				tc.args, room, url, err, tc.room, tc.url)
+		}
+	}
+	for _, args := range [][]string{{"-r", "-x"}, {"-r", "--"}, {"-r"}, {"-r", "-hfoo"}, {"-r", "--ur"}} {
+		if _, _, _, err := ConfigureLiveKitWithArgs(args); err == nil {
+			t.Errorf("ConfigureLiveKitWithArgs(%q) accepted an option with no value", args)
+		}
+	}
+}
+
+// Each missing setting is reported on its own: the room, the server URL, then
+// the credentials.
+func TestConfigureLiveKitReportsEachMissingSetting(t *testing.T) {
+	t.Setenv("LIVEKIT_ROOM_NAME", "")
+	t.Setenv("LIVEKIT_URL", "")
+	t.Setenv("LIVEKIT_API_KEY", "")
+	t.Setenv("LIVEKIT_API_SECRET", "")
+	if _, _, _, err := ConfigureLiveKitWithArgs(nil); !errors.Is(err, ErrLiveKitRoomNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitRoomNotSet", err)
+	}
+	if _, _, _, err := ConfigureLiveKitWithArgs([]string{"-r", "room"}); !errors.Is(err, ErrLiveKitURLNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitURLNotSet", err)
+	}
+	args := []string{"-r", "room", "-u", "wss://lk"}
+	if _, _, _, err := ConfigureLiveKitWithArgs(args); !errors.Is(err, ErrLiveKitKeyNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitKeyNotSet", err)
+	}
+}
+
+// A parse that fails is not kept: a later call reads from the socket again.
+func TestParseFailureIsNotCached(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := telephonySocket(t)
+	if _, _, err := ParseTelephonyWebSocket(ctx, args); !errors.Is(err, ErrHandshakeClosed) {
+		t.Fatalf("err = %v, want ErrHandshakeClosed", err)
+	}
+	args.WebSocket = telephonySocket(t, `{"event":"start","start":{"streamSid":"MZ1","callSid":"CA1"}}`).WebSocket
+	typ, data, err := ParseTelephonyWebSocket(ctx, args)
+	if err != nil || typ != "twilio" || data.CallID != "CA1" {
+		t.Fatalf("retry = %s %+v %v, want the Twilio call", typ, data, err)
 	}
 }

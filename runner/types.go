@@ -98,12 +98,13 @@ type WebSocketRunnerArguments struct {
 	// "eval").
 	TransportType string
 
-	// The handshake is parsed once, since the messages it reads are gone from
-	// the socket afterwards.
-	parseOnce  sync.Once
+	// A successful parse of the handshake is kept, since the messages it read
+	// are gone from the socket afterwards. A failed one is not, so it can be
+	// tried again.
+	parseMu    sync.Mutex
+	parsed     bool
 	parsedType string
 	parsedData *CallData
-	parseErr   error
 }
 
 // LiveKitRunnerArguments is a session in a LiveKit room the bot joins.

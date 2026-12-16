@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"cmp"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/livekit/protocol/auth"
@@ -72,21 +75,47 @@ func GenerateSessionTokens(roomName, sessionID, apiKey, apiSecret string) (agent
 }
 
 // ErrLiveKitRoomNotSet is returned by ConfigureLiveKit when no room is named.
-var ErrLiveKitRoomNotSet = errors.New(
-	"runner: no LiveKit room specified: set LIVEKIT_ROOM_NAME in your environment")
+var ErrLiveKitRoomNotSet = errors.New("runner: no LiveKit room specified: use the -r/--room option " +
+	"from the command line, or set LIVEKIT_ROOM_NAME in your environment")
 
-// ConfigureLiveKit reads the LiveKit server, credentials and room from the
-// environment (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET,
-// LIVEKIT_ROOM_NAME) and mints the bot's token for the room. It also mints a
-// token for a user and logs it, for testing.
+// ErrLiveKitURLNotSet is returned by ConfigureLiveKit when no server URL is
+// given.
+var ErrLiveKitURLNotSet = errors.New("runner: no LiveKit server URL specified: use the -u/--url option " +
+	"from the command line, or set LIVEKIT_URL in your environment")
+
+// ErrLiveKitKeyNotSet is returned by ConfigureLiveKit when the API key or
+// secret is not set.
+var ErrLiveKitKeyNotSet = errors.New(
+	"runner: LIVEKIT_API_KEY and LIVEKIT_API_SECRET must be set in environment variables")
+
+// ConfigureLiveKit is ConfigureLiveKitWithArgs over the program's command-line
+// arguments.
 func ConfigureLiveKit() (url, token, roomName string, err error) {
-	roomName = os.Getenv("LIVEKIT_ROOM_NAME")
-	if roomName == "" {
-		return "", "", "", ErrLiveKitRoomNotSet
-	}
-	url, apiKey, apiSecret, err := LiveKitCredentials()
+	return ConfigureLiveKitWithArgs(os.Args[1:])
+}
+
+// ConfigureLiveKitWithArgs reads the LiveKit room and server from the -r/--room
+// and -u/--url options in args, or else from LIVEKIT_ROOM_NAME and LIVEKIT_URL,
+// and the credentials from LIVEKIT_API_KEY and LIVEKIT_API_SECRET, and mints
+// the bot's token for the room. Other arguments are ignored, so the program's
+// own flags may sit alongside. It also mints a token for a user and logs it,
+// for testing.
+func ConfigureLiveKitWithArgs(args []string) (url, token, roomName string, err error) {
+	room, urlArg, err := liveKitArgs(args)
 	if err != nil {
 		return "", "", "", err
+	}
+	roomName = cmp.Or(room, os.Getenv("LIVEKIT_ROOM_NAME"))
+	url = cmp.Or(urlArg, os.Getenv("LIVEKIT_URL"))
+	apiKey := os.Getenv("LIVEKIT_API_KEY")
+	apiSecret := os.Getenv("LIVEKIT_API_SECRET")
+	switch {
+	case roomName == "":
+		return "", "", "", ErrLiveKitRoomNotSet
+	case url == "":
+		return "", "", "", ErrLiveKitURLNotSet
+	case apiKey == "" || apiSecret == "":
+		return "", "", "", ErrLiveKitKeyNotSet
 	}
 	token, err = GenerateTokenWithAgent(roomName, "jargo Agent", apiKey, apiSecret)
 	if err != nil {
@@ -98,4 +127,69 @@ func ConfigureLiveKit() (url, token, roomName string, err error) {
 	}
 	slog.Info("runner: LiveKit user token", "token", userToken)
 	return url, token, roomName, nil
+}
+
+// errLiveKitOptionValue reports a -r/--room or -u/--url option with no value.
+var errLiveKitOptionValue = errors.New("runner: expected one argument")
+
+// isLiveKitOption reports whether arg names one of the options
+// ConfigureLiveKitWithArgs reads, or the help option the parser has too.
+//
+//nolint:gochecknoglobals // a fixed set of options
+var isLiveKitOption = argparseKnown([]string{"-h", "--help", "-r", "--room", "-u", "--url"})
+
+// liveKitOption reads arg as one of the -r/--room and -u/--url options:
+// which one ('r', 'u', or 0 for neither), and the value it carries, if any.
+func liveKitOption(arg string) (option byte, value string, hasValue bool) {
+	if long, ok := strings.CutPrefix(arg, "--"); ok {
+		name, v, eq := strings.Cut(long, "=")
+		if name == "" {
+			return 0, "", false
+		}
+		for _, o := range []string{"room", "url"} {
+			if strings.HasPrefix(o, name) {
+				return o[0], v, eq
+			}
+		}
+		return 0, "", false
+	}
+	if len(arg) < 2 || arg[0] != '-' || (arg[1] != 'r' && arg[1] != 'u') {
+		return 0, "", false
+	}
+	if rest := arg[2:]; rest != "" {
+		return arg[1], strings.TrimPrefix(rest, "="), true
+	}
+	return arg[1], "", false
+}
+
+// liveKitArgs reads the -r/--room and -u/--url options from args, leaving the
+// rest alone. An option is written "-r room", "-rroom", "-r=room", "--room
+// room" or "--room=room", and a long one may be shortened to any prefix of
+// it ("--ro"). The last one given wins.
+func liveKitArgs(args []string) (room, url string, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		option, value, hasValue := liveKitOption(arg)
+		var target *string
+		switch option {
+		case 'r':
+			target = &room
+		case 'u':
+			target = &url
+		default:
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) || argparseIsOption(args[i+1], isLiveKitOption) {
+				return "", "", fmt.Errorf("%w for %s", errLiveKitOptionValue, arg)
+			}
+			i++
+			value = args[i]
+		}
+		*target = value
+	}
+	return room, url, nil
 }

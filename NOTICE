@@ -86,3 +86,13 @@ unmodified. The upstream license follows.
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+
+MIME types
+----------
+
+The table of standard MIME types in runner/mimetable.go is taken from the
+mimetypes module of Python 3.14 (https://github.com/python/cpython),
+copyright (c) 2001 Python Software Foundation, licensed under the Python
+Software Foundation License Version 2
+(https://docs.python.org/3/license.html).

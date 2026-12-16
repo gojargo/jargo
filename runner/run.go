@@ -13,12 +13,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -26,9 +24,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo-web/prebuilt"
+	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/security"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/transport/whatsapp"
@@ -49,6 +50,7 @@ const (
 	keySessionID = "sessionId"
 	keyURLs      = "urls"
 	keyToken     = "token"
+	keyStatus    = "status"
 	wsAuthToken  = "token"
 	wsAuthNone   = "none"
 )
@@ -60,6 +62,8 @@ const (
 	transportWebSocket = "websocket"
 	transportDaily     = "daily"
 	transportMoQ       = "moq"
+	transportSIP       = "sip"
+	labelTelephony     = "telephony"
 )
 
 // telephonyTransports are the providers whose calls arrive on /ws.
@@ -76,11 +80,50 @@ func isTelephony(t string) bool {
 	return slices.Contains(telephonyTransports, t)
 }
 
-// transportRoutesEnabled reports whether a transport can run here. Daily and
-// MoQ have no transport in jargo; any other name is left to the caller, which
-// rejects it as unknown.
-func transportRoutesEnabled(t string) bool {
-	return t != transportDaily && t != transportMoQ
+// transportRoutesEnabled reports whether a transport can run here. Daily, MoQ
+// and SIP have no transport in jargo; any other name is left to the caller,
+// which rejects it as unknown. It is a variable so tests can switch
+// transports off.
+//
+//nolint:gochecknoglobals // swapped by tests
+var transportRoutesEnabled = func(t string) bool {
+	return t != transportDaily && t != transportMoQ && t != transportSIP
+}
+
+// transportDisabledHints say why a transport is disabled.
+//
+//nolint:gochecknoglobals // a fixed table
+var transportDisabledHints = map[string]string{
+	transportDaily:     "no Daily transport in jargo",
+	transportLiveKit:   "no LiveKit transport in jargo",
+	transportWebRTC:    "no WebRTC transport in jargo",
+	labelTelephony:     "no telephony transport in jargo",
+	transportWebSocket: "no WebSocket transport in jargo",
+	transportMoQ:       "no MoQ transport in jargo",
+	transportSIP:       "no SIP transport in jargo",
+}
+
+// transportStatusLists are the transports the startup banner lists as
+// enabled, and those it lists as disabled with why.
+func transportStatusLists() (enabled, disabled []string) {
+	for _, label := range []string{
+		transportDaily, transportLiveKit, transportWebRTC, labelTelephony, transportWebSocket, transportMoQ, transportSIP,
+	} {
+		if transportRoutesEnabled(label) {
+			enabled = append(enabled, label)
+		} else {
+			disabled = append(disabled, label+" ("+transportDisabledHints[label]+")")
+		}
+	}
+	return enabled, disabled
+}
+
+// formatTransportStatus joins a banner's transport list, or says none.
+func formatTransportStatus(labels []string) string {
+	if len(labels) == 0 {
+		return "none"
+	}
+	return strings.Join(labels, ", ")
 }
 
 // The runner's defaults, and what it was started with.
@@ -163,9 +206,10 @@ type Args struct {
 	AllowedOrigins []string
 }
 
-// iceServers converts the configured ICE servers for the WebRTC stack.
+// iceServers converts the configured ICE servers for the WebRTC stack, or is
+// nil when none are configured.
 func (a *Args) iceServers() []webrtc.ICEServer {
-	servers := make([]webrtc.ICEServer, 0, len(a.ICEServers))
+	var servers []webrtc.ICEServer
 	for _, s := range a.ICEServers {
 		var server webrtc.ICEServer
 		switch urls := s[keyURLs].(type) {
@@ -373,28 +417,49 @@ func (s *server) callBot(args Arguments, sessionID string) {
 }
 
 // runnerBody is the --runner-body file's contents as JSON, or nil when none
-// was given. A WebSocket session has no /start to carry a body, so a bot that
-// needs session data reads it from this file instead.
-func (s *server) runnerBody() json.RawMessage {
+// was given or the file holds nothing. A WebSocket session has no /start to
+// carry a body, so a bot that needs session data reads it from this file
+// instead. A file that cannot be read or parsed is an error, and the session
+// does not start.
+func (s *server) runnerBody() (json.RawMessage, error) {
 	if s.args.RunnerBody == "" {
-		return nil
+		return nil, nil //nolint:nilnil // no file is no body
 	}
 	data, err := os.ReadFile(s.args.RunnerBody) //nolint:gosec // a file the operator names on the command line
 	if err != nil {
-		slog.Error("runner: read runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: read runner body: %w", err)
+	}
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: %s", errRunnerBodyNotUTF8, s.args.RunnerBody)
 	}
 	var v any
 	if err = yaml.Unmarshal(data, &v); err != nil {
-		slog.Error("runner: parse runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: parse runner body %s: %w", s.args.RunnerBody, err)
+	}
+	if v == nil {
+		return nil, nil //nolint:nilnil // an empty file is no body
 	}
 	body, err := json.Marshal(v)
 	if err != nil {
-		slog.Error("runner: encode runner body", "file", s.args.RunnerBody, "err", err)
-		return nil
+		return nil, fmt.Errorf("runner: encode runner body %s: %w", s.args.RunnerBody, err)
 	}
-	return body
+	return body, nil
+}
+
+// errRunnerBodyNotUTF8 reports a --runner-body file that is not UTF-8 text.
+var errRunnerBodyNotUTF8 = errors.New("runner: runner body file is not UTF-8")
+
+// webSocketSessionBody is the body of a WebSocket session about to start. When
+// the --runner-body file fails, the session fails as an unhandled error
+// would: logged, and the socket closed with an internal error.
+func (s *server) webSocketSessionBody(conn *websocket.Conn) (json.RawMessage, bool) {
+	body, err := s.runnerBody()
+	if err != nil {
+		slog.Error("runner: Exception in WebSocket session", "err", err)
+		_ = conn.Close(websocket.StatusInternalError, "")
+		return nil, false
+	}
+	return body, true
 }
 
 // writeJSON writes v as a JSON response.
@@ -414,47 +479,6 @@ func writeDetail(w http.ResponseWriter, status int, detail string) {
 // decodeBody decodes a JSON request body into v. A body that does not decode
 // is logged with the raw body, which is what makes a malformed payload from any
 // client debuggable, and answered with 422.
-// firstNonEmptyJSON returns the first value that carries something: one that is
-// not absent, null, false, zero, an empty string, an empty object or an empty
-// list. It returns nil when none does.
-func firstNonEmptyJSON(values ...json.RawMessage) json.RawMessage {
-	for _, raw := range values {
-		if len(raw) == 0 {
-			continue
-		}
-		var v any
-		if json.Unmarshal(raw, &v) != nil {
-			continue
-		}
-		switch t := v.(type) {
-		case nil:
-			continue
-		case bool:
-			if !t {
-				continue
-			}
-		case float64:
-			if t == 0 {
-				continue
-			}
-		case string:
-			if t == "" {
-				continue
-			}
-		case map[string]any:
-			if len(t) == 0 {
-				continue
-			}
-		case []any:
-			if len(t) == 0 {
-				continue
-			}
-		}
-		return raw
-	}
-	return nil
-}
-
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	body, err := io.ReadAll(r.Body)
 	if err == nil {
@@ -473,6 +497,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// newRequestHandler builds the WebRTC signaling handler. It is a variable so
+// tests can see what it is built with.
+//
+//nolint:gochecknoglobals // swapped by tests
+var newRequestHandler = rtc.NewRequestHandler
+
 // routes builds the server's router on top of mux.
 func (s *server) routes(mux *http.ServeMux) http.Handler {
 	s.setupFrontendRoutes(mux)
@@ -486,46 +516,153 @@ func (s *server) routes(mux *http.ServeMux) http.Handler {
 	return s.cors(mux)
 }
 
-// cors answers cross-origin requests from the allowed origins, or from any
-// origin when none are configured, with credentials allowed.
+// corsMethods are the methods a preflight allows: every method, as
+// allow_methods=["*"] gives.
+const corsMethods = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY"
+
+// corsPreflightVary is the Vary header of every preflight response.
+const corsPreflightVary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, " +
+	"Access-Control-Request-Private-Network"
+
+// cors is the CORS middleware the runner's routes sit behind, configured to
+// allow the --allowed-origins (any origin when none is given, or when "*" is
+// one of them), any method and any header, with credentials. A preflight is
+// answered here; any other response gets the CORS headers when it starts. A
+// WebSocket handshake passes through untouched.
 func (s *server) cors(next http.Handler) http.Handler {
-	allowAll := len(s.args.AllowedOrigins) == 0
-	allowed := func(origin string) bool {
-		if allowAll {
-			return true
-		}
-		return slices.Contains(s.args.AllowedOrigins, origin)
+	origins := s.args.AllowedOrigins
+	if len(origins) == 0 {
+		origins = []string{"*"}
 	}
+	c := &corsPolicy{origins: origins, allowAll: slices.Contains(origins, "*")}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
+		if isWebSocketHandshake(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		h := w.Header()
-		h.Add("Vary", "Origin")
-		preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
-		if !allowed(origin) {
-			if preflight {
-				http.Error(w, "Disallowed CORS origin", http.StatusBadRequest)
-				return
-			}
-			next.ServeHTTP(w, r)
+		_, hasOrigin := r.Header["Origin"]
+		_, hasMethod := r.Header["Access-Control-Request-Method"]
+		if hasOrigin && r.Method == http.MethodOptions && hasMethod {
+			c.preflight(w, r)
 			return
 		}
-		h.Set("Access-Control-Allow-Origin", origin)
-		h.Set("Access-Control-Allow-Credentials", "true")
-		if preflight {
-			h.Set("Access-Control-Allow-Methods", "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT")
-			if req := r.Header.Get("Access-Control-Request-Headers"); req != "" {
-				h.Set("Access-Control-Allow-Headers", req)
-			}
-			h.Set("Access-Control-Max-Age", "600")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(&corsWriter{ResponseWriter: w, policy: c, request: r}, r)
 	})
+}
+
+// isWebSocketHandshake reports whether the server takes r for a WebSocket
+// handshake rather than an HTTP request: the last Connection header lists
+// "upgrade" and the last Upgrade header is "websocket", both compared in ASCII
+// lower case.
+func isWebSocketHandshake(r *http.Request) bool {
+	connection := r.Header.Values("Connection")
+	upgrade := r.Header.Values("Upgrade")
+	if len(connection) == 0 || len(upgrade) == 0 {
+		return false
+	}
+	for token := range strings.SplitSeq(connection[len(connection)-1], ",") {
+		if asciiLower(strings.Trim(token, " \t\n\r\v\f")) == "upgrade" {
+			return asciiLower(upgrade[len(upgrade)-1]) == "websocket"
+		}
+	}
+	return false
+}
+
+// asciiLower lowercases the ASCII letters of s, leaving any other byte alone.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// corsPolicy is what the CORS middleware allows.
+type corsPolicy struct {
+	origins  []string
+	allowAll bool
+}
+
+func (c *corsPolicy) allowed(origin string) bool {
+	return c.allowAll || slices.Contains(c.origins, origin)
+}
+
+// preflight answers a preflight request: 200 "OK" when the origin, the
+// method and the private network access it asks for are allowed, else 400
+// naming each failure.
+func (c *corsPolicy) preflight(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Vary", corsPreflightVary)
+	h.Set("Access-Control-Allow-Methods", corsMethods)
+	h.Set("Access-Control-Max-Age", "600")
+	h.Set("Access-Control-Allow-Credentials", "true")
+	var failures []string
+	if origin := r.Header.Get("Origin"); c.allowed(origin) {
+		h.Set("Access-Control-Allow-Origin", origin)
+	} else {
+		failures = append(failures, "origin")
+	}
+	if !slices.Contains(strings.Split(corsMethods, ", "), r.Header.Get("Access-Control-Request-Method")) {
+		failures = append(failures, "method")
+	}
+	if headers, ok := r.Header["Access-Control-Request-Headers"]; ok {
+		h.Set("Access-Control-Allow-Headers", headers[0])
+	}
+	if _, ok := r.Header["Access-Control-Request-Private-Network"]; ok {
+		failures = append(failures, "private-network")
+	}
+	status, body := http.StatusOK, "OK"
+	if len(failures) > 0 {
+		status, body = http.StatusBadRequest, "Disallowed CORS "+strings.Join(failures, ", ")
+	}
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+// corsWriter sets the CORS headers of a response when it starts, over
+// whatever the handler set.
+type corsWriter struct {
+	http.ResponseWriter
+	policy  *corsPolicy
+	request *http.Request
+	started bool
+}
+
+func (w *corsWriter) WriteHeader(status int) {
+	w.start()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *corsWriter) Write(b []byte) (int, error) {
+	w.start()
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *corsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *corsWriter) start() {
+	if w.started {
+		return
+	}
+	w.started = true
+	h := w.Header()
+	origins, hasOrigin := w.request.Header["Origin"]
+	if hasOrigin {
+		if w.policy.allowAll {
+			h.Set("Access-Control-Allow-Origin", "*")
+		}
+		h.Set("Access-Control-Allow-Credentials", "true")
+	}
+	if hasOrigin && (w.policy.allowAll || w.policy.allowed(origins[0])) {
+		// With credentials allowed, the origin is named rather than "*".
+		h.Set("Access-Control-Allow-Origin", origins[0])
+	}
+	h.Set("Vary", strings.Join(append(h.Values("Vary"), "Origin"), ", "))
 }
 
 // setupFrontendRoutes serves the browser client at /client and sends / there.
@@ -540,43 +677,15 @@ func (s *server) setupFrontendRoutes(mux *http.ServeMux) {
 	})
 }
 
-// resolveDownloadPath resolves filename inside folder, refusing a path that
-// leaves it. An absolute filename names a path of its own, not one inside the
-// folder, so it is refused as leaving it.
-func resolveDownloadPath(folder, filename string) (string, bool) {
-	if filepath.IsAbs(filename) || strings.HasPrefix(filename, "/") {
-		return "", false
-	}
-	base, err := filepath.Abs(folder)
-	if err != nil {
-		return "", false
-	}
-	path, err := filepath.Abs(filepath.Join(base, filename))
-	if err != nil {
-		return "", false
-	}
-	if resolved, linkErr := filepath.EvalSymlinks(path); linkErr == nil {
-		path = resolved
-	}
-	if realBase, linkErr := filepath.EvalSymlinks(base); linkErr == nil {
-		base = realBase
-	}
-	rel, err := filepath.Rel(base, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return path, true
-}
-
 // setupWebRTCRoutes serves the WebRTC signaling routes, the session proxy and
 // file downloads.
 func (s *server) setupWebRTCRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /files/{filename...}", s.downloadFile)
+	mux.HandleFunc("/files/{filename...}", s.downloadFile)
 
 	// The configured ICE servers are what the bot's own peer connection gathers
 	// server-reflexive and relay candidates from; without them it offers host
 	// candidates only.
-	s.rtcHandler = rtc.NewRequestHandler(rtc.RequestHandlerConfig{
+	s.rtcHandler = newRequestHandler(rtc.RequestHandlerConfig{
 		ICEServers: s.args.iceServers(),
 		ESP32Mode:  s.args.ESP32,
 		Host:       s.args.Host,
@@ -599,43 +708,6 @@ func (s *server) setupWebRTCRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/sessions/{session_id}/{path...}", s.proxyRequest)
 }
 
-func (s *server) downloadFile(w http.ResponseWriter, r *http.Request) {
-	filename := r.PathValue("filename")
-	if s.args.DownloadsFolder == "" {
-		slog.Warn("runner: download requested, but no downloads folder is set up", "file", filename)
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	path, ok := resolveDownloadPath(s.args.DownloadsFolder, filename)
-	if !ok {
-		writeDetail(w, http.StatusForbidden, "Access denied")
-		return
-	}
-	root, err := os.OpenRoot(s.args.DownloadsFolder)
-	if err != nil {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	defer func() { _ = root.Close() }()
-	// Opened through the folder's root, so the file cannot be one outside it.
-	f, err := root.Open(filepath.Clean(filename))
-	if err != nil {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
-		writeDetail(w, http.StatusNotFound, "Not Found")
-		return
-	}
-	if ct := mime.TypeByExtension(filepath.Ext(path)); ct != "" {
-		w.Header().Set("Content-Type", ct)
-	}
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": info.Name()}))
-	http.ServeContent(w, r, info.Name(), info.ModTime(), f)
-}
-
 // writeRequestError answers a refused signaling request.
 func writeRequestError(w http.ResponseWriter, err error) {
 	if reqErr, ok := errors.AsType[*rtc.RequestError](err); ok {
@@ -647,13 +719,23 @@ func writeRequestError(w http.ResponseWriter, err error) {
 
 // offer answers a WebRTC offer, starting the bot for a new connection.
 func (s *server) offer(w http.ResponseWriter, req rtc.Request, sessionID string) {
+	answer, err := s.answerOffer(req, sessionID)
+	if err != nil {
+		writeRequestError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// answerOffer answers a WebRTC offer, starting the bot for a new connection.
+func (s *server) answerOffer(req rtc.Request, sessionID string) (*rtc.Answer, error) {
 	// An offer through the session proxy carries its session id; a direct one
 	// gets one minted, so the bot sees a stable identifier either way.
 	resolved := sessionID
 	if resolved == "" {
 		resolved = uuid.NewString()
 	}
-	answer, err := s.rtcHandler.HandleWebRequest(req, func(conn *rtc.Connection) error {
+	return s.rtcHandler.HandleWebRequest(req, func(conn *rtc.Connection) error {
 		args := &WebRTCRunnerArguments{
 			BaseArguments:    newRunnerArguments(req.RequestData, resolved),
 			WebRTCConnection: conn,
@@ -662,11 +744,6 @@ func (s *server) offer(w http.ResponseWriter, req rtc.Request, sessionID string)
 		s.runBotSession(args, resolved, true)
 		return nil
 	})
-	if err != nil {
-		writeRequestError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, answer)
 }
 
 // iceCandidate adds the ICE candidates a client trickled in.
@@ -676,7 +753,7 @@ func (s *server) iceCandidate(w http.ResponseWriter, req rtc.PatchRequest) {
 		writeRequestError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
+	writeJSON(w, http.StatusOK, map[string]any{keyStatus: "success"})
 }
 
 // proxyRequest serves /sessions/{session_id}/..., the way a hosted deployment
@@ -688,54 +765,240 @@ func (s *server) proxyRequest(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 	default:
+		w.Header().Set("Allow", "GET, POST, PUT, PATCH, DELETE")
 		writeDetail(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
 	s.mu.Lock()
 	activeSession, ok := s.activeSessions[sessionID]
 	s.mu.Unlock()
-	if !ok {
+	// A session /start registered with a null body is not ready either.
+	if !ok || string(activeSession) == "null" {
 		http.Error(w, "Invalid or not-yet-ready session_id", http.StatusNotFound)
 		return
 	}
 
 	if strings.HasSuffix(path, "api/offer") {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		// Any failure, in reading the request or in handling it, is a 400.
+		if err := s.proxyOffer(w, r, activeSession, sessionID); err != nil {
+			slog.Error("runner: failed to parse WebRTC request", "err", err)
 			http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-			return
 		}
-		switch r.Method {
-		case http.MethodPost:
-			var req rtc.Request
-			if err := json.Unmarshal(body, &req); err != nil || req.SDP == "" || req.Type == "" {
-				slog.Error("runner: failed to parse WebRTC request", "err", err)
-				http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-				return
-			}
-			// The client's own data, under either spelling, unless it carries
-			// nothing, in which case the body the session was started with.
-			var given struct {
-				Snake json.RawMessage `json:"request_data"`
-				Camel json.RawMessage `json:"requestData"` //nolint:tagliatelle // accepted from clients
-			}
-			_ = json.Unmarshal(body, &given)
-			req.RequestData = firstNonEmptyJSON(given.Snake, given.Camel, activeSession)
-			s.offer(w, req, sessionID)
-			return
-		case http.MethodPatch:
-			var req rtc.PatchRequest
-			if err := json.Unmarshal(body, &req); err != nil || req.PCID == "" {
-				slog.Error("runner: failed to parse WebRTC request", "err", err)
-				http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-				return
-			}
-			s.iceCandidate(w, req)
-			return
-		}
+		return
 	}
 	slog.Info("runner: received request", "path", path)
 	w.WriteHeader(http.StatusOK)
+}
+
+// errInvalidWebRTCRequest reports a proxied signaling request whose fields
+// cannot be read.
+var errInvalidWebRTCRequest = errors.New("invalid WebRTC request")
+
+// proxyOffer serves the signaling of a proxied session: an offer (POST) or
+// trickled ICE candidates (PATCH). The body must be JSON whatever the method.
+// It is read as plain fields, with no validation beyond what using them
+// needs: a field missing or of a type that cannot be used is an error, as is
+// any error from handling the request. Any other method with a JSON body is
+// answered with an empty 200.
+func (s *server) proxyOffer(
+	w http.ResponseWriter, r *http.Request, activeSession json.RawMessage, sessionID string,
+) error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	v, err := pytext.Loads(data)
+	if err != nil {
+		return err
+	}
+	if r.Method != http.MethodPost && r.Method != http.MethodPatch {
+		slog.Info("runner: received request", "path", r.PathValue("path"))
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+	fields, ok := v.(ordered.Object)
+	if !ok {
+		return fmt.Errorf("%w: the body is not an object", errInvalidWebRTCRequest)
+	}
+	if r.Method == http.MethodPatch {
+		return s.proxyICECandidates(w, fields)
+	}
+	req, err := proxiedOfferRequest(fields, data, activeSession)
+	if err != nil {
+		return err
+	}
+	answer, err := s.answerOffer(req, sessionID)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, answer)
+	return nil
+}
+
+// proxiedOfferRequest reads an offer from its fields: sdp and type are
+// required, pc_id and restart_pc optional, and the bot's request data is the
+// first of request_data, requestData and the body /start registered that
+// carries anything, or that body when none does.
+func proxiedOfferRequest(fields ordered.Object, data []byte, activeSession json.RawMessage) (rtc.Request, error) {
+	var req rtc.Request
+	for _, f := range []struct {
+		key string
+		to  *string
+	}{{"sdp", &req.SDP}, {"type", &req.Type}} {
+		v, present := fields.Get(f.key)
+		if !present {
+			return req, fmt.Errorf("%w: no %s", errInvalidWebRTCRequest, f.key)
+		}
+		text, isText := v.(string)
+		if !isText {
+			return req, fmt.Errorf("%w: %s is %s", errInvalidWebRTCRequest, f.key, pytext.Repr(v))
+		}
+		*f.to = text
+	}
+	pcID, err := proxiedPCID(fields)
+	if err != nil {
+		return req, err
+	}
+	req.PCID = pcID
+	restart, _ := fields.Get("restart_pc")
+	req.RestartPC = pytext.Truthy(restart)
+
+	req.RequestData = activeSession
+	for _, key := range []string{"request_data", "requestData"} {
+		if v, _ := fields.Get(key); pytext.Truthy(v) {
+			req.RequestData = rawField(data, key)
+			break
+		}
+	}
+	return req, nil
+}
+
+// proxiedPCID is the connection an offer names: none when pc_id is missing or
+// carries nothing, the string it holds, or, for a number or a boolean, an id
+// that names no connection. A list or an object cannot name one at all.
+func proxiedPCID(fields ordered.Object) (string, error) {
+	v, _ := fields.Get("pc_id")
+	switch id := v.(type) {
+	case string:
+		return id, nil
+	case []any, ordered.Object:
+		if pytext.Truthy(v) {
+			return "", fmt.Errorf("%w: pc_id is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+		}
+		return "", nil
+	default:
+		if !pytext.Truthy(v) {
+			return "", nil
+		}
+		return pytext.Repr(v), nil
+	}
+}
+
+// proxyICECandidates adds the candidates a proxied PATCH carries. pc_id is
+// required and must be a string to name a connection; candidates defaults to
+// none, and each must be an object with exactly candidate, sdp_mid and
+// sdp_mline_index. The candidates are added in order, so one whose values
+// cannot be used fails after those before it were added.
+func (s *server) proxyICECandidates(w http.ResponseWriter, fields ordered.Object) error {
+	pcIDValue, present := fields.Get("pc_id")
+	if !present {
+		return fmt.Errorf("%w: no pc_id", errInvalidWebRTCRequest)
+	}
+	items, err := proxiedCandidateItems(fields)
+	if err != nil {
+		return err
+	}
+	pcID, isText := pcIDValue.(string)
+	switch pcIDValue.(type) {
+	case []any, ordered.Object:
+		return fmt.Errorf("%w: pc_id is %s", errInvalidWebRTCRequest, pytext.Repr(pcIDValue))
+	}
+	if !isText {
+		// A number or a boolean names no connection.
+		pcID = pytext.Repr(pcIDValue)
+	}
+	var candidates []rtc.ICECandidate
+	var bad error
+	for _, item := range items {
+		c, err := proxiedCandidate(item)
+		if err != nil {
+			bad = err
+			break
+		}
+		candidates = append(candidates, c)
+	}
+	if err := s.rtcHandler.HandlePatchRequest(rtc.PatchRequest{PCID: pcID, Candidates: candidates}); err != nil {
+		return err
+	}
+	if bad != nil {
+		return bad
+	}
+	writeJSON(w, http.StatusOK, map[string]any{keyStatus: "success"})
+	return nil
+}
+
+// proxiedCandidateItems is what candidates holds: each item of a list, the
+// keys of an object, the characters of a string, or none when it is absent.
+// Only an item that is an object with exactly the three candidate fields can
+// be used.
+func proxiedCandidateItems(fields ordered.Object) ([]ordered.Object, error) {
+	v, present := fields.Get("candidates")
+	if !present {
+		return nil, nil
+	}
+	var n int
+	var list []any
+	switch c := v.(type) {
+	case []any:
+		list, n = c, len(c)
+	case ordered.Object:
+		n = len(c)
+	case string:
+		n = len(c)
+	default:
+		return nil, fmt.Errorf("%w: candidates is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	if list == nil {
+		return nil, fmt.Errorf("%w: candidates is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+	}
+	items := make([]ordered.Object, 0, n)
+	for _, item := range list {
+		obj, ok := item.(ordered.Object)
+		if !ok || len(obj) != 3 {
+			return nil, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+		}
+		for _, key := range []string{"candidate", "sdp_mid", "sdp_mline_index"} {
+			if _, has := obj.Get(key); !has {
+				return nil, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+			}
+		}
+		items = append(items, obj)
+	}
+	return items, nil
+}
+
+// proxiedCandidate reads one trickled candidate. A candidate that carries
+// nothing is the end-of-candidates marker, whatever its media line fields;
+// any other must be a string, with a string sdp_mid and an integer
+// sdp_mline_index.
+func proxiedCandidate(item ordered.Object) (rtc.ICECandidate, error) {
+	candidate, _ := item.Get("candidate")
+	if !pytext.Truthy(candidate) {
+		return rtc.ICECandidate{}, nil
+	}
+	text, ok := candidate.(string)
+	mid, midOK := item.Get("sdp_mid")
+	midText, isText := mid.(string)
+	index, _ := item.Get("sdp_mline_index")
+	n, isInt := index.(json.Number)
+	line, err := strconv.ParseUint(string(n), 10, 16)
+	if !ok || !midOK || !isText || !isInt || err != nil {
+		return rtc.ICECandidate{}, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+	}
+	return rtc.ICECandidate{Candidate: text, SDPMid: midText, SDPMLineIndex: uint16(line)}, nil
 }
 
 // setupUnifiedStartRoute serves POST /start, which starts a session on the
@@ -751,48 +1014,80 @@ func (s *server) setupUnifiedStartRoute(mux *http.ServeMux) {
 		transports = slices.DeleteFunc(slices.Clone(transports), func(t string) bool {
 			return !transportRoutesEnabled(t)
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "transports": transports})
+		writeJSON(w, http.StatusOK, map[string]any{keyStatus: "ready", "transports": transports})
 	})
 	mux.HandleFunc("POST /start", s.start)
 }
 
-// startRequest is the body of POST /start.
+// startRequest is the body of POST /start, read field by field as JSON
+// decodes in Python, so a field of an unexpected type is taken for what its
+// value is rather than discarding the request.
 type startRequest struct {
-	Transport               string          `json:"transport"`
-	EnableDefaultICEServers bool            `json:"enableDefaultIceServers"` //nolint:tagliatelle // wire field
-	CreateDailyRoom         bool            `json:"createDailyRoom"`         //nolint:tagliatelle // wire field
-	Body                    json.RawMessage `json:"body"`
+	fields ordered.Object
+	// body is the body field as sent: absent is "{}", and null stays null.
+	body json.RawMessage
+}
+
+// readStartRequest reads the body of POST /start. A body that is not JSON
+// reads as an empty object; one that is JSON but not an object is reported as
+// not ok, since none of its fields can be read.
+func readStartRequest(r *http.Request) (startRequest, bool) {
+	req := startRequest{body: json.RawMessage("{}")}
+	data, err := io.ReadAll(r.Body)
+	var v any
+	if err == nil {
+		v, err = pytext.Loads(data)
+	}
+	if err != nil {
+		slog.Error("runner: failed to parse request body", "err", err)
+		return req, true
+	}
+	slog.Debug("runner: received request", "request", pytext.Str(v))
+	fields, ok := v.(ordered.Object)
+	if !ok {
+		return req, false
+	}
+	req.fields = fields
+	if _, present := fields.Get("body"); present {
+		req.body = rawField(data, "body")
+	}
+	return req, true
+}
+
+// rawField is the JSON of the field key of the object data holds, as sent:
+// the last one when the key is repeated, as Python keeps it. The key is
+// matched exactly.
+func rawField(data []byte, key string) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return nil
+	}
+	return fields[key]
+}
+
+// get returns the value of a field, or nil.
+func (r startRequest) get(key string) any {
+	v, _ := r.fields.Get(key)
+	return v
 }
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
-	var req startRequest
-	if data, err := io.ReadAll(r.Body); err != nil || json.Unmarshal(data, &req) != nil {
-		slog.Error("runner: failed to parse request body", "err", err)
-		req = startRequest{}
-	}
-	slog.Debug("runner: received start request", "transport", req.Transport)
-	body := req.Body
-	if len(body) == 0 || string(body) == "null" {
-		body = json.RawMessage("{}")
-	}
-
-	t := s.requestedTransport(req)
-	if s.args.Transport != "" && t != s.args.Transport {
-		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
-			"Transport '%s' is not allowed. Server is configured for '%s' only (-t %s).",
-			t, s.args.Transport, s.args.Transport))
+	req, ok := readStartRequest(r)
+	if !ok {
+		// Its fields cannot be read, so the request fails as a server error.
+		internalServerError(w)
 		return
 	}
-	if !transportRoutesEnabled(t) {
-		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
-			"Transport '%s' is disabled in this runner environment. "+
-				"Check the startup banner for enabled transports.", t))
+	body := req.body
+
+	t, ok := s.allowedTransport(w, req)
+	if !ok {
 		return
 	}
 
 	switch {
 	case t == transportWebRTC:
-		s.startWebRTC(w, body, req.EnableDefaultICEServers)
+		s.startWebRTC(w, body, pytext.Truthy(req.get("enableDefaultIceServers")))
 	case t == transportLiveKit:
 		s.startLiveKit(w, body)
 	case isTelephony(t):
@@ -818,14 +1113,51 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// internalServerError answers a request that failed with an error the client
+// is not told about: a plain-text 500, as an unhandled exception gives.
+func internalServerError(w http.ResponseWriter) {
+	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+}
+
+// allowedTransport is the transport a /start request is for, when the runner
+// allows it and can run it. Otherwise it answers the request and reports false.
+func (s *server) allowedTransport(w http.ResponseWriter, req startRequest) (string, bool) {
+	value := s.requestedTransport(req)
+	name := pytext.Str(value)
+	t, isName := value.(string)
+	if s.args.Transport != "" && (!isName || t != s.args.Transport) {
+		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+			"Transport '%s' is not allowed. Server is configured for '%s' only (-t %s).",
+			name, s.args.Transport, s.args.Transport))
+		return "", false
+	}
+	if !isName {
+		switch value.(type) {
+		case []any, ordered.Object:
+			// A list or an object cannot be looked up as a transport name.
+			internalServerError(w)
+		default:
+			writeDetail(w, http.StatusBadRequest, fmt.Sprintf("Unknown transport '%s'.", name))
+		}
+		return "", false
+	}
+	if !transportRoutesEnabled(t) {
+		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+			"Transport '%s' is disabled in this runner environment. "+
+				"Check the startup banner for enabled transports.", t))
+		return "", false
+	}
+	return t, true
+}
+
 // requestedTransport is the transport a /start request is for: the one it
-// asks for, then the legacy Daily hint, then the one the runner was restricted
-// to, then WebRTC.
-func (s *server) requestedTransport(req startRequest) string {
+// asks for, as given, then the legacy Daily hint, then the one the runner was
+// restricted to, then WebRTC.
+func (s *server) requestedTransport(req startRequest) any {
 	switch {
-	case req.Transport != "":
-		return req.Transport
-	case req.CreateDailyRoom:
+	case req.get("transport") != nil:
+		return req.get("transport")
+	case pytext.Truthy(req.get("createDailyRoom")):
 		return transportDaily
 	case s.args.Transport != "":
 		return s.args.Transport
@@ -871,7 +1203,7 @@ func (s *server) startLiveKit(w http.ResponseWriter, body json.RawMessage) {
 	url, apiKey, apiSecret, err := LiveKitCredentials()
 	if err != nil {
 		slog.Error("runner: start LiveKit session", "err", err)
-		writeDetail(w, http.StatusInternalServerError, err.Error())
+		internalServerError(w)
 		return
 	}
 	roomName := os.Getenv("LIVEKIT_ROOM_NAME")
@@ -882,7 +1214,7 @@ func (s *server) startLiveKit(w http.ResponseWriter, body json.RawMessage) {
 	agentToken, userToken, err := GenerateSessionTokens(roomName, sessionID, apiKey, apiSecret)
 	if err != nil {
 		slog.Error("runner: mint LiveKit tokens", "err", err)
-		writeDetail(w, http.StatusInternalServerError, err.Error())
+		internalServerError(w)
 		return
 	}
 	args := &LiveKitRunnerArguments{
@@ -986,8 +1318,12 @@ func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
 			return
 		}
 		slog.Debug("runner: WebSocket connection accepted")
+		body, ok := s.webSocketSessionBody(conn)
+		if !ok {
+			return
+		}
 		args := &WebSocketRunnerArguments{
-			BaseArguments: newRunnerArguments(s.runnerBody(), uuid.NewString()),
+			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
 		}
 		args.CLIArgs = s.args
@@ -1020,8 +1356,12 @@ func (s *server) setupWebSocketRoutes(mux *http.ServeMux) {
 			return
 		}
 		slog.Debug("runner: plain WebSocket connection accepted")
+		body, ok := s.webSocketSessionBody(conn)
+		if !ok {
+			return
+		}
 		args := &WebSocketRunnerArguments{
-			BaseArguments: newRunnerArguments(s.runnerBody(), uuid.NewString()),
+			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
 			TransportType: transportWebSocket,
 		}
@@ -1140,14 +1480,20 @@ func printSecurityStatus(out io.Writer, args *Args) {
 
 // printStartupMessage prints where to reach the runner for the transport it
 // serves.
+//
+//nolint:cyclop // one branch per transport
 func printStartupMessage(out io.Writer, args *Args) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format+"\n", a...) }
 	p("")
 	switch {
 	case args.Transport == "":
+		enabled, disabled := transportStatusLists()
 		p("🚀 Bot ready!")
 		p("   → Open: %s", runnerURL(args))
-		p("   → Enabled transports: webrtc, livekit, telephony, websocket")
+		p("   → Enabled transports: %s", formatTransportStatus(enabled))
+		if len(disabled) > 0 {
+			p("   → Disabled transports: %s", formatTransportStatus(disabled))
+		}
 		printSecurityStatus(out, args)
 	case args.Transport == transportWebRTC:
 		switch {
@@ -1158,13 +1504,21 @@ func printStartupMessage(out io.Writer, args *Args) {
 		default:
 			p("🚀 Bot ready! (WebRTC)")
 		}
-		p("   → Open: %s", runnerURL(args))
+		printOpenOrDisabled(out, args, transportWebRTC, "WebRTC")
+	case args.Transport == transportDaily:
+		p("🚀 Bot ready! (Daily)")
+		printOpenOrDisabled(out, args, transportDaily, "Daily")
+	case args.Transport == transportSIP:
+		p("🚀 Bot ready! (SIP)")
+		printOpenOrDisabled(out, args, transportSIP, "SIP")
 	case args.Transport == transportLiveKit:
 		p("🚀 Bot ready! (LiveKit)")
-		p("   → Open: %s", runnerURL(args))
+		printOpenOrDisabled(out, args, transportLiveKit, "LiveKit")
 	case isTelephony(args.Transport):
 		p("🚀 Bot ready! (%s)", strings.ToUpper(args.Transport[:1])+args.Transport[1:])
-		p("   → Open: %s", runnerURL(args))
+		if !printOpenOrDisabled(out, args, args.Transport, "Telephony") {
+			break
+		}
 		if args.Proxy != "" {
 			p("   → XML webhook: http://%s:%d/", args.Host, args.Port)
 		}
@@ -1172,15 +1526,35 @@ func printStartupMessage(out io.Writer, args *Args) {
 		printSecurityStatus(out, args)
 	case args.Transport == transportWebSocket:
 		p("🚀 Bot ready! (WebSocket)")
-		p("   → Open: %s", runnerURL(args))
+		if !printOpenOrDisabled(out, args, transportWebSocket, "WebSocket") {
+			break
+		}
 		scheme := "ws"
 		if args.Host != defaultHost {
 			scheme = "wss"
 		}
 		p("   → WebSocket:   %s://%s:%d/ws-client", scheme, args.Host, args.Port)
 		printSecurityStatus(out, args)
+	case args.Transport == transportMoQ:
+		p("🚀 Bot ready! (MoQ)")
+		printOpenOrDisabled(out, args, transportMoQ, "MoQ")
 	}
 	p("")
+}
+
+// printOpenOrDisabled prints where to open the runner when transport can run
+// here, or that it is disabled and why, and reports which.
+func printOpenOrDisabled(out io.Writer, args *Args, transport, name string) bool {
+	if transportRoutesEnabled(transport) {
+		_, _ = fmt.Fprintf(out, "   → Open: %s\n", runnerURL(args))
+		return true
+	}
+	hint := transportDisabledHints[transport]
+	if isTelephony(transport) {
+		hint = transportDisabledHints[labelTelephony]
+	}
+	_, _ = fmt.Fprintf(out, "   → %s disabled (%s)\n", name, hint)
+	return false
 }
 
 // --- command line ---
@@ -1233,7 +1607,10 @@ func parseICEServers(env string, tokens []string) ([]map[string]any, error) {
 // tokens as given, or the environment value as a JSON array, one JSON object,
 // or comma-separated URLs.
 func iceEntries(env string, tokens []string) ([]any, error) {
-	var entries []any
+	var (
+		entries []any
+		ok      bool
+	)
 	if len(tokens) > 0 {
 		for _, t := range tokens {
 			entries = append(entries, t)
@@ -1245,8 +1622,14 @@ func iceEntries(env string, tokens []string) ([]any, error) {
 	case text == "":
 		return nil, nil
 	case strings.HasPrefix(text, "["):
-		if err := json.Unmarshal([]byte(text), &entries); err != nil {
-			return nil, fmt.Errorf("%w: could not parse %q as a JSON array: %w", ErrInvalidICEServer, text, err)
+		v, err := pytext.Loads([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("%w: could not parse %s as a JSON array: %w",
+				ErrInvalidICEServer, pytext.Repr(text), err)
+		}
+		if entries, ok = v.([]any); !ok {
+			return nil, fmt.Errorf("%w: expected a JSON array of ICE servers, got %s",
+				ErrInvalidICEServer, pytext.Repr(text))
 		}
 	case strings.HasPrefix(text, "{"):
 		entries = []any{text}
@@ -1260,6 +1643,11 @@ func iceEntries(env string, tokens []string) ([]any, error) {
 	return entries, nil
 }
 
+// iceServerKeys are the keys an ICE server object may carry, sorted.
+//
+//nolint:gochecknoglobals // a fixed set of keys
+var iceServerKeys = []any{"credential", keyURLs, "username"}
+
 // parseICEEntry reads one ICE server entry: a bare URL, or an object (or its
 // JSON) with urls and optional credentials. An empty entry reads as nil.
 func parseICEEntry(entry any) (map[string]any, error) {
@@ -1271,51 +1659,43 @@ func parseICEEntry(entry any) (map[string]any, error) {
 		if !strings.HasPrefix(text, "{") {
 			return map[string]any{keyURLs: text}, nil
 		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(text), &obj); err != nil {
-			return nil, fmt.Errorf("%w: could not parse %q as a JSON object: %w", ErrInvalidICEServer, text, err)
+		v, err := pytext.Loads([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("%w: could not parse %s as a JSON object: %w",
+				ErrInvalidICEServer, pytext.Repr(text), err)
 		}
-		entry = obj
+		entry = v
 	}
-	obj, ok := entry.(map[string]any)
+	obj, ok := entry.(ordered.Object)
 	if !ok {
-		return nil, fmt.Errorf("%w: expected a URL or a JSON object, got %v", ErrInvalidICEServer, entry)
+		return nil, fmt.Errorf("%w: expected a URL or a JSON object, got %s", ErrInvalidICEServer, pytext.Repr(entry))
 	}
-	for k := range obj {
-		if k != keyURLs && k != "username" && k != "credential" {
-			return nil, fmt.Errorf("%w: unsupported key %q in %v; supported keys are credential, urls, username",
-				ErrInvalidICEServer, k, obj)
+	var names []string
+	for _, k := range obj.Keys() {
+		if !slices.Contains(iceServerKeys, any(k)) {
+			names = append(names, k)
 		}
 	}
-	if !hasURLs(obj[keyURLs]) {
-		return nil, fmt.Errorf("%w: missing 'urls' in %v", ErrInvalidICEServer, obj)
+	if len(names) > 0 {
+		slices.Sort(names)
+		unknown := make([]any, len(names))
+		for i, k := range names {
+			unknown[i] = k
+		}
+		return nil, fmt.Errorf("%w: unsupported key(s) %s in %s; supported keys are %s", ErrInvalidICEServer,
+			pytext.Repr(unknown), pytext.Repr(obj), pytext.Repr(iceServerKeys))
+	}
+	if urls, _ := obj.Get(keyURLs); !pytext.Truthy(urls) {
+		return nil, fmt.Errorf("%w: missing 'urls' in %s", ErrInvalidICEServer, pytext.Repr(obj))
 	}
 	server := map[string]any{}
-	for k, v := range obj {
-		if v != nil {
-			server[k] = v
+	for _, f := range obj {
+		if f.Value != nil {
+			server[f.Key] = f.Value
 		}
 	}
 	return server, nil
 }
-
-// hasURLs reports whether an ICE server's urls value names any.
-func hasURLs(v any) bool {
-	switch urls := v.(type) {
-	case string:
-		return urls != ""
-	case []any:
-		return len(urls) > 0
-	default:
-		return false
-	}
-}
-
-// listFlag collects a flag given any number of times.
-type listFlag []string
-
-func (l *listFlag) String() string     { return strings.Join(*l, ",") }
-func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
 
 // countFlag counts how many times a flag is given.
 type countFlag int
@@ -1328,8 +1708,8 @@ func (c *countFlag) IsBoolFlag() bool { return true }
 type rawFlags struct {
 	args           Args
 	verbose        countFlag
-	iceServers     listFlag
-	allowedOrigins listFlag
+	iceServers     nargsFlag
+	allowedOrigins nargsFlag
 }
 
 // addFlags registers the runner's flags on fs. A flag with a short and a long
@@ -1339,8 +1719,8 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 	a := &f.args
 	fs.StringVar(&a.Host, "host", defaultHost, "Host address")
 	fs.IntVar(&a.Port, "port", 7860, "Port number")
-	transportUsage := "Restrict the server to a single transport (webrtc, websocket, livekit, twilio, telnyx, " +
-		"plivo, exotel) and set it as the default for /start. Omit to support all transports. " +
+	transportUsage := "Restrict the server to a single transport (daily, livekit, moq, sip, webrtc, websocket, " +
+		"twilio, telnyx, plivo, exotel) and set it as the default for /start. Omit to support all transports. " +
 		"`-t eval` is deprecated and ignored: an eval harness connects to the server's /ws route."
 	fs.StringVar(&a.Transport, "transport", "", transportUsage)
 	fs.StringVar(&a.Transport, "t", "", transportUsage)
@@ -1348,6 +1728,8 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 	fs.StringVar(&a.Proxy, "x", "", "Public proxy host name")
 	fs.StringVar(&a.DownloadsFolder, "downloads-folder", "", "Path to folder for files available for download")
 	fs.StringVar(&a.DownloadsFolder, "f", "", "Path to folder for files available for download")
+	fs.StringVar(&a.DownloadsFolder, "folder", "",
+		"Path to folder for files available for download. (Deprecated: use --downloads-folder instead)")
 	fs.StringVar(&a.RunnerBody, "runner-body", "",
 		"Path to a YAML or JSON file with the runner args body for WebSocket sessions")
 	fs.Var(&f.verbose, "verbose", "Increase logging verbosity")
@@ -1367,11 +1749,11 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 		"A STUN or TURN server the WebRTC transport should use, as a bare URL (e.g. "+
 			"stun:stun.l.google.com:19302) or, when a TURN server needs credentials, as a JSON object "+
 			`(e.g. '{"urls": "turn:turn.example.com:3478", "username": "user", "credential": "pass"}'). `+
-			"Repeat for several. Defaults to the JARGO_ICE_SERVERS environment variable, which takes the "+
+			"Give several after one --ice-servers. Defaults to the JARGO_ICE_SERVERS environment variable, which takes the "+
 			"same entries comma-separated or as a JSON array. Without this the bot gathers host candidates only.")
 	fs.Var(&f.allowedOrigins, "allowed-origins",
-		"An allowed origin for HTTP and WebSocket connections (e.g. https://example.com); repeat for several. "+
-			"Omit to allow all origins. Defaults to the JARGO_ALLOWED_ORIGINS environment variable "+
+		"Allowed origins for HTTP and WebSocket connections (e.g. https://example.com). "+
+			"Omit or leave empty to allow all origins. Defaults to the JARGO_ALLOWED_ORIGINS environment variable "+
 			"(comma-separated).")
 	return f
 }
@@ -1380,10 +1762,18 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 var supportedTransports = map[string]bool{ //nolint:gochecknoglobals // a fixed set
 	transportWebRTC: true, transportWebSocket: true, transportLiveKit: true,
 	transportTwilio: true, transportTelnyx: true, transportPlivo: true, transportExotel: true,
+	transportDaily: true, transportMoQ: true, transportSIP: true,
 }
 
-// ErrInvalidArgs reports command-line arguments the runner cannot start with.
+// ErrInvalidArgs reports command-line arguments the runner cannot parse, such
+// as a value outside an option's choices. Main exits with status 2 on it, as
+// for any flag the flag set rejects.
 var ErrInvalidArgs = errors.New("runner: invalid arguments")
+
+// ErrInvalidConfig reports a configuration the runner checks after parsing
+// and cannot start with, such as malformed ICE servers. Main logs it and
+// returns, without a failing exit status.
+var ErrInvalidConfig = errors.New("runner: invalid configuration")
 
 // resolve checks the parsed flags and completes them from the environment.
 func (f *rawFlags) resolve() (*Args, error) {
@@ -1396,22 +1786,27 @@ func (f *rawFlags) resolve() (*Args, error) {
 		a.Transport = ""
 	}
 	if a.Transport != "" && !supportedTransports[a.Transport] {
-		return nil, fmt.Errorf("%w: transport %q is not supported; choose one of webrtc, websocket, livekit, "+
-			"twilio, telnyx, plivo, exotel", ErrInvalidArgs, a.Transport)
+		return nil, fmt.Errorf("%w: transport %q is not supported; choose one of daily, livekit, moq, sip, "+
+			"webrtc, websocket, twilio, telnyx, plivo, exotel", ErrInvalidArgs, a.Transport)
 	}
 	if a.WSAuth != wsAuthNone && a.WSAuth != wsAuthToken {
 		return nil, fmt.Errorf("%w: --ws-auth must be none or token, got %q", ErrInvalidArgs, a.WSAuth)
 	}
 	a.Proxy = validateAndCleanProxy(a.Proxy)
 
-	servers, err := parseICEServers(os.Getenv("JARGO_ICE_SERVERS"), f.iceServers)
+	iceEnv := os.Getenv("JARGO_ICE_SERVERS")
+	var iceTokens []string
+	if f.iceServers.given {
+		iceEnv, iceTokens = "", f.iceServers.values
+	}
+	servers, err := parseICEServers(iceEnv, iceTokens)
 	if err != nil {
-		return nil, fmt.Errorf("invalid ICE server configuration: %w", err)
+		return nil, fmt.Errorf("%w: invalid ICE server configuration: %w", ErrInvalidConfig, err)
 	}
 	a.ICEServers = servers
 
-	a.AllowedOrigins = []string(f.allowedOrigins)
-	if len(a.AllowedOrigins) == 0 {
+	a.AllowedOrigins = f.allowedOrigins.values
+	if !f.allowedOrigins.given {
 		for o := range strings.SplitSeq(os.Getenv("JARGO_ALLOWED_ORIGINS"), ",") {
 			if o = strings.TrimSpace(o); o != "" {
 				a.AllowedOrigins = append(a.AllowedOrigins, o)
@@ -1421,7 +1816,7 @@ func (f *rawFlags) resolve() (*Args, error) {
 
 	if a.ESP32 && a.Host == defaultHost {
 		return nil, fmt.Errorf("%w: for ESP32, you need to specify `--host IP` so we can do SDP munging",
-			ErrInvalidArgs)
+			ErrInvalidConfig)
 	}
 	return &a, nil
 }
@@ -1437,8 +1832,20 @@ func (f *rawFlags) resolve() (*Args, error) {
 // parsed with the runner's.
 //
 // Main exits the process when the runner cannot start.
+//
+// An argument it cannot parse exits with status 2. A configuration it cannot
+// start with is logged, and Main returns. Any other failure exits with
+// status 1.
 func Main(bot Bot) {
-	if err := Run(context.Background(), flag.CommandLine, os.Args[1:], bot); err != nil {
+	err := Run(context.Background(), flag.CommandLine, os.Args[1:], bot)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrInvalidConfig):
+		slog.Error("runner: cannot start", "err", err)
+	case errors.Is(err, ErrInvalidArgs):
+		slog.Error("runner: cannot start", "err", err)
+		os.Exit(2) //nolint:forbidigo,mnd // Main is the program's entry point; 2 is a usage error
+	default:
 		slog.Error("runner: cannot start", "err", err)
 		os.Exit(1) //nolint:forbidigo // Main is the program's entry point
 	}
@@ -1451,6 +1858,9 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 	_ = os.Setenv("ENV", "local")
 
 	raw := addFlags(fs)
+	arguments = takeNargsOptions(fs, arguments, map[string]*nargsFlag{
+		"ice-servers": &raw.iceServers, "allowed-origins": &raw.allowedOrigins,
+	})
 	if err := fs.Parse(arguments); err != nil {
 		return err
 	}
@@ -1461,7 +1871,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 
 	level := slog.LevelDebug
 	if args.Verbose > 0 {
-		level = slog.LevelDebug - 4
+		level = levelTrace
 	}
 	slog.SetDefault(slog.New(newLogHandler(os.Stderr, &slog.HandlerOptions{Level: level}, isTerminal(os.Stderr))))
 

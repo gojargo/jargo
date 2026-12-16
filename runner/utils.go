@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/livekit"
@@ -15,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/transport/wsserver/exotel"
 	"github.com/gojargo/jargo/transport/wsserver/plivo"
+	"github.com/gojargo/jargo/transport/wsserver/protobuf"
 	"github.com/gojargo/jargo/transport/wsserver/telnyx"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
 )
@@ -61,8 +63,12 @@ type WebSocketParams struct {
 }
 
 // TransportParams says how to configure each transport a session may arrive
-// on. Each field builds the parameters when its transport is selected; a
-// transport whose field is nil cannot be used.
+// on. Each field builds the parameters when its transport is selected.
+//
+// A TransportParams that sets no field gives every transport audio in and out,
+// and a plain WebSocket client the protobuf serializer. One that sets any field
+// configures only those transports: a session on a transport whose field is
+// nil fails with ErrMissingTransportParams.
 type TransportParams struct {
 	WebRTC    func() transport.Params
 	LiveKit   func() transport.Params
@@ -81,19 +87,67 @@ type TransportParams struct {
 	Eval func() evalws.TransportParams
 }
 
+// configured reports whether p sets any transport's parameters.
+func (p TransportParams) configured() bool {
+	return p.WebRTC != nil || p.LiveKit != nil || p.WebSocket != nil || p.Twilio != nil ||
+		p.Telnyx != nil || p.Plivo != nil || p.Exotel != nil || p.Eval != nil
+}
+
+// TransportOverride sets transport parameters every transport shares, on
+// whichever transport a session uses: a noise filter, video input or output.
+// Filters and mixers are values a session owns, so create them for each
+// session rather than once for the program.
+type TransportOverride func(*transport.Params)
+
+// applyOverrides applies overrides to params and validates the result.
+func applyOverrides(params *transport.Params, overrides []TransportOverride) error {
+	if len(overrides) == 0 {
+		return nil
+	}
+	for _, override := range overrides {
+		override(params)
+	}
+	return params.Validate()
+}
+
+// mediaParams returns the parameters of the WebRTC or LiveKit transport: those
+// build makes, or audio in and out when p configures no transport.
+func (p TransportParams) mediaParams(key, field string, build func() transport.Params,
+	overrides []TransportOverride,
+) (transport.Params, error) {
+	var params transport.Params
+	switch {
+	case !p.configured():
+		slog.Debug("runner: using default audio transport params", "transport", key)
+		params = transport.DefaultParams()
+	case build == nil:
+		return transport.Params{}, missingParams(key, field)
+	default:
+		slog.Debug("runner: using transport params", "transport", key)
+		params = build()
+	}
+	if err := applyOverrides(&params, overrides); err != nil {
+		return transport.Params{}, err
+	}
+	return params, nil
+}
+
 // missingParams reports a transport with no parameters configured.
 func missingParams(key, field string) error {
 	return fmt.Errorf("%w for %q: set TransportParams.%s", ErrMissingTransportParams, key, field)
 }
 
-// webSocketParams returns the parameters for a WebSocket transport, by key.
-func (p TransportParams) webSocketParams(key string) (WebSocketParams, error) {
+// webSocketParams returns the parameters for a WebSocket transport, by key,
+// with overrides applied. When p configures no transport they are audio in and
+// out, with the protobuf serializer for a plain WebSocket client; a telephony
+// provider gets its serializer when its transport is created.
+func (p TransportParams) webSocketParams(key string, overrides []TransportOverride) (WebSocketParams, error) {
 	var (
 		build func() WebSocketParams
 		field string
 	)
 	switch key {
-	case "websocket":
+	case transportWebSocket:
 		build, field = p.WebSocket, "WebSocket"
 	case transportTwilio:
 		build, field = p.Twilio, "Twilio"
@@ -106,21 +160,45 @@ func (p TransportParams) webSocketParams(key string) (WebSocketParams, error) {
 	default:
 		return WebSocketParams{}, fmt.Errorf("%w: %q", ErrUnsupportedProvider, key)
 	}
-	if build == nil {
+	var params WebSocketParams
+	switch {
+	case !p.configured():
+		slog.Debug("runner: using default audio transport params", "transport", key)
+		params = WebSocketParams{Params: wsserver.DefaultParams()}
+		if key == transportWebSocket {
+			// A plain WebSocket client speaks protobuf frames.
+			params.Serializer = protobuf.New()
+		}
+	case build == nil:
 		return WebSocketParams{}, missingParams(key, field)
+	default:
+		slog.Debug("runner: using transport params", "transport", key)
+		params = build()
 	}
-	slog.Debug("runner: using transport params", "transport", key)
-	return build(), nil
+	if err := applyOverrides(&params.Params.Params, overrides); err != nil {
+		return WebSocketParams{}, err
+	}
+	return params, nil
 }
 
-// evalTransportParams returns the eval transport's parameters, with its
-// serializer defaulted, so a bot only has to opt into the eval transport.
-func (p TransportParams) evalTransportParams() (evalws.TransportParams, error) {
-	if p.Eval == nil {
+// evalTransportParams returns the eval transport's parameters, with overrides
+// applied and its serializer defaulted, so a bot only has to opt into the eval
+// transport.
+func (p TransportParams) evalTransportParams(overrides []TransportOverride) (evalws.TransportParams, error) {
+	var params evalws.TransportParams
+	switch {
+	case !p.configured():
+		slog.Debug("runner: using default audio transport params", "transport", transportEval)
+		params = evalws.TransportParams{Params: wsserver.DefaultParams()}
+	case p.Eval == nil:
 		return evalws.TransportParams{}, missingParams(transportEval, "Eval")
+	default:
+		slog.Debug("runner: using transport params", "transport", transportEval)
+		params = p.Eval()
 	}
-	slog.Debug("runner: using transport params", "transport", transportEval)
-	params := p.Eval()
+	if err := applyOverrides(&params.Params.Params, overrides); err != nil {
+		return evalws.TransportParams{}, err
+	}
 	if params.Serializer == nil {
 		params.Serializer = evalws.NewSerializer()
 	}
@@ -150,10 +228,23 @@ func has(m map[string]any, key string) bool {
 // detectTransportType tells which telephony provider sent message from its
 // shape, or reports "unknown".
 func detectTransportType(message map[string]any) string {
-	slog.Debug("runner: auto-detection analysis")
+	ctx := context.Background()
+	slog.Log(ctx, levelTrace, "runner: === Auto-Detection Analysis ===")
+	detected := detectProvider(message)
+	if detected == transportUnknown {
+		slog.Log(ctx, levelTrace, "runner: Auto-detection failed - unknown format")
+		return transportUnknown
+	}
+	slog.Log(ctx, levelTrace, "runner: Auto-detected: "+strings.ToUpper(detected))
+	return detected
+}
+
+// detectProvider matches message against each provider's opening message.
+//
+//nolint:cyclop // one condition per provider
+func detectProvider(message map[string]any) string {
 	start := object(message, "start")
 	isStart := field(message, "event") == "start" && has(message, "start")
-
 	switch {
 	case isStart && has(start, "streamSid") && has(start, "callSid"):
 		return transportTwilio
@@ -163,9 +254,9 @@ func detectTransportType(message map[string]any) string {
 		return transportPlivo
 	case isStart && has(start, "stream_sid") && has(start, "call_sid") && has(start, "account_sid"):
 		return transportExotel
+	default:
+		return transportUnknown
 	}
-	slog.Debug("runner: auto-detection failed, unknown format")
-	return transportUnknown
 }
 
 // parseEvalConnect returns the eval flags of an eval-connect message, or nil
@@ -196,14 +287,17 @@ func evalFlags(body map[string]any) evalws.ConnectionFlags {
 	return flags
 }
 
-// readMessage reads the next message as a JSON object. A message that is not
-// one reads as an empty object.
-func readMessage(ctx context.Context, args *WebSocketRunnerArguments) (map[string]any, error) {
+// levelTrace is the level below debug that the most verbose logs go out at.
+const levelTrace = slog.LevelDebug - 4
+
+// readMessage reads the next message as a JSON object, logging it as which
+// message it is. A message that is not one reads as an empty object.
+func readMessage(ctx context.Context, args *WebSocketRunnerArguments, which string) (map[string]any, error) {
 	_, data, err := args.WebSocket.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	slog.Debug("runner: telephony message", "message", string(data))
+	slog.Log(ctx, levelTrace, "runner: "+which+" message: "+string(data))
 	m := map[string]any{}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &m); err != nil || m == nil {
@@ -224,30 +318,38 @@ func readMessage(ctx context.Context, args *WebSocketRunnerArguments) (map[strin
 // eval flags. No second message is read, so the harness's next message reaches
 // the eval transport.
 //
-// It is idempotent: the messages it reads are gone from the socket, so the
-// first parse is kept on args and returned again. The transport CreateTransport
-// builds reads from the message after them.
+// It is idempotent: the messages it reads are gone from the socket, so a
+// successful parse is kept on args and returned again. A parse that fails is
+// not kept, so a later call reads on from the socket. The transport
+// CreateTransport builds reads from the message after them.
 func ParseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments) (string, *CallData, error) {
-	args.parseOnce.Do(func() {
-		args.parsedType, args.parsedData, args.parseErr = parseTelephonyWebSocket(ctx, args)
-	})
-	return args.parsedType, args.parsedData, args.parseErr
+	args.parseMu.Lock()
+	defer args.parseMu.Unlock()
+	if args.parsed {
+		return args.parsedType, args.parsedData, nil
+	}
+	transportType, data, err := parseTelephonyWebSocket(ctx, args)
+	if err != nil {
+		return "", nil, err
+	}
+	args.parsed, args.parsedType, args.parsedData = true, transportType, data
+	return transportType, data, nil
 }
 
 func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments) (string, *CallData, error) {
-	first, err := readMessage(ctx, args)
+	first, err := readMessage(ctx, args, "First")
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %w", ErrHandshakeClosed, err)
 	}
 
 	if flags := parseEvalConnect(first); flags != nil {
-		slog.Debug("runner: detected transport from the first message", "transport", transportEval)
+		slog.Debug("runner: Detected transport: eval (from first message)")
 		return transportEval, &CallData{Body: evalFlagsBody(flags)}, nil
 	}
 
-	second, err := readMessage(ctx, args)
+	second, err := readMessage(ctx, args, "Second")
 	if err != nil {
-		slog.Warn("runner: only received one WebSocket message, expected two")
+		slog.Warn("runner: Only received one WebSocket message, expected two")
 		second = map[string]any{}
 	}
 
@@ -255,14 +357,14 @@ func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 	raw := first
 	switch {
 	case transportType != transportUnknown:
-		slog.Debug("runner: detected transport from the first message", "transport", transportType)
+		slog.Debug("runner: Detected transport: " + transportType + " (from first message)")
 	case detectTransportType(second) != transportUnknown:
 		transportType = detectTransportType(second)
 		raw = second
-		slog.Debug("runner: detected transport from the second message", "transport", transportType)
+		slog.Debug("runner: Detected transport: " + transportType + " (from second message)")
 	default:
 		raw = second
-		slog.Warn("runner: could not auto-detect transport type")
+		slog.Warn("runner: Could not auto-detect transport type")
 	}
 
 	start := object(raw, "start")
@@ -298,7 +400,7 @@ func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 			data.CustomParameters = ""
 		}
 	}
-	slog.Debug("runner: parsed telephony handshake", "transport", transportType, "call_id", data.CallID)
+	slog.Debug("runner: Parsed - Type: "+transportType, "data", data)
 	return transportType, data, nil
 }
 
@@ -353,23 +455,34 @@ func telephonySerializer(transportType string, callData *CallData) (wsserver.Ser
 // CreateTransport builds the transport for a session from the arguments the
 // runner handed the bot, configured by params.
 //
+// The arguments decide the transport, so one bot serves every transport the
+// runner starts it with. A params that configures no transport gives each one
+// audio in and out. overrides then set the parameters every transport shares,
+// on whichever transport the session uses:
+//
+//	t, err := runner.CreateTransport(ctx, args, runner.TransportParams{},
+//		func(p *transport.Params) { p.VideoInEnabled = true })
+//
 // A WebSocket session that is not a plain WebSocket client is a telephony call
 // or an eval harness: its provider is detected from its first messages, and
 // args.TransportType and args.CallData are set from what they say, so the bot
 // can personalize the call without parsing them again. An eval harness gets the
 // eval transport, configured by params.Eval, with the flags its eval-connect
 // message carried.
-func CreateTransport(ctx context.Context, args Arguments, params TransportParams) (transport.Transport, error) {
+func CreateTransport(ctx context.Context, args Arguments, params TransportParams,
+	overrides ...TransportOverride,
+) (transport.Transport, error) {
 	switch a := args.(type) {
 	case *WebRTCRunnerArguments:
-		if params.WebRTC == nil {
-			return nil, missingParams("webrtc", "WebRTC")
+		p, err := params.mediaParams("webrtc", "WebRTC", params.WebRTC, overrides)
+		if err != nil {
+			return nil, err
 		}
-		return rtc.NewTransport(a.WebRTCConnection, params.WebRTC()), nil
+		return rtc.NewTransport(a.WebRTCConnection, p), nil
 
 	case *WebSocketRunnerArguments:
-		if a.TransportType == "websocket" {
-			p, err := params.webSocketParams("websocket")
+		if a.TransportType == transportWebSocket {
+			p, err := params.webSocketParams(transportWebSocket, overrides)
 			if err != nil {
 				return nil, err
 			}
@@ -386,24 +499,25 @@ func CreateTransport(ctx context.Context, args Arguments, params TransportParams
 		a.CallData = data
 
 		if transportType == transportEval {
-			p, perr := params.evalTransportParams()
+			p, perr := params.evalTransportParams(overrides)
 			if perr != nil {
 				return nil, perr
 			}
 			return evalws.NewTransport(a.WebSocket, p, evalFlags(data.Body)), nil
 		}
 
-		p, err := params.webSocketParams(transportType)
+		p, err := params.webSocketParams(transportType, overrides)
 		if err != nil {
 			return nil, err
 		}
 		return createTelephonyTransport(a, p, transportType, data)
 
 	case *LiveKitRunnerArguments:
-		if params.LiveKit == nil {
-			return nil, missingParams("livekit", "LiveKit")
+		p, err := params.mediaParams("livekit", "LiveKit", params.LiveKit, overrides)
+		if err != nil {
+			return nil, err
 		}
-		t, err := livekit.NewTransport(livekit.Config{URL: a.URL, Token: a.Token}, params.LiveKit())
+		t, err := livekit.NewTransport(livekit.Config{URL: a.URL, Token: a.Token}, p)
 		if err != nil {
 			return nil, err
 		}
