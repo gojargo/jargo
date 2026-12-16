@@ -1151,3 +1151,59 @@ func TestSessionProxyMethodNotAllowed(t *testing.T) {
 		t.Fatalf("HEAD = %d %v", status, h)
 	}
 }
+
+// --ice-servers and --allowed-origins take the values that follow them up to
+// the next option, as argparse's nargs="*" does: given again they replace the
+// earlier values, and given with none they hold none, so the environment is
+// not read.
+func TestNargsOptions(t *testing.T) {
+	t.Setenv("JARGO_ICE_SERVERS", "stun:env.example.com")
+	t.Setenv("JARGO_ALLOWED_ORIGINS", "https://env.example.com")
+	parse := func(arguments ...string) *Args {
+		t.Helper()
+		fs := flag.NewFlagSet("runner", flag.ContinueOnError)
+		raw := addFlags(fs)
+		rest := takeNargsOptions(fs, arguments, map[string]*nargsFlag{
+			"ice-servers": &raw.iceServers, "allowed-origins": &raw.allowedOrigins,
+		})
+		if err := fs.Parse(rest); err != nil {
+			t.Fatal(err)
+		}
+		args, err := raw.resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return args
+	}
+	urls := func(a *Args) []any {
+		var out []any
+		for _, s := range a.ICEServers {
+			out = append(out, s["urls"])
+		}
+		return out
+	}
+
+	a := parse("--ice-servers", "stun:a", "stun:b", "-t", "webrtc", "--allowed-origins", "https://a", "https://b")
+	if !reflect.DeepEqual(urls(a), []any{"stun:a", "stun:b"}) || a.Transport != "webrtc" ||
+		!reflect.DeepEqual(a.AllowedOrigins, []string{"https://a", "https://b"}) {
+		t.Fatalf("args = %+v", a)
+	}
+	a = parse("--ice-servers", "stun:a", "--ice-servers", "stun:b")
+	if !reflect.DeepEqual(urls(a), []any{"stun:b"}) {
+		t.Fatalf("repeated --ice-servers = %v, want the last values", urls(a))
+	}
+	a = parse("--ice-servers", "--allowed-origins")
+	if len(a.ICEServers) != 0 || len(a.AllowedOrigins) != 0 {
+		t.Fatalf("empty options = %+v, want no servers and every origin allowed", a)
+	}
+	a = parse()
+	if !reflect.DeepEqual(urls(a), []any{"stun:env.example.com"}) ||
+		!reflect.DeepEqual(a.AllowedOrigins, []string{"https://env.example.com"}) {
+		t.Fatalf("defaults = %+v, want the environment", a)
+	}
+	// Negative numbers are values; "=" gives one value.
+	a = parse("--allowed-origins=https://one", "--ice-servers", "-1", "-.5")
+	if !reflect.DeepEqual(a.AllowedOrigins, []string{"https://one"}) || !reflect.DeepEqual(urls(a), []any{"-1", "-.5"}) {
+		t.Fatalf("args = %+v", a)
+	}
+}

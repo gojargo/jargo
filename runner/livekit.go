@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -133,15 +132,11 @@ func ConfigureLiveKitWithArgs(args []string) (url, token, roomName string, err e
 // errLiveKitOptionValue reports a -r/--room or -u/--url option with no value.
 var errLiveKitOptionValue = errors.New("runner: expected one argument")
 
-// negativeNumberRE matches what argparse takes for a negative number rather
-// than an option.
-var negativeNumberRE = regexp.MustCompile(`^-\d+$|^-\d*\.\d+$`)
-
-// looksLikeOption reports whether arg is an option rather than a value: it
-// starts with "-", and is neither "-" alone nor a negative number.
-func looksLikeOption(arg string) bool {
-	return strings.HasPrefix(arg, "-") && arg != "-" && !negativeNumberRE.MatchString(arg)
-}
+// isLiveKitOption reports whether arg names one of the options
+// ConfigureLiveKitWithArgs reads, or the help option the parser has too.
+//
+//nolint:gochecknoglobals // a fixed set of options
+var isLiveKitOption = argparseKnown([]string{"-h", "--help", "-r", "--room", "-u", "--url"})
 
 // liveKitOption reads arg as one of the -r/--room and -u/--url options:
 // which one ('r', 'u', or 0 for neither), and the value it carries, if any.
@@ -188,7 +183,7 @@ func liveKitArgs(args []string) (room, url string, err error) {
 			continue
 		}
 		if !hasValue {
-			if i+1 >= len(args) || looksLikeOption(args[i+1]) {
+			if i+1 >= len(args) || argparseIsOption(args[i+1], isLiveKitOption) {
 				return "", "", fmt.Errorf("%w for %s", errLiveKitOptionValue, arg)
 			}
 			i++

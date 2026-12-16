@@ -473,6 +473,9 @@ func TestConfigureLiveKitWithArgs(t *testing.T) {
 		{[]string{"-x", "-r", "a"}, "a", "wss://env.example.com"},
 		{[]string{"--", "-r", "a"}, "env-room", "wss://env.example.com"},
 		{[]string{"-r", "-1"}, "-1", "wss://env.example.com"},
+		{[]string{"-r", "-x y"}, "-x y", "wss://env.example.com"},
+		{[]string{"-r", "-1x"}, "-1x", "wss://env.example.com"},
+		{[]string{"-r", "-.5"}, "-.5", "wss://env.example.com"},
 	}
 	for _, tc := range cases {
 		url, token, room, err := ConfigureLiveKitWithArgs(tc.args)
@@ -481,7 +484,7 @@ func TestConfigureLiveKitWithArgs(t *testing.T) {
 				tc.args, room, url, err, tc.room, tc.url)
 		}
 	}
-	for _, args := range [][]string{{"-r", "-x"}, {"-r", "--"}, {"-r"}} {
+	for _, args := range [][]string{{"-r", "-x"}, {"-r", "--"}, {"-r"}, {"-r", "-hfoo"}, {"-r", "--ur"}} {
 		if _, _, _, err := ConfigureLiveKitWithArgs(args); err == nil {
 			t.Errorf("ConfigureLiveKitWithArgs(%q) accepted an option with no value", args)
 		}

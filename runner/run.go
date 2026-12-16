@@ -1648,12 +1648,6 @@ func hasURLs(v any) bool {
 	}
 }
 
-// listFlag collects a flag given any number of times.
-type listFlag []string
-
-func (l *listFlag) String() string     { return strings.Join(*l, ",") }
-func (l *listFlag) Set(v string) error { *l = append(*l, v); return nil }
-
 // countFlag counts how many times a flag is given.
 type countFlag int
 
@@ -1665,8 +1659,8 @@ func (c *countFlag) IsBoolFlag() bool { return true }
 type rawFlags struct {
 	args           Args
 	verbose        countFlag
-	iceServers     listFlag
-	allowedOrigins listFlag
+	iceServers     nargsFlag
+	allowedOrigins nargsFlag
 }
 
 // addFlags registers the runner's flags on fs. A flag with a short and a long
@@ -1704,11 +1698,11 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 		"A STUN or TURN server the WebRTC transport should use, as a bare URL (e.g. "+
 			"stun:stun.l.google.com:19302) or, when a TURN server needs credentials, as a JSON object "+
 			`(e.g. '{"urls": "turn:turn.example.com:3478", "username": "user", "credential": "pass"}'). `+
-			"Repeat for several. Defaults to the JARGO_ICE_SERVERS environment variable, which takes the "+
+			"Give several after one --ice-servers. Defaults to the JARGO_ICE_SERVERS environment variable, which takes the "+
 			"same entries comma-separated or as a JSON array. Without this the bot gathers host candidates only.")
 	fs.Var(&f.allowedOrigins, "allowed-origins",
-		"An allowed origin for HTTP and WebSocket connections (e.g. https://example.com); repeat for several. "+
-			"Omit to allow all origins. Defaults to the JARGO_ALLOWED_ORIGINS environment variable "+
+		"Allowed origins for HTTP and WebSocket connections (e.g. https://example.com). "+
+			"Omit or leave empty to allow all origins. Defaults to the JARGO_ALLOWED_ORIGINS environment variable "+
 			"(comma-separated).")
 	return f
 }
@@ -1742,14 +1736,19 @@ func (f *rawFlags) resolve() (*Args, error) {
 	}
 	a.Proxy = validateAndCleanProxy(a.Proxy)
 
-	servers, err := parseICEServers(os.Getenv("JARGO_ICE_SERVERS"), f.iceServers)
+	iceEnv := os.Getenv("JARGO_ICE_SERVERS")
+	var iceTokens []string
+	if f.iceServers.given {
+		iceEnv, iceTokens = "", f.iceServers.values
+	}
+	servers, err := parseICEServers(iceEnv, iceTokens)
 	if err != nil {
 		return nil, fmt.Errorf("invalid ICE server configuration: %w", err)
 	}
 	a.ICEServers = servers
 
-	a.AllowedOrigins = []string(f.allowedOrigins)
-	if len(a.AllowedOrigins) == 0 {
+	a.AllowedOrigins = f.allowedOrigins.values
+	if !f.allowedOrigins.given {
 		for o := range strings.SplitSeq(os.Getenv("JARGO_ALLOWED_ORIGINS"), ",") {
 			if o = strings.TrimSpace(o); o != "" {
 				a.AllowedOrigins = append(a.AllowedOrigins, o)
@@ -1789,6 +1788,9 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 	_ = os.Setenv("ENV", "local")
 
 	raw := addFlags(fs)
+	arguments = takeNargsOptions(fs, arguments, map[string]*nargsFlag{
+		"ice-servers": &raw.iceServers, "allowed-origins": &raw.allowedOrigins,
+	})
 	if err := fs.Parse(arguments); err != nil {
 		return err
 	}
