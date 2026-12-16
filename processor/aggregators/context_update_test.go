@@ -38,6 +38,7 @@ func runAggregator(t *testing.T, convo *frames.LLMContext) (*pipeline.Worker, ch
 	}))
 	seen := make(chan frames.Frame, 32)
 	task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -380,6 +381,7 @@ func TestAssistantMessagesTransformFrame(t *testing.T) {
 
 		pair := aggregators.New(convo)
 		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter: pipeline.AnyFrame,
 		})
 		seen := make(chan frames.Frame, 32)

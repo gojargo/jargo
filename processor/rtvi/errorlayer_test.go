@@ -57,6 +57,7 @@ func TestAnErrorTheFailoverAbsorbedIsNotSentToTheClient(t *testing.T) {
 		var mu sync.Mutex
 		var msgs []rtvi.Message
 		task := pipeline.NewWorker(pipeline.New(proc, sw, newPlayback()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers:               []processor.Observer{rtvi.NewObserver(proc)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

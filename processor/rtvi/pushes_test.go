@@ -33,6 +33,7 @@ func newPushHarness(t *testing.T, params rtvi.ObserverParams) *pushHarness {
 	h := &pushHarness{observer: rtvi.NewObserverWithParams(proc, params), source: newPlayback()}
 	off := false
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		EnableRTVI:              &off,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

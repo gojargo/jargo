@@ -32,6 +32,7 @@ func summarizingPair(
 	)
 	pair := aggregators.New(convo, aggregators.WithSummarization(cfg))
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+		Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedUpstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
@@ -140,6 +141,7 @@ func TestWithoutTheOptionSummarizationOnlyHappensOnDemand(t *testing.T) {
 		)
 		pair := aggregators.New(convo) // no WithSummarization
 		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {

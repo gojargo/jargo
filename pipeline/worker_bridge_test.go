@@ -76,6 +76,7 @@ func newBridgedWorker(t *testing.T, pipe processor.Processor, bridged []string) 
 ) {
 	t.Helper()
 	w := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Name:                    "worker",
 		Bridged:                 bridged,
 		IdleTimeout:             -1,

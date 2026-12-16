@@ -68,6 +68,7 @@ func TestProcessorHandshakeAndTranscript(t *testing.T) {
 		out := make(chan rtvi.Message, 8)
 		proc := rtvi.NewProcessor()
 		task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			// Events are reported by the observer; the processor only carries them.
 			Observers:               []processor.Observer{rtvi.NewObserver(proc)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
@@ -130,6 +131,7 @@ func TestProcessorLifecycleAndFunctionCalls(t *testing.T) {
 		// the spoken text is reported from there rather than from the service that
 		// produced it.
 		task := pipeline.NewWorker(pipeline.New(proc, newPlayback()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			// Events are reported by the observer; the processor only carries them.
 			Observers:               []processor.Observer{rtvi.NewObserverWithParams(proc, params)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
@@ -223,6 +225,7 @@ func TestProcessorSendTextInjectsUserTurn(t *testing.T) {
 
 		got := make(chan *frames.LLMContextFrame, 1)
 		task := pipeline.NewWorker(pipeline.New(rtvi.NewProcessor(), pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -287,6 +290,7 @@ func TestTranscriptIsReportedThoughTheAggregatorConsumesIt(t *testing.T) {
 		convo := frames.NewLLMContext("system")
 		pair := aggregators.New(convo)
 		task := pipeline.NewWorker(pipeline.New(proc, pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers:               []processor.Observer{rtvi.NewObserver(proc)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

@@ -15,7 +15,6 @@ import (
 	"github.com/gojargo/jargo/classifier/tone"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor/perception"
 	"github.com/gojargo/jargo/processor/tone/internal/tonetest"
 )
@@ -176,7 +175,7 @@ func toneReading() []expressive.PerceptionSignal {
 func TestTheSignalsAreDeclaredAtStart(t *testing.T) {
 	r, _ := toneReader(t, nil)
 
-	down, _ := tonetest.Run(t, r, pipeline.Params{})
+	down, _ := tonetest.Run(t, r, nil)
 
 	metadata := tonetest.Of[*frames.PerceptionMetadataFrame](down)
 	if len(metadata) != 1 {
@@ -199,7 +198,7 @@ func TestTheSignalsAreDeclaredAtStart(t *testing.T) {
 func TestTheReadingIsSetOnItsTranscription(t *testing.T) {
 	r, _ := toneReader(t, nil)
 
-	down, _ := tonetest.Run(t, r, pipeline.Params{}, transcription("Oh great, a forty minute wait."))
+	down, _ := tonetest.Run(t, r, nil, transcription("Oh great, a forty minute wait."))
 
 	want := []string{"PerceptionMetadataFrame", "PerceptionFrame", "TranscriptionFrame"}
 	if got := names(down); !slices.Equal(got, want) {
@@ -213,7 +212,7 @@ func TestTheReadingIsSetOnItsTranscription(t *testing.T) {
 func TestATurnIsReadAgainstTheBotsWordsBeforeIt(t *testing.T) {
 	r, c := toneReader(t, nil)
 
-	tonetest.Run(t, r, pipeline.Params{},
+	tonetest.Run(t, r, nil,
 		frames.NewLLMContextAssistantTurnFrame("The next visit is in forty minutes. Sorry.", "now"),
 		transcription("Oh great."))
 
@@ -226,7 +225,7 @@ func TestATurnIsReadAgainstTheBotsWordsBeforeIt(t *testing.T) {
 func TestInterimTranscriptionsAreNotRead(t *testing.T) {
 	r, c := toneReader(t, nil)
 
-	tonetest.Run(t, r, pipeline.Params{}, frames.NewInterimTranscriptionFrame("Oh", "", "now"))
+	tonetest.Run(t, r, nil, frames.NewInterimTranscriptionFrame("Oh", "", "now"))
 
 	if got := c.read(); len(got) != 0 {
 		t.Errorf("reads = %+v, want none", got)
@@ -236,7 +235,7 @@ func TestInterimTranscriptionsAreNotRead(t *testing.T) {
 func TestAFailedReadIsReportedAndTheTranscriptionStillPasses(t *testing.T) {
 	r, _ := toneReader(t, func(c *fakeTone) { c.err = errNoSession })
 
-	down, up := tonetest.Run(t, r, pipeline.Params{}, transcription("Hello."))
+	down, up := tonetest.Run(t, r, nil, transcription("Hello."))
 
 	if got := names(down); !slices.Equal(got, []string{"PerceptionMetadataFrame", "TranscriptionFrame"}) {
 		t.Fatalf("down = %v", got)
@@ -252,7 +251,7 @@ func TestAFailedReadIsReportedAndTheTranscriptionStillPasses(t *testing.T) {
 func TestAModelThatCantLoadLeavesTheReaderUnusableAndThePipelineRunning(t *testing.T) {
 	r, _ := toneReader(t, func(c *fakeTone) { c.loadErr = errNoNetwork })
 
-	down, up := tonetest.Run(t, r, pipeline.Params{}, transcription("Hello there."))
+	down, up := tonetest.Run(t, r, nil, transcription("Hello there."))
 
 	if r.Usable() {
 		t.Error("the reader is still usable")
@@ -272,7 +271,7 @@ func TestAModelThatCantLoadLeavesTheReaderUnusableAndThePipelineRunning(t *testi
 func TestTheModelDownloadsAtTheReleaseAskedFor(t *testing.T) {
 	built := standIn(t, nil)
 	for _, cfg := range []Config{{}, {Revision: "reader-rc9"}} {
-		tonetest.Run(t, newReader(t, cfg), pipeline.Params{})
+		tonetest.Run(t, newReader(t, cfg), nil)
 	}
 
 	var asked []string
@@ -289,7 +288,7 @@ func TestAFolderOfYourOwnLoadsInPlaceOfADownload(t *testing.T) {
 	dir := t.TempDir()
 	built := standIn(t, nil)
 
-	down, _ := tonetest.Run(t, newReader(t, Config{ModelDir: dir, Precision: tone.FP32}), pipeline.Params{})
+	down, _ := tonetest.Run(t, newReader(t, Config{ModelDir: dir, Precision: tone.FP32}), nil)
 
 	c := (*built)[0]
 	if c.Model() != dir || c.cfg.ModelDir != dir || c.cfg.Precision != tone.FP32 {
@@ -344,7 +343,7 @@ func TestToneReadsATurnBesideAnotherClassifier(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	down, _ := tonetest.Run(t, r, pipeline.Params{}, transcription("Oh great, a forty minute wait."))
+	down, _ := tonetest.Run(t, r, nil, transcription("Oh great, a forty minute wait."))
 
 	var declared []string
 	for _, term := range tonetest.Of[*frames.PerceptionMetadataFrame](down)[0].Perception.Signals {
@@ -372,7 +371,7 @@ func TestASourceBesideToneCantReportASignalOfTonesName(t *testing.T) {
 func TestTonesNamesAreItsQuestionsOnceTheModelLoads(t *testing.T) {
 	r, _ := toneReader(t, nil)
 
-	tonetest.Run(t, r, pipeline.Params{})
+	tonetest.Run(t, r, nil)
 
 	source := r.Sources()[0]
 	questions, err := source.Questions()

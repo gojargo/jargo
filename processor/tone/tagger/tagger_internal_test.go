@@ -27,8 +27,13 @@ var (
 	errNoNetwork = errors.New("no network")
 )
 
+// expressiveParams turn expressive conversation on, and metrics off: metrics
+// frames would land among the frames a test checks.
+//
 //nolint:gochecknoglobals // test fixtures
-var expressiveParams = pipeline.Params{EnableExpressiveConversation: true}
+var expressiveParams = pipeline.Params{
+	EnableExpressiveConversation: true, EnableMetrics: new(false), EnableUsageMetrics: new(false),
+}
 
 func cartesiaMetadata() *frames.TTSMetadataFrame {
 	f := frames.NewTTSMetadataFrame("tts")
@@ -141,7 +146,9 @@ func reply(chunks ...string) []any {
 }
 
 func withPolicy(policy expressive.ExpressionPolicy) pipeline.Params {
-	return pipeline.Params{EnableExpressiveConversation: true, ExpressionPolicy: &policy}
+	params := expressiveParams
+	params.ExpressionPolicy = &policy
+	return params
 }
 
 func texts(down []frames.Frame) []string {
@@ -169,7 +176,7 @@ func sends(parts ...any) []any {
 func tagged(t *testing.T, m model, params pipeline.Params, send ...any) []string {
 	t.Helper()
 	unshared()
-	down, _ := tonetest.Run(t, tagger(t, m), params, sends(send...)...)
+	down, _ := tonetest.Run(t, tagger(t, m), &params, sends(send...)...)
 	return texts(down)
 }
 
@@ -195,7 +202,7 @@ func breathe() expressive.ExpressionPolicy {
 func breathBefore() SentenceLabels { return SentenceLabels{SoundBefore: "breath"} }
 
 func TestTheTaggerAnnouncesItselfBothWaysAtStart(t *testing.T) {
-	down, up := tonetest.Run(t, tagger(t, &fakeModel{}), expressiveParams)
+	down, up := tonetest.Run(t, tagger(t, &fakeModel{}), &expressiveParams)
 
 	if len(tonetest.Of[*frames.ExpressionMetadataFrame](down)) == 0 {
 		t.Error("not announced downstream")
@@ -290,7 +297,7 @@ func TestThePolicyNarrowsTheNamesWritten(t *testing.T) {
 func TestASentenceThatCantBeTaggedIsSpokenUntaggedWithAnError(t *testing.T) {
 	m := &fakeModel{err: errBoom}
 
-	down, up := tonetest.Run(t, tagger(t, m), expressiveParams, sends(elevenLabsMetadata(), reply("Hello there."))...)
+	down, up := tonetest.Run(t, tagger(t, m), &expressiveParams, sends(elevenLabsMetadata(), reply("Hello there."))...)
 
 	expectTexts(t, texts(down), "Hello there.")
 	errs := tonetest.Of[*frames.ErrorFrame](up)
@@ -456,7 +463,7 @@ func TestANameForBreathIsWrittenForEveryBreath(t *testing.T) {
 		expressive.SoundBreath: {"inhales deeply"},
 	}})
 
-	down, _ := tonetest.Run(t, tg, withPolicy(breathe()), sends(elevenLabsMetadata(), reply("One."))...)
+	down, _ := tonetest.Run(t, tg, new(withPolicy(breathe())), sends(elevenLabsMetadata(), reply("One."))...)
 
 	expectTexts(t, texts(down), "[[inhales deeply]] One.")
 }
@@ -682,7 +689,7 @@ func TestRepliesPassThroughWhenTheTTSPerformsNothing(t *testing.T) {
 func TestWithoutExpressiveConversationNothingIsTaggedOrAnnounced(t *testing.T) {
 	m := &fakeModel{}
 
-	down, up := tonetest.Run(t, tagger(t, m), pipeline.Params{}, sends(elevenLabsMetadata(), reply("Hello there."))...)
+	down, up := tonetest.Run(t, tagger(t, m), nil, sends(elevenLabsMetadata(), reply("Hello there."))...)
 
 	expectTexts(t, texts(down), "Hello there.")
 	if len(tonetest.Of[*frames.ExpressionMetadataFrame](slices.Concat(down, up))) != 0 {
@@ -696,7 +703,7 @@ func TestWithoutExpressiveConversationNothingIsTaggedOrAnnounced(t *testing.T) {
 func TestTheTTSMetadataGoesOnUnchanged(t *testing.T) {
 	sent := elevenLabsMetadata()
 
-	_, up := tonetest.RunUpstream(t, tagger(t, &fakeModel{}), expressiveParams, sent)
+	_, up := tonetest.RunUpstream(t, tagger(t, &fakeModel{}), &expressiveParams, sent)
 
 	var got []*expressive.ExpressionCapabilities
 	for _, f := range tonetest.Of[*frames.TTSMetadataFrame](up) {
@@ -711,7 +718,7 @@ func TestAModelThatCantLoadLeavesTheTaggerUnusable(t *testing.T) {
 	standIn(t, func(Size, string, int) (model, error) { return nil, errNoNetwork }, nil)
 	tg := newTagger(t, Config{})
 
-	down, up := tonetest.Run(t, tg, expressiveParams, sends(elevenLabsMetadata(), reply("<<calm>> Hello there."))...)
+	down, up := tonetest.Run(t, tg, &expressiveParams, sends(elevenLabsMetadata(), reply("<<calm>> Hello there."))...)
 
 	if tg.Usable() {
 		t.Error("the tagger is still usable")
@@ -732,7 +739,7 @@ func TestThePipelineStartsOnceTheModelHasLoaded(t *testing.T) {
 		return &fakeModel{labels: map[string]SentenceLabels{"Hello there.": {Delivery: "calm"}}}, nil
 	}, nil)
 
-	down, _ := tonetest.Run(t, newTagger(t, Config{}), expressiveParams,
+	down, _ := tonetest.Run(t, newTagger(t, Config{}), &expressiveParams,
 		sends(elevenLabsMetadata(), reply("Hello there."))...)
 
 	announced := slices.IndexFunc(down, func(f frames.Frame) bool {
@@ -760,7 +767,7 @@ func TestEveryTaggerSharesOneModel(t *testing.T) {
 	}, nil)
 
 	for range 2 {
-		tonetest.Run(t, newTagger(t, Config{}), expressiveParams)
+		tonetest.Run(t, newTagger(t, Config{}), &expressiveParams)
 	}
 
 	if loads != 1 {
@@ -781,7 +788,7 @@ func TestTheModelDownloadsAtTheSizeAndReleaseAskedFor(t *testing.T) {
 	}, nil)
 
 	for _, cfg := range []Config{{}, {Size: Size32M, Revision: "tagger-rc9"}} {
-		tonetest.Run(t, newTagger(t, cfg), expressiveParams)
+		tonetest.Run(t, newTagger(t, cfg), &expressiveParams)
 	}
 
 	if want := []asked{{"17m", "tagger-rc1", 1}, {"32m", "tagger-rc9", 1}}; !slices.Equal(got, want) {
@@ -805,7 +812,7 @@ func TestAFolderOfYourOwnLoadsInPlaceOfADownload(t *testing.T) {
 
 	var down []frames.Frame
 	for range 2 {
-		down, _ = tonetest.Run(t, newTagger(t, Config{ModelDir: dir, Threads: 2}), expressiveParams)
+		down, _ = tonetest.Run(t, newTagger(t, Config{ModelDir: dir, Threads: 2}), &expressiveParams)
 	}
 
 	// Loaded once a process, and shared.
@@ -826,7 +833,7 @@ func TestAVocabularyNamesALabelFirstWhereTheServicePerformsIt(t *testing.T) {
 
 	for _, metadata := range []*frames.TTSMetadataFrame{elevenLabsMetadata(), cartesiaMetadata()} {
 		unshared()
-		tonetest.Run(t, newTagger(t, Config{Vocabulary: vocabulary}), expressiveParams, sends(metadata, reply("Hi."))...)
+		tonetest.Run(t, newTagger(t, Config{Vocabulary: vocabulary}), &expressiveParams, sends(metadata, reply("Hi."))...)
 	}
 
 	turns := m.turns()

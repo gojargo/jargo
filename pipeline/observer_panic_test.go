@@ -55,7 +55,8 @@ func TestAnObserverThatPanicsKeepsReceivingFrames(t *testing.T) {
 		o := &raising{}
 		off := false
 		w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
-			Name: "test", IdleTimeout: -1, EnableRTVI: &off, Observers: []processor.Observer{o},
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Name:   "test", IdleTimeout: -1, EnableRTVI: &off, Observers: []processor.Observer{o},
 		})
 		done := make(chan struct{})
 		go func() { defer close(done); _ = w.Run(context.Background(), workers.Params{}) }()

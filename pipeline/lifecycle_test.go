@@ -131,6 +131,7 @@ func TestWorkerFramesEndTheRun(t *testing.T) {
 
 			pipe := pipeline.New(newUpstreamOnce(tt.send()))
 			task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+				Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				ReachedDownstreamFilter: pipeline.AnyFrame,
 			})
 			event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -167,6 +168,7 @@ func TestCancelWorkerFrameCarriesReason(t *testing.T) {
 
 		pipe := pipeline.New(newUpstreamOnce(cancel))
 		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -234,6 +236,7 @@ func TestFlushProbeRoundTrip(t *testing.T) {
 		var startOnce, firstOnce sync.Once
 		pipe := pipeline.New(newPacedEcho())
 		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -288,6 +291,7 @@ func TestFlushProbeMakesTheTripTwice(t *testing.T) {
 		var once sync.Once
 		spy := newFlushSpy()
 		task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -329,6 +333,7 @@ func TestFlushWaitsForWorkStartedAtTheTurnaround(t *testing.T) {
 		// through rather than what has been reported.
 		rec := newTextRecorder()
 		task := pipeline.NewWorker(pipeline.New(newTurnaround(), rec), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -458,6 +463,7 @@ func TestFlushWaitsForFramesAlreadyQueued(t *testing.T) {
 		rec := newTextRecorder()
 		task := pipeline.NewWorker(
 			pipeline.New(newHoldText(150*time.Millisecond), rec), pipeline.WorkerConfig{
+				Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				ReachedDownstreamFilter: pipeline.AnyFrame,
 			})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -513,7 +519,9 @@ func (p *holdText) ProcessFrame(ctx context.Context, f frames.Frame, dir process
 func TestFlushHonorsContext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pipe := pipeline.New(newEcho())
-		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipe, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		done := runTask(t, task)
 
@@ -563,6 +571,7 @@ func TestCancelBeforeStartReachesSink(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		blocker := newStartBlocker()
 		task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			CancelTimeout: 100 * time.Millisecond,
 		})
 
@@ -621,6 +630,7 @@ func TestCancelTimesOutOnASwallowedFrame(t *testing.T) {
 			finished frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newCancelSwallower()), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			CancelTimeout: 100 * time.Millisecond,
 		})
 		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
@@ -658,7 +668,9 @@ func TestPipelineFinishedReportsTheEndFrame(t *testing.T) {
 			mu    sync.Mutex
 			calls []frames.Frame
 		)
-		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		event.On(&task.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {
 			mu.Lock()
 			calls = append(calls, f)
@@ -729,7 +741,9 @@ func TestStopFrameLeavesTheProcessorsUp(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			counter := newCleanupCounter()
-			task := pipeline.NewWorker(pipeline.New(counter), pipeline.WorkerConfig{})
+			task := pipeline.NewWorker(pipeline.New(counter), pipeline.WorkerConfig{
+				Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			})
 
 			done := runTask(t, task)
 			task.QueueFrame(tt.end())
@@ -751,6 +765,7 @@ func TestCancelFromOnPipelineStarted(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			rec := newFrameRecorder()
 			w := pipeline.NewWorker(pipeline.New(rec), pipeline.WorkerConfig{
+				Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				CancelTimeout: time.Second,
 			})
 
@@ -851,6 +866,7 @@ func TestCancelingTheContextShutsThePipelineDown(t *testing.T) {
 		startedCh := make(chan struct{})
 		var once sync.Once
 		task := pipeline.NewWorker(pipeline.New(rec), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			CancelTimeout: time.Second,
 		})
 		// Canceled once the pipeline has started: the StartFrame reaching the sink

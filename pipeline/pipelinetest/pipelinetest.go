@@ -137,7 +137,8 @@ type Options struct {
 	IgnoreStart *bool
 	// Observers watch the pipeline.
 	Observers []processor.Observer
-	// PipelineParams are the pipeline's parameters; nil uses the defaults.
+	// PipelineParams are the pipeline's parameters; nil uses the defaults with
+	// metrics and usage metrics off.
 	PipelineParams *pipeline.Params
 	// SendEndFrame sends an EndFrame after FramesToSend, which ends the run,
 	// and leaves it out of the downstream frames; nil defaults to true.
@@ -164,7 +165,8 @@ func RunTest(tb testing.TB, p processor.Processor, opts Options) (down, up []fra
 	tb.Helper()
 	ignoreStart := opts.IgnoreStart == nil || *opts.IgnoreStart
 	sendEndFrame := opts.SendEndFrame == nil || *opts.SendEndFrame
-	var params pipeline.Params
+	// Metrics frames would land among the frames a test checks.
+	params := pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}
 	if opts.PipelineParams != nil {
 		params = *opts.PipelineParams
 	}

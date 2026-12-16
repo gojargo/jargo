@@ -114,7 +114,8 @@ func TestLLMSettingsUpdateRelabelsTheModel(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableUsageMetrics: true,
+				EnableMetrics:      new(false),
+				EnableUsageMetrics: new(true),
 			},
 		})
 		var reportedMu sync.Mutex

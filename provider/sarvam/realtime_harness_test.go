@@ -273,8 +273,12 @@ func rtRun(t *testing.T, svc *stt.StreamService, rate int, d time.Duration, inje
 	var mu sync.Mutex
 	var res rtResult
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		IdleTimeout:             -1,
-		Params:                  pipeline.Params{EnableUsageMetrics: true, AudioInSampleRate: rate},
+		IdleTimeout: -1,
+		Params: pipeline.Params{
+			EnableMetrics:      new(false),
+			EnableUsageMetrics: new(true),
+			AudioInSampleRate:  rate,
+		},
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

@@ -18,7 +18,9 @@ import (
 // startFakeOutput runs o in a task and returns the task plus a stop.
 func startFakeOutput(t *testing.T, o *fakeOutput) (*pipeline.Worker, func()) {
 	t.Helper()
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
@@ -254,7 +256,9 @@ func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
 		params.AudioOutSampleRate = 16000
 		o := &pacedDTMFOutput{}
 		o.BaseOutput = transport.NewBaseOutput("PacedOutput", params, o)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		defer func() {
@@ -292,7 +296,9 @@ func TestUrgentDTMFIsNotWrittenOverQueuedAudio(t *testing.T) {
 // startFakeOutput2 runs a native-DTMF output in a task.
 func startFakeOutput2(t *testing.T, o *nativeDTMFOutput) (*pipeline.Worker, func()) {
 	t.Helper()
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {

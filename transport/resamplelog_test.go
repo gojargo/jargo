@@ -46,6 +46,7 @@ func TestBaseOutputATurnWithoutAudioWritesNothing(t *testing.T) {
 
 		o := newFakeOutput(params)
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter:   pipeline.AnyFrame,
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})

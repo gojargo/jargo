@@ -59,6 +59,7 @@ func runThroughThree(t *testing.T, observers ...processor.Observer) []string {
 	}
 	off := false
 	w := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
+		Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		IdleTimeout: -1,
 		EnableRTVI:  &off,
 		Observers:   observers,

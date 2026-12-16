@@ -44,7 +44,7 @@ func run(t *testing.T, svc *stt.StreamService, d time.Duration, inject ...inject
 	var res result
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		IdleTimeout:             -1,
-		Params:                  pipeline.Params{EnableUsageMetrics: true},
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(true)},
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

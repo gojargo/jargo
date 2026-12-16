@@ -87,7 +87,9 @@ func TestAssistantReportsTheTurnItWrote(t *testing.T) {
 		pair := aggregators.New(convo)
 		log := watchAssistant(pair.Assistant())
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -125,7 +127,9 @@ func TestAssistantReportsAnInterruptedTurn(t *testing.T) {
 		pair := aggregators.New(convo)
 		log := watchAssistant(pair.Assistant())
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -163,6 +167,7 @@ func TestAssistantAnnouncesTheTurnToThePipeline(t *testing.T) {
 
 		seen := make(chan frames.Frame, 64)
 		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -205,6 +210,7 @@ func TestAssistantStampsTheMessageItWrote(t *testing.T) {
 
 		seen := make(chan frames.Frame, 64)
 		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -264,7 +270,9 @@ func TestUserReportsTheTurnItCollected(t *testing.T) {
 				log.mu.Unlock()
 			})
 
-		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -339,7 +347,9 @@ func assistantTurnsFor(t *testing.T, in ...frames.Frame) ([]aggregators.Assistan
 	pair := aggregators.New(convo)
 	log := watchAssistant(pair.Assistant())
 
-	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	task.QueueFrames(in)
@@ -431,7 +441,9 @@ func TestAssistantRecordsAThought(t *testing.T) {
 				mu.Unlock()
 			})
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -473,7 +485,9 @@ func TestAThoughtRoundTripsToAnthropic(t *testing.T) {
 		convo.AddUserMessage("Is there tea?")
 		pair := aggregators.New(convo)
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -522,7 +536,9 @@ func TestAThoughtIsNotSpoken(t *testing.T) {
 		pair := aggregators.New(convo)
 		log := watchAssistant(pair.Assistant())
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -562,6 +578,7 @@ func TestUserAnnouncesTheTurnToThePipeline(t *testing.T) {
 		var mu sync.Mutex
 		var down, up []frames.Frame
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			ReachedUpstreamFilter:   pipeline.AnyFrame,
 		})

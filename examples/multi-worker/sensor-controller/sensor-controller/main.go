@@ -381,11 +381,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	)
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
-		Name: "voice-agent",
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
+		Name:                    "voice-agent",
 		IdleTimeout:             args.Base().PipelineIdleTimeout,
 		ProcessorUnusablePolicy: pipeline.UnusableEnd,
 	})

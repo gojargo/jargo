@@ -778,8 +778,11 @@ func configOf(w *llmworker.Worker) reflect.Value {
 // metricsOf reads whether a worker's pipeline reports metrics and usage.
 func metricsOf(w *llmworker.Worker) (metrics, usage bool) {
 	params := configOf(w).FieldByName("Params")
-	return params.FieldByName("EnableMetrics").Bool(), params.FieldByName("EnableUsageMetrics").Bool()
+	return onUnlessOff(params.FieldByName("EnableMetrics")), onUnlessOff(params.FieldByName("EnableUsageMetrics"))
 }
+
+// onUnlessOff reads a *bool that defaults to true.
+func onUnlessOff(v reflect.Value) bool { return v.IsNil() || v.Elem().Bool() }
 
 // An LLM worker built with nothing said reports metrics and usage: a worker
 // running a model is where the cost and the latency are.
@@ -810,7 +813,7 @@ func TestAnLLMWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
 func TestTheCallersSettingsReplaceTheLLMWorkersDefaults(t *testing.T) {
 	w := llmworker.New(llmworker.Config{
 		Name: "worker", LLM: newRecordingLLM(),
-		Params:       &pipeline.Params{EnableMetrics: false},
+		Params:       &pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		WorkerConfig: pipeline.WorkerConfig{IdleTimeout: 30 * time.Second},
 	})
 	if metrics, usage := metricsOf(w); metrics || usage {
@@ -842,7 +845,8 @@ func TestAContextWorkerForwardsThePipelineWorkerSettings(t *testing.T) {
 // A context worker hands the caller's parameters on as given.
 func TestAContextWorkerTakesTheCallersParams(t *testing.T) {
 	c := llmworker.NewContext(llmworker.ContextConfig{
-		Name: "worker", LLM: newRecordingLLM(), Params: &pipeline.Params{},
+		Name: "worker", LLM: newRecordingLLM(),
+		Params: &pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 	})
 	if metrics, usage := metricsOf(c.Worker); metrics || usage {
 		t.Errorf("metrics = %v, usage = %v, want the caller's settings with both off", metrics, usage)

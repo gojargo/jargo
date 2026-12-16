@@ -378,7 +378,7 @@ func TestHTTPSTTPipelineEmitsAFinalizedTranscription(t *testing.T) {
 	var mu sync.Mutex
 	var down []frames.Frame
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
-		IdleTimeout: -1, Params: pipeline.Params{EnableUsageMetrics: true},
+		IdleTimeout: -1, Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(true)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {

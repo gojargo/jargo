@@ -427,6 +427,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   WebSocket server and client push each one in order. `wsserver.OneFrame`
   wraps a call that yields at most one frame:
   `return wsserver.OneFrame(s.deserializeMedia(message))`.
+- **Breaking:** `pipeline.Params.EnableMetrics` and `EnableUsageMetrics` are
+  now `*bool` and default to on, so pipelines report time-to-first-byte,
+  processing and usage metrics (LLM tokens, TTS characters) without opting
+  in, and `MetricsFrame`s flow through them. Pass `new(false)` for the
+  previous behaviour, and read the resolved values with
+  `Params.MetricsEnabled` and `Params.UsageMetricsEnabled`.
+  `pipelinetest.RunTest` keeps both off when it is given no pipeline params,
+  and the examples no longer turn them on.
 
 ### Fixed
 

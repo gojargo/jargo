@@ -68,7 +68,7 @@ func startUsageRunTraced(t *testing.T, usage, tracing bool) *usageRun {
 	r.task = pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		EnableTracing:           tracing,
-		Params:                  pipeline.Params{EnableUsageMetrics: usage},
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(usage)},
 	})
 	event.On(&r.task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		r.mu.Lock()

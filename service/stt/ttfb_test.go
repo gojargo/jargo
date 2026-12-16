@@ -59,7 +59,8 @@ func newMeasuredTask(svc processor.Processor, w *ttfbWatcher) *pipeline.Worker {
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics:           true,
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
 			SendInitialEmptyMetrics: &no,
 		},
 	})
@@ -172,7 +173,8 @@ func TestStreamServiceReportsNoProcessingTime(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableMetrics:           true,
+				EnableUsageMetrics:      new(false),
+				EnableMetrics:           new(true),
 				SendInitialEmptyMetrics: &no,
 			},
 		})
@@ -251,7 +253,8 @@ func TestStreamServiceReportsOnlyTheInitialTTFBWhenAsked(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableMetrics:           true,
+				EnableUsageMetrics:      new(false),
+				EnableMetrics:           new(true),
 				SendInitialEmptyMetrics: &no,
 				ReportOnlyInitialTTFB:   true,
 			},

@@ -25,6 +25,7 @@ func runPair(t *testing.T, ps ...processor.Processor) (*pipeline.Worker, chan fr
 	t.Helper()
 	seen := make(chan frames.Frame, 64)
 	task := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

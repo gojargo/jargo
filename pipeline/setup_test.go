@@ -93,7 +93,9 @@ func TestSetupFailuresAreReported(t *testing.T) {
 		second := newFailingSetup("Second", errSecondSetup)
 		watcher := newErrorWatcher()
 
-		task := pipeline.NewWorker(pipeline.New(watcher, first, second), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(watcher, first, second), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		done := runTask(t, task)
 		task.QueueFrame(frames.NewEndFrame())
 		waitDoneWithin(t, done, 5*time.Second)
@@ -200,6 +202,7 @@ func TestSetupNeverFinishes(t *testing.T) {
 		blocker := newSetupBlocker()
 
 		task := pipeline.NewWorker(pipeline.New(blocker), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			SetupTimeout:  100 * time.Millisecond,
 			CancelTimeout: 100 * time.Millisecond,
 		})
@@ -233,6 +236,7 @@ func TestSetupTimeoutStillCleansTheRestUp(t *testing.T) {
 		task := pipeline.NewWorker(
 			pipeline.New(newCleanupFailer(), blocker, recorder),
 			pipeline.WorkerConfig{
+				Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				SetupTimeout:  100 * time.Millisecond,
 				CancelTimeout: 100 * time.Millisecond,
 			},
@@ -280,6 +284,7 @@ func TestStartFrameNeverReachesSink(t *testing.T) {
 		holder := newStartHolder()
 
 		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			StartTimeout:  100 * time.Millisecond,
 			CancelTimeout: 100 * time.Millisecond,
 		})
@@ -318,6 +323,7 @@ func TestFlushBeforeAStartThatNeverComesGivesUp(t *testing.T) {
 		holder := newStartHolder()
 
 		task := pipeline.NewWorker(pipeline.New(holder), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			StartTimeout:  100 * time.Millisecond,
 			CancelTimeout: 100 * time.Millisecond,
 		})
@@ -392,8 +398,8 @@ func TestSetupCarriesThePipelineConfiguration(t *testing.T) {
 			Params: pipeline.Params{
 				AudioInSampleRate:       8000,
 				AudioOutSampleRate:      48000,
-				EnableMetrics:           true,
-				EnableUsageMetrics:      true,
+				EnableMetrics:           new(true),
+				EnableUsageMetrics:      new(true),
 				ReportOnlyInitialTTFB:   true,
 				SendInitialEmptyMetrics: &noInitial,
 			},
@@ -442,7 +448,10 @@ func TestTheStartFrameCarriesTheTracingConfiguration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, traced := range []bool{false, true} {
 			spy := newConfigSpy()
-			task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{EnableTracing: traced})
+			task := pipeline.NewWorker(pipeline.New(spy), pipeline.WorkerConfig{
+				Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+				EnableTracing: traced,
+			})
 
 			done := runTask(t, task)
 			task.QueueFrame(frames.NewEndFrame())

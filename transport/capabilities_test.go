@@ -30,7 +30,7 @@ func TestCapabilitiesAreDerivedFromTransportParams(t *testing.T) {
 
 		want := capabilities.BotCapabilities{
 			AudioIn: new(true), AudioOut: new(true), VideoIn: new(false), ScreenIn: new(false),
-			VideoOut: new(false), Metrics: new(false),
+			VideoOut: new(false), Metrics: new(true),
 		}
 		if got := worker.Capabilities(); !reflect.DeepEqual(got, want) {
 			t.Errorf("capabilities %+v, want %+v", got, want)
@@ -41,10 +41,13 @@ func TestCapabilitiesAreDerivedFromTransportParams(t *testing.T) {
 func TestCapabilitiesReportMetricsFromThePipelineParams(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		in, out := capsTransport(false, false)
-		worker := workerOf(t, pipeline.WorkerConfig{Params: pipeline.Params{EnableMetrics: true}}, in, out)
+		worker := workerOf(t, pipeline.WorkerConfig{Params: pipeline.Params{
+			EnableUsageMetrics: new(false),
+			EnableMetrics:      new(false),
+		}}, in, out)
 
-		if m := worker.Capabilities().Metrics; m == nil || !*m {
-			t.Errorf("metrics = %v, want true", m)
+		if m := worker.Capabilities().Metrics; m == nil || *m {
+			t.Errorf("metrics = %v, want false", m)
 		}
 	})
 }
@@ -66,7 +69,7 @@ func TestCapabilitiesOfTransportsNestedInAParallelPipeline(t *testing.T) {
 
 func TestNoTransportLeavesMediaUnnew(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		want := capabilities.BotCapabilities{Metrics: new(false)}
+		want := capabilities.BotCapabilities{Metrics: new(true)}
 		if got := workerOf(t, pipeline.WorkerConfig{}).Capabilities(); !reflect.DeepEqual(got, want) {
 			t.Errorf("capabilities %+v, want %+v", got, want)
 		}

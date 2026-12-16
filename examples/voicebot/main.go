@@ -223,8 +223,6 @@ func runBot(conn *rtc.Connection, v *viper.Viper) {
 			AudioOutSampleRate: opus.SampleRate,
 			// Emit per-turn metrics (TTFB, processing, tokens, characters) in-band so
 			// the RTVI client sees live latency.
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
 		},
 	})
 

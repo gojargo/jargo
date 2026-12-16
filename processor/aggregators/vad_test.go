@@ -69,6 +69,7 @@ func TestAggregatorDetectsSpeechItself(t *testing.T) {
 
 		seen := make(chan frames.Frame, 64)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -112,6 +113,7 @@ func TestDetectedSpeechIsBroadcastAsSiblings(t *testing.T) {
 		var mu sync.Mutex
 		var down, up []frames.Frame
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			ReachedUpstreamFilter:   pipeline.AnyFrame,
 		})
@@ -191,7 +193,9 @@ func TestDetectedSpeechDrivesTheTurn(t *testing.T) {
 				}
 			})
 
-		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -225,6 +229,7 @@ func TestMutedAudioNeverReachesTheDetector(t *testing.T) {
 
 		seen := make(chan frames.Frame, 64)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -291,6 +296,7 @@ func TestUserAudioIsDetectedAndMuted(t *testing.T) {
 
 		seen := make(chan frames.Frame, 64)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

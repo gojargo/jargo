@@ -155,7 +155,9 @@ func TestStartFrameNotHeldByUnrelatedSetup(t *testing.T) {
 		input := newStartRecorder(t0, 0)
 		stt := newStartRecorder(t0, sttSetup)
 		llm := newStartRecorder(t0, llmSetup)
-		w := pipeline.NewWorker(pipeline.New(input, stt, llm), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(input, stt, llm), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		startedAt := onStarted(w, t0)
 
 		runStartupToEnd(t, w)
@@ -189,7 +191,9 @@ func TestStartFrameNotHeldBySlowParallelBranch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := pipeline.NewWorker(pipeline.New(first, par), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(first, par), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		runStartupToEnd(t, w)
 
@@ -209,7 +213,9 @@ func TestStartFrameNotHeldBySlowNestedProcessor(t *testing.T) {
 		first := newStartRecorder(t0, 0)
 		innerFast := newStartRecorder(t0, 100*time.Millisecond)
 		innerSlow := newStartRecorder(t0, time.Second)
-		w := pipeline.NewWorker(pipeline.New(first, pipeline.New(innerFast, innerSlow)), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(first, pipeline.New(innerFast, innerSlow)), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		runStartupToEnd(t, w)
 
@@ -233,7 +239,9 @@ func TestFailedSetupStillStarts(t *testing.T) {
 		failing := newStartRecorder(t0, 100*time.Millisecond)
 		failing.failSetup = true
 		after := newStartRecorder(t0, 0)
-		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), failing, after), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), failing, after), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		startedAt := onStarted(w, t0)
 
 		runStartupToEnd(t, w)
@@ -252,6 +260,7 @@ func TestStartTimeoutCountsFromSetupDone(t *testing.T) {
 		t0 := time.Now()
 		llm := newStartRecorder(t0, 500*time.Millisecond)
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			StartTimeout: 200 * time.Millisecond,
 			SetupTimeout: 5 * time.Second,
 		})
@@ -291,7 +300,10 @@ func TestCancelWhileSettingUp(t *testing.T) {
 		t0 := time.Now()
 		first := newStartRecorder(t0, 0)
 		slow := newStartRecorder(t0, 30*time.Second)
-		w := pipeline.NewWorker(pipeline.New(first, slow), pipeline.WorkerConfig{CancelTimeout: time.Second})
+		w := pipeline.NewWorker(pipeline.New(first, slow), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			CancelTimeout: time.Second,
+		})
 
 		done := runTask(t, w)
 		time.Sleep(200 * time.Millisecond)
@@ -324,7 +336,9 @@ func TestCancelWhileSettingUp(t *testing.T) {
 func TestCancelAtAnyPointOfStartingFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for wait := range 25 {
-			w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{})
+			w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
+				Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			})
 			done := runTask(t, w)
 			time.Sleep(time.Duration(wait) * 50 * time.Microsecond)
 			w.Cancel(t.Context(), "")
@@ -346,6 +360,7 @@ func TestSetupTimeoutNeverStartsThePipeline(t *testing.T) {
 		blocked := newStartRecorder(t0, 30*time.Second)
 		after := newStartRecorder(t0, 0)
 		w := pipeline.NewWorker(pipeline.New(first, blocked, after), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			SetupTimeout:  200 * time.Millisecond,
 			CancelTimeout: 3 * time.Second,
 		})
@@ -402,7 +417,11 @@ func TestSetupTimeoutBeforeBaseSetup(t *testing.T) {
 		blocked := newStartRecorder(t0, 0)
 		blocked.preSetup = 30 * time.Second
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), blocked, newStartRecorder(t0, 0)),
-			pipeline.WorkerConfig{SetupTimeout: 200 * time.Millisecond, CancelTimeout: 3 * time.Second})
+			pipeline.WorkerConfig{
+				Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+				SetupTimeout:  200 * time.Millisecond,
+				CancelTimeout: 3 * time.Second,
+			})
 		timedOut := onTimeout(w)
 
 		waitDoneWithin(t, runTask(t, w), 5*time.Second)
@@ -426,6 +445,7 @@ func TestIdleTimeoutCountsFromStart(t *testing.T) {
 		t0 := time.Now()
 		llm := newStartRecorder(t0, 500*time.Millisecond)
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), llm), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: 200 * time.Millisecond,
 		})
 		var mu sync.Mutex
@@ -460,7 +480,9 @@ func TestSyncParallelStartsAfterItsBranches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := pipeline.NewWorker(pipeline.New(first, sync, after), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(first, sync, after), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		startedAt := onStarted(w, t0)
 
 		runStartupToEnd(t, w)
@@ -506,7 +528,7 @@ func TestSyncParallelSetUpLateStartsItsBranches(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(t0, 0), &slowSyncParallel{sp}, after),
-			pipeline.WorkerConfig{})
+			pipeline.WorkerConfig{Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}})
 
 		runStartupToEnd(t, w)
 
@@ -520,7 +542,10 @@ func TestSyncParallelSetUpLateStartsItsBranches(t *testing.T) {
 func TestCancelBeforeASetupThatNeverFinishes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		blocked := newStartRecorder(time.Now(), time.Hour)
-		w := pipeline.NewWorker(pipeline.New(blocked), pipeline.WorkerConfig{SetupTimeout: 100 * time.Millisecond})
+		w := pipeline.NewWorker(pipeline.New(blocked), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			SetupTimeout: 100 * time.Millisecond,
+		})
 		timedOut := onTimeout(w)
 
 		w.Cancel(t.Context(), "")
@@ -557,7 +582,9 @@ func TestCancelFromSetup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		canceler := &setupCanceler{}
 		canceler.Base = processor.New("SetupCanceler", canceler)
-		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0), canceler), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0), canceler), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		canceler.worker = w
 		timedOut := onTimeout(w)
 

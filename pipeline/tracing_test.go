@@ -59,6 +59,7 @@ func TestTaskTracesOneConversation(t *testing.T) {
 
 		svc := newSpanning()
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			Params:         pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			EnableTracing:  true,
 			ConversationID: "sess-1",
 			AdditionalSpanAttributes: []attribute.KeyValue{
@@ -131,7 +132,9 @@ func TestTaskWithoutTracing(t *testing.T) {
 		defer otel.SetTracerProvider(prev)
 
 		svc := newSpanning()
-		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		if task.Tracing() != nil {
 			t.Fatal("an untraced task should carry no tracing context")
 		}

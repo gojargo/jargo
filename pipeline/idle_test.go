@@ -37,7 +37,9 @@ func finishedWith(task *pipeline.Worker) func() frames.Frame {
 
 // A StopFrame ending the run is the frame the finished handler is given.
 func TestPipelineFinishedReportsTheStopFrame(t *testing.T) {
-	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	ended := finishedWith(task)
 
 	done := runTask(t, task)
@@ -77,6 +79,7 @@ func TestQuietUserAudioIsNotActivity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const idleTimeout = 200 * time.Millisecond
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:              pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:         idleTimeout,
 			CancelOnIdleTimeout: new(bool),
 		})
@@ -132,6 +135,7 @@ func TestQuietUserAudioIsNotActivity(t *testing.T) {
 func TestIdleTimeoutSkippedWhileHandlerRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:              pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:         50 * time.Millisecond,
 			CancelOnIdleTimeout: new(bool),
 		})
@@ -203,6 +207,7 @@ func TestTheFramesNamedAsActivityHoldTheIdleTimeoutOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const idleTimeout = 200 * time.Millisecond
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:            pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:       idleTimeout,
 			IdleTimeoutFrames: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
@@ -219,6 +224,7 @@ func TestSwallowedFramesStillCountAsActivity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const idleTimeout = 200 * time.Millisecond
 		task := pipeline.NewWorker(pipeline.New(processor.NewFrameFilter("Filter")), pipeline.WorkerConfig{
+			Params:            pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:       idleTimeout,
 			IdleTimeoutFrames: pipeline.FrameTypes(&frames.TextFrame{}),
 		})

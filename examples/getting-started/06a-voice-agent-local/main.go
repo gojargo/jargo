@@ -60,10 +60,6 @@ func run(ctx context.Context) error {
 	)
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
 		ProcessorUnusablePolicy: pipeline.UnusableEnd,
 	})
 

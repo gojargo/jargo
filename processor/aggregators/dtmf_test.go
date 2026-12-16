@@ -20,6 +20,7 @@ func TestAggregatorFlushesOnTerminator(t *testing.T) {
 		got := make(chan string, 1)
 		agg := aggregators.NewDTMFAggregator(aggregators.DTMFAggregatorConfig{Prefix: new("digits: ")})
 		task := pipeline.NewWorker(pipeline.New(agg), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -65,6 +66,7 @@ func runKeys(t *testing.T, cfg aggregators.DTMFAggregatorConfig, end bool, steps
 	t.Helper()
 	r := &dtmfRun{}
 	task := pipeline.NewWorker(pipeline.New(aggregators.NewDTMFAggregator(cfg)), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

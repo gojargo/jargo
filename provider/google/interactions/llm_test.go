@@ -466,7 +466,7 @@ func TestTokenUsage(t *testing.T) {
 		"total_cached_tokens":   2,
 	})}))})
 	down, _ := runContext(t, makeService(api, Config{}), userContext("Hi"),
-		pipeline.Params{EnableMetrics: true, EnableUsageMetrics: true}, nil)
+		pipeline.Params{EnableMetrics: new(true), EnableUsageMetrics: new(true)}, nil)
 
 	var usage []frames.LLMTokenUsage
 	for _, f := range down {

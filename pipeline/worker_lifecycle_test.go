@@ -75,7 +75,9 @@ func awaitClosed(t *testing.T, c <-chan struct{}, what string) {
 func TestWorkerStartedAtUnsetBeforeItRuns(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, _ := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		if got := w.StartedAt(); got != 0 {
 			t.Errorf("started at = %v before the pipeline runs, want zero", got)
 		}
@@ -85,7 +87,9 @@ func TestWorkerStartedAtUnsetBeforeItRuns(t *testing.T) {
 func TestWorkerIsReadyOncePipelineStarts(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, _ := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		started := make(chan struct{})
 		event.On(w.Events(), pipeline.EventPipelineStarted,
@@ -106,7 +110,9 @@ func TestWorkerIsReadyOncePipelineStarts(t *testing.T) {
 func TestWorkerActiveByDefaultAndFiresActivated(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, _ := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		activated := make(chan struct{})
 		w.Add(workers.EventActivated, func(context.Context, any, ...any) { close(activated) })
@@ -126,7 +132,10 @@ func TestWorkerActivatedOverTheBus(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		inactive := false
-		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{Active: &inactive})
+		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Active: &inactive,
+		})
 
 		activated := make(chan map[string]any, 1)
 		w.Add(workers.EventActivated, func(_ context.Context, _ any, args ...any) {
@@ -172,7 +181,9 @@ func TestWorkerActivatedOverTheBus(t *testing.T) {
 func TestWorkerEndMessageEndsThePipeline(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		finished := make(chan frames.Frame, 1)
 		event.On(w.Events(), pipeline.EventPipelineFinished,
@@ -202,7 +213,9 @@ func TestWorkerEndMessageEndsThePipeline(t *testing.T) {
 func TestWorkerCancelMessageCancelsThePipeline(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		done := runWorker(t, w)
 
@@ -222,6 +235,7 @@ func TestWorkerSpeakMessageBecomesAFrame(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TTSSpeakFrame{}),
 		})
 
@@ -262,6 +276,7 @@ func TestWorkerSpeakMessageWorksWithoutRTVI(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			EnableRTVI:              new(false),
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TTSSpeakFrame{}),
 		})
@@ -304,6 +319,7 @@ func TestWorkerSpeakMessageJoinsTheContextByDefault(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TTSSpeakFrame{}),
 		})
 		spoken := make(chan *frames.TTSSpeakFrame, 2)
@@ -340,6 +356,7 @@ func TestWorkerIgnoresASpeakMessageForAnotherWorker(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, msgBus := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TTSSpeakFrame{}),
 		})
 
@@ -372,7 +389,9 @@ func TestWorkerIgnoresASpeakMessageForAnotherWorker(t *testing.T) {
 func TestWorkerHandsOffToItself(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w, _ := newSessionWorker(t, pipeline.WorkerConfig{})
+		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		activations := make(chan struct{}, 4)
 		w.Add(workers.EventActivated, func(context.Context, any, ...any) { activations <- struct{}{} })
@@ -406,6 +425,7 @@ func TestWorkerQueueFrameReachesThePipeline(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
 
@@ -437,6 +457,7 @@ func TestWorkerQueueFramesReachThePipelineInOrder(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		w, _ := newSessionWorker(t, pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
 
@@ -473,6 +494,7 @@ func TestWorkerRunsUnderARunner(t *testing.T) {
 		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
 
 		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Name:        "test",
 			IdleTimeout: -1,
 		})
@@ -512,7 +534,10 @@ var _ processor.Processor = (*echo)(nil)
 func TestUnnamedPipelineWorkerIsNamedAfterItsKind(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{IdleTimeout: -1})
+		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			IdleTimeout: -1,
+		})
 		if !strings.HasPrefix(w.Name(), "PipelineWorker#") {
 			t.Errorf("name = %q, want PipelineWorker#<n>", w.Name())
 		}
@@ -520,6 +545,7 @@ func TestUnnamedPipelineWorkerIsNamedAfterItsKind(t *testing.T) {
 		// only how it moves from one worker to the next is checked.
 		number := func() int {
 			typed := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+				Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				IdleTimeout: -1, TypeName: "TestPipelineWorkerKind",
 			})
 			suffix, found := strings.CutPrefix(typed.Name(), "TestPipelineWorkerKind#")

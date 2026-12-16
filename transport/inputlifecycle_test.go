@@ -77,7 +77,10 @@ func runLifecycle(t *testing.T, in *lifecycleInput, cancel bool) []string {
 		mu   sync.Mutex
 		errs []string
 	)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{ReachedUpstreamFilter: pipeline.AnyFrame})
+	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+		Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		ReachedUpstreamFilter: pipeline.AnyFrame,
+	})
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
 		if fr, ok := f.(*frames.ErrorFrame); ok {
 			mu.Lock()

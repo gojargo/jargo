@@ -70,7 +70,7 @@ func TestFluxHTTPTTSRequestsRawPCMFromV2Speak(t *testing.T) {
 
 	// Metrics on: the time to first audio is found by reading the audio as
 	// 16-bit samples.
-	down, up := runAuraPipeline(t, svc.Base, pipeline.Params{EnableMetrics: true},
+	down, up := runAuraPipeline(t, svc.Base, pipeline.Params{EnableUsageMetrics: new(false), EnableMetrics: new(true)},
 		frames.NewTTSSpeakFrame("Hello from Flux."), 300*time.Millisecond)
 
 	if errs := framesOf[*frames.ErrorFrame](append(down, up...)); len(errs) != 0 {

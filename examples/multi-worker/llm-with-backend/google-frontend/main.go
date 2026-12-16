@@ -115,10 +115,6 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
 		Name: "frontend",
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
 		// The backend's calls are reported to the client with their names,
 		// arguments and results, so a UI can show what the backend is doing. The
 		// handoff itself is hidden, so those calls show at top level, as they do

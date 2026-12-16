@@ -19,6 +19,7 @@ func TestMetricsFrameBecomesMetricsMessage(t *testing.T) {
 		out := make(chan rtvi.Message, 8)
 		rtviProc := rtvi.NewProcessor()
 		task := pipeline.NewWorker(pipeline.New(rtviProc), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			// Events are reported by the observer; the processor only carries them.
 			Observers:               []processor.Observer{rtvi.NewObserver(rtviProc)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,

@@ -34,7 +34,10 @@ func TestAFatalErrorCancelsWithItsReason(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &fatalOnText{}
 		p.Base = processor.New("ErrorProcessor", p)
-		w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{IdleTimeout: -1})
+		w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			IdleTimeout: -1,
+		})
 		var mu sync.Mutex
 		var finished frames.Frame
 		event.On(&w.Registry, pipeline.EventPipelineFinished, func(_ context.Context, f frames.Frame) {

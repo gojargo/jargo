@@ -75,6 +75,7 @@ func unusableRun(
 ) (unusable []*frames.ErrorFrame, finished []frames.Frame) {
 	t.Helper()
 	worker := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ProcessorUnusablePolicy: policy,
 	})
 
@@ -243,6 +244,7 @@ func TestEachProcessorIsActedOnSeparately(t *testing.T) {
 func runActedOn(t *testing.T, feed []frames.Frame, ps ...processor.Processor) *pipeline.Worker {
 	t.Helper()
 	worker := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ProcessorUnusablePolicy: pipeline.UnusableContinue,
 	})
 	runPastErrors(t, worker, feed, countText(feed)*len(ps))

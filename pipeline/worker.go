@@ -73,11 +73,12 @@ type Params struct {
 	// TTS service performs among the core ones, with no guidance. Part of
 	// expressive conversation (alpha).
 	ExpressionPolicy *expressive.ExpressionPolicy
-	// EnableMetrics enables performance-metrics collection across the pipeline.
-	EnableMetrics bool
-	// EnableUsageMetrics enables usage-metrics collection (e.g. LLM token usage)
-	// across the pipeline.
-	EnableUsageMetrics bool
+	// EnableMetrics enables time-to-first-byte and processing metrics across
+	// the pipeline; nil defaults to true.
+	EnableMetrics *bool
+	// EnableUsageMetrics enables usage metrics, such as LLM tokens and TTS
+	// characters, across the pipeline; nil defaults to true.
+	EnableUsageMetrics *bool
 	// StartMetadata is carried on the StartFrame, where every processor sees it
 	// at setup. It is for the values a whole session is stamped with, a call id
 	// or a tenant say, that a processor or an observer needs and the framework
@@ -85,12 +86,12 @@ type Params struct {
 	StartMetadata map[string]any
 	// ReportOnlyInitialTTFB reports each service's first time-to-first-byte and
 	// no more, for a consumer who wants the figure the call opened with rather
-	// than one per turn. It only applies when EnableMetrics is set.
+	// than one per turn. It only applies with metrics on.
 	ReportOnlyInitialTTFB bool
 	// SendInitialEmptyMetrics sends a zeroed MetricsFrame for every processor
 	// that reports metrics once the pipeline is ready, so a consumer knows which
 	// processors to expect metrics from before any have been measured; nil
-	// defaults to true. It only applies when EnableMetrics is set.
+	// defaults to true. It only applies with metrics on.
 	SendInitialEmptyMetrics *bool
 	// EnableHeartbeats sends a heartbeat through the pipeline at a fixed
 	// interval and reports when one stops coming out the far end, which is how a
@@ -1174,8 +1175,8 @@ func (t *Worker) newStartFrame() *frames.StartFrame {
 	start := frames.NewStartFrame()
 	start.AudioInSampleRate = t.params.AudioInSampleRate
 	start.AudioOutSampleRate = t.params.AudioOutSampleRate
-	start.EnableMetrics = t.params.EnableMetrics
-	start.EnableUsageMetrics = t.params.EnableUsageMetrics
+	start.EnableMetrics = t.params.MetricsEnabled()
+	start.EnableUsageMetrics = t.params.UsageMetricsEnabled()
 	start.ReportOnlyInitialTTFB = t.params.ReportOnlyInitialTTFB
 	start.EnableTracing = t.cfg.EnableTracing //nolint:staticcheck // kept filled until the field is removed
 	if t.tracing != nil {
@@ -1357,8 +1358,8 @@ func (t *Worker) setup(ctx, pipeCtx context.Context) error {
 		Clock:                        t.clk,
 		EnableExpressiveConversation: t.params.EnableExpressiveConversation,
 		ExpressionPolicy:             t.params.ExpressionPolicy,
-		EnableMetrics:                t.params.EnableMetrics,
-		EnableUsageMetrics:           t.params.EnableUsageMetrics,
+		EnableMetrics:                t.params.MetricsEnabled(),
+		EnableUsageMetrics:           t.params.UsageMetricsEnabled(),
 		Observers:                    []processor.Observer{t.observerProxy},
 		ReportOnlyInitialTTFB:        t.params.ReportOnlyInitialTTFB,
 		Tracing:                      t.tracing,
@@ -1604,7 +1605,7 @@ func (t *Worker) processPushQueue(ctx context.Context) {
 	if running {
 		t.maybeStartIdleTask(ctx)
 	}
-	if running && t.params.EnableMetrics && boolOrTrue(t.params.SendInitialEmptyMetrics) {
+	if running && t.params.MetricsEnabled() && boolOrTrue(t.params.SendInitialEmptyMetrics) {
 		_ = t.pipeline.QueueFrame(ctx, t.initialMetricsFrame(), processor.Downstream)
 	}
 
@@ -1679,6 +1680,14 @@ func boolOrDefault(p *bool, def bool) bool {
 	}
 	return *p
 }
+
+// MetricsEnabled reports whether the pipeline reports time-to-first-byte and
+// processing metrics: EnableMetrics, true when it is nil.
+func (p Params) MetricsEnabled() bool { return boolOrTrue(p.EnableMetrics) }
+
+// UsageMetricsEnabled reports whether the pipeline reports usage metrics:
+// EnableUsageMetrics, true when it is nil.
+func (p Params) UsageMetricsEnabled() bool { return boolOrTrue(p.EnableUsageMetrics) }
 
 // boolOrTrue returns *p, or true when p is nil, which is the default every
 // optional flag in the configuration takes.
@@ -1979,7 +1988,7 @@ func (t *Worker) answerClientReady() {
 // field no transport reports is nil (unknown). RTVI sends this to the client in
 // bot-ready.
 func (t *Worker) Capabilities() capabilities.BotCapabilities {
-	derived := capabilities.BotCapabilities{Metrics: new(t.params.EnableMetrics)}
+	derived := capabilities.BotCapabilities{Metrics: new(t.params.MetricsEnabled())}
 	walkProcessors(t.pipeline, func(p processor.Processor) {
 		if r, ok := p.(capabilityReporter); ok {
 			derived = derived.Combine(r.Capabilities())

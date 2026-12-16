@@ -46,7 +46,8 @@ func TestEmitsTimingMetricsWhenEnabled(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableMetrics:           true,
+				EnableUsageMetrics:      new(false),
+				EnableMetrics:           new(true),
 				SendInitialEmptyMetrics: &noInitial,
 			},
 		})
@@ -107,6 +108,7 @@ func TestNoMetricsFrameWhenDisabled(t *testing.T) {
 		end := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 			switch f.(type) {
@@ -169,7 +171,8 @@ func timingMetrics(t *testing.T, svc *llm.Base) []frames.MetricsData {
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics:           true,
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
 			SendInitialEmptyMetrics: &noInitial,
 		},
 	})

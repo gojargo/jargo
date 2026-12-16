@@ -27,6 +27,7 @@ func runTest(t *testing.T, svc *tts.Base, send ...frames.Frame) (down, up []fram
 	t.Helper()
 	var mu sync.Mutex
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		// No RTVI, so only what the service pushes reaches the ends.

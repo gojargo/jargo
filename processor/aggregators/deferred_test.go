@@ -29,6 +29,7 @@ func assistantUpstream(t *testing.T, convo *frames.LLMContext) (*pipeline.Worker
 	)
 	pair := aggregators.New(convo)
 	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+		Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedUpstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
@@ -187,6 +188,7 @@ func TestSpeakingFramesTravelOn(t *testing.T) {
 		)
 		pair := aggregators.New(frames.NewLLMContext("system"))
 		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

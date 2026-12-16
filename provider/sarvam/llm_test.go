@@ -182,6 +182,7 @@ func runTurn(t *testing.T, svc *chat.LLMService, convo *frames.LLMContext) []*fr
 	done := make(chan struct{})
 	var once sync.Once
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

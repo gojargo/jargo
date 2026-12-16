@@ -30,6 +30,7 @@ func runnerWorker() (w *pipeline.Worker, ready chan struct{}, ended func() frame
 	var last frames.Frame
 
 	w = pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Name:        "worker",
 		IdleTimeout: -1,
 	})
@@ -163,6 +164,7 @@ func TestRunnerEndsWhenAParentWorkerEndsOnItsOwn(t *testing.T) {
 		childReady := make(chan struct{})
 		var once sync.Once
 		child := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Name:        "child",
 			IdleTimeout: -1,
 		})
@@ -193,6 +195,7 @@ func TestAnIdleTimeoutCancelsTheRunnersOtherWorkers(t *testing.T) {
 		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
 		peer := workers.New(workers.Config{Name: "peer"}, nil)
 		idle := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Name:        "main",
 			IdleTimeout: 200 * time.Millisecond,
 		})
@@ -222,7 +225,8 @@ func TestAPipelineWorkerReachesAPeerThroughItsRunner(t *testing.T) {
 		r := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &noSignals})
 		w, _, _ := runnerWorker()
 		helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
-			Name: "helper", IdleTimeout: -1,
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Name:   "helper", IdleTimeout: -1,
 		})
 		r.AddWorkers(t.Context(), w, helper)
 
@@ -268,10 +272,18 @@ func TestAProcessorReachesAPeerWorker(t *testing.T) {
 		probe.Base = processor.New("Probe", probe)
 		ready := make(chan struct{})
 		var once sync.Once
-		w := pipeline.NewWorker(pipeline.New(probe), pipeline.WorkerConfig{Name: "main", IdleTimeout: -1})
+		w := pipeline.NewWorker(pipeline.New(probe), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Name:        "main",
+			IdleTimeout: -1,
+		})
 		event.On(w.Events(), pipeline.EventPipelineStarted,
 			func(context.Context, *frames.StartFrame) { once.Do(func() { close(ready) }) })
-		helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{Name: "helper", IdleTimeout: -1})
+		helper := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Name:        "helper",
+			IdleTimeout: -1,
+		})
 
 		r.AddWorkers(t.Context(), w, helper)
 		done := make(chan struct{})

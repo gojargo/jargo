@@ -94,7 +94,7 @@ func firstArrived[T frames.Frame](r *arrivals) (time.Time, bool) {
 // everything that reaches the end. stop ends the run.
 func runRecorded(t *testing.T, svc processor.Processor, metrics, usage bool) (*pipeline.Worker, *arrivals, func()) {
 	t.Helper()
-	return runRecordedWith(t, svc, pipeline.Params{EnableMetrics: metrics, EnableUsageMetrics: usage})
+	return runRecordedWith(t, svc, pipeline.Params{EnableMetrics: new(metrics), EnableUsageMetrics: new(usage)})
 }
 
 // runRecordedWith is runRecorded with the pipeline's params given whole. No

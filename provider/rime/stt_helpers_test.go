@@ -221,8 +221,8 @@ func (r *sttRun) start(t *testing.T, downstream ...processor.Processor) {
 	noInitialMetrics := false
 	r.task = pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 		Params: pipeline.Params{
-			EnableMetrics:           true,
-			EnableUsageMetrics:      true,
+			EnableMetrics:           new(true),
+			EnableUsageMetrics:      new(true),
 			SendInitialEmptyMetrics: &noInitialMetrics,
 		},
 		IdleTimeout:           -1,

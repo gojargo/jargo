@@ -75,7 +75,7 @@ The breakdown accounts for the user turn (the silence window, the transcriber
 finalizing, any end-of-turn analyzer), each service's time to first byte, the
 sentence aggregation before synthesis, and any tool calls the reply made. It is
 built from the `MetricsFrame`s the services emit, so it is empty of measurements
-unless `EnableMetrics` is set below.
+when `EnableMetrics` is turned off (see below).
 
 ### What startup cost
 
@@ -189,13 +189,13 @@ the whole session up.
 
 ## Metrics
 
-Enable collection on the task, or nothing is measured:
+Collection is on by default. Turn either kind off on the task:
 
 ```go
 pipeline.WorkerConfig{
 	Params: pipeline.Params{
-	    EnableMetrics:      true,   // TTFB, processing time
-	    EnableUsageMetrics: true,   // tokens, TTS characters, STT audio duration
+	    EnableMetrics:      new(false), // TTFB, processing time
+	    EnableUsageMetrics: new(false), // tokens, TTS characters, STT audio duration
 	},
 }
 ```

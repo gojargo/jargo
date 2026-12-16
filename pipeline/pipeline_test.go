@@ -39,6 +39,7 @@ func TestTaskEchoEndToEnd(t *testing.T) {
 		var mu sync.Mutex
 		var texts []string
 		params := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 		task := pipeline.NewWorker(pipe, params)
@@ -79,7 +80,9 @@ func TestTaskEchoEndToEnd(t *testing.T) {
 
 func TestTaskCancelStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		done := make(chan error, 1)
 		go func() { done <- task.Run(context.Background(), workers.Params{}) }()

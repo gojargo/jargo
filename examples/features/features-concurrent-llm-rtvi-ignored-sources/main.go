@@ -139,10 +139,6 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	rtviParams.IgnoredSources = []processor.Processor{evaluatorLLM}
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
 		RTVIObserverParams:      &rtviParams,
 		IdleTimeout:             args.Base().PipelineIdleTimeout,
 		ProcessorUnusablePolicy: pipeline.UnusableEnd,

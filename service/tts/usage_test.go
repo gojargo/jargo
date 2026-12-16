@@ -116,7 +116,8 @@ func TestTTSUsageStreamingTokensWithExpressionIsReportedOncePerReply(t *testing.
 	synctest.Test(t, func(t *testing.T) {
 		svc := newTestTTS("FakeTTS", &expressiveUsageSynth{}, tts.WithTextAggregationMode(tts.TextAggregationModeToken))
 		w, r, stop := runRecordedWith(t, svc, pipeline.Params{
-			EnableUsageMetrics:           true,
+			EnableMetrics:                new(false),
+			EnableUsageMetrics:           new(true),
 			EnableExpressiveConversation: true,
 		})
 		w.QueueFrame(frames.NewLLMFullResponseStartFrame())

@@ -286,7 +286,7 @@ func usageOf(t *testing.T, input, output, cacheRead, cacheWrite int) []frames.LL
 	svc := newStubbed(srv, Config{Model: "us.anthropic.claude-sonnet-4-20250514-v1:0"})
 	noInitial := false
 	got := runTurnWith(t, svc, helloConvo(),
-		pipeline.Params{EnableUsageMetrics: true, SendInitialEmptyMetrics: &noInitial})
+		pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(true), SendInitialEmptyMetrics: &noInitial})
 	var out []frames.LLMTokenUsage
 	for _, f := range ofType[*frames.MetricsFrame](got) {
 		for _, d := range f.Data {

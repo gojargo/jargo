@@ -148,6 +148,7 @@ func runWriting(t *testing.T, o processor.Processor) *outputRun {
 	t.Helper()
 	run := &outputRun{}
 	run.worker = pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		EnableRTVI:              new(false),
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,

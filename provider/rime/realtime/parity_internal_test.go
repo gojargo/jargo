@@ -200,7 +200,7 @@ func TestUsageOnceForTerminalResponseWithRawDiagnostics(t *testing.T) {
 		t.Run(status, func(t *testing.T) {
 			var raw func() []ResponseEnded
 			h := converse(t, harnessOptions{
-				params: pipeline.Params{EnableMetrics: true, EnableUsageMetrics: true},
+				params: pipeline.Params{EnableMetrics: new(true), EnableUsageMetrics: new(true)},
 				setup:  func(s *LLMService) { raw = observe[ResponseEnded](s) },
 			})
 			ended := len(raw())

@@ -229,11 +229,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	)
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
-		Name: "parallel-debate",
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
+		Name:                    "parallel-debate",
 		IdleTimeout:             args.Base().PipelineIdleTimeout,
 		ProcessorUnusablePolicy: pipeline.UnusableEnd,
 	})

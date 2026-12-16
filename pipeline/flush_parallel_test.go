@@ -79,6 +79,7 @@ func flushThrough(t *testing.T, p processor.Processor, flushes int) []error {
 	up := make(chan struct{})
 	var once sync.Once
 	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -168,6 +169,7 @@ func TestFlushWithProbeReportsItFlushed(t *testing.T) {
 		up := make(chan struct{})
 		var once sync.Once
 		task := pipeline.NewWorker(pipeline.New(processor.NewIdentityFilter("Identity")), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

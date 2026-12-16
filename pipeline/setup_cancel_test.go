@@ -69,6 +69,7 @@ func TestCancelTakesEffectWhileProcessorsAreSettingUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newConnectingService()
 		task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			SetupTimeout:  time.Minute,
 			CancelTimeout: 100 * time.Millisecond,
 		})

@@ -64,7 +64,11 @@ func runMeasured(
 	no := false
 	task = pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &no},
+		Params: pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &no,
+		},
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(ctx context.Context, f frames.Frame) {
 		c.observe(ctx, f)

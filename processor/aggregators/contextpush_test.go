@@ -38,6 +38,7 @@ func newAssistantHarness(t *testing.T, convo *frames.LLMContext) *assistantHarne
 	h := &assistantHarness{}
 	h.assistant = aggregators.New(convo).Assistant()
 	h.task = pipeline.NewWorker(pipeline.New(h.assistant), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

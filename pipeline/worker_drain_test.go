@@ -24,6 +24,7 @@ import (
 func newDrainingWorker(name string) (*pipeline.Worker, *atomic.Int32) {
 	answer := true
 	w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+		Params:           pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Name:             name,
 		IdleTimeout:      -1,
 		HandleFlushFrame: &answer,

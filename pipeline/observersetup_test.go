@@ -78,6 +78,7 @@ func TestObserversAreSetUpBeforeThePipelineReportsToThem(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newSettingUpObserver(false)
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{o},
 		})
 		done := runTask(t, w)
@@ -110,6 +111,7 @@ func TestAnObserverBlockingItsSetupTimesTheSetupOut(t *testing.T) {
 		defer o.release.Set()
 		recorder := newStartRecorder(time.Now(), 0)
 		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers:    []processor.Observer{o},
 			SetupTimeout: 100 * time.Millisecond,
 		})
@@ -147,6 +149,7 @@ func TestAnObserverFailingItsSetupEndsTheRun(t *testing.T) {
 		o.err = errNoSink
 		recorder := newStartRecorder(time.Now(), 0)
 		w := pipeline.NewWorker(pipeline.New(recorder), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{o},
 		})
 
@@ -216,6 +219,7 @@ func TestTheSetupTimeoutIsObservedWhereTheIterationEnds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := &orderedSetupObserver{settingUpObserver: newSettingUpObserver(true)}
 		w := pipeline.NewWorker(pipeline.New(newStartRecorder(time.Now(), 0)), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers:    []processor.Observer{o},
 			SetupTimeout: 10 * time.Millisecond,
 		})

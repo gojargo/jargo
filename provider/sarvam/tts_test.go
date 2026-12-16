@@ -922,6 +922,7 @@ func runPipeline(t *testing.T, b *tts.Base) *run {
 	t.Helper()
 	r := &run{t: t, done: make(chan error, 1)}
 	r.task = pipeline.NewWorker(pipeline.New(b), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 	})

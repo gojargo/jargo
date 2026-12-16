@@ -273,7 +273,9 @@ func runSwitcher(
 	t *testing.T, sw *pipeline.ServiceSwitcher, feed []frames.Frame,
 ) []*frames.ErrorFrame {
 	t.Helper()
-	worker := pipeline.NewWorker(pipeline.New(sw), pipeline.WorkerConfig{})
+	worker := pipeline.NewWorker(pipeline.New(sw), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	var mu sync.Mutex
 	var got []*frames.ErrorFrame
 	event.On(&worker.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
@@ -342,7 +344,9 @@ func TestAnErrorFromAServiceInReserveGoesNoFurther(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		worker := pipeline.NewWorker(pipeline.New(sw), pipeline.WorkerConfig{})
+		worker := pipeline.NewWorker(pipeline.New(sw), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		var mu sync.Mutex
 		var got []*frames.ErrorFrame
 		event.On(&worker.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
@@ -569,7 +573,9 @@ func TestPassthroughErrorDoesNotTriggerFailover(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		worker := pipeline.NewWorker(pipeline.New(sw, newErrorInjector()), pipeline.WorkerConfig{})
+		worker := pipeline.NewWorker(pipeline.New(sw, newErrorInjector()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		errs := make(chan *frames.ErrorFrame, 4)
 		event.On(&worker.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
 			errs <- ef

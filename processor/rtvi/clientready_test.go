@@ -226,7 +226,7 @@ func TestBotReadyCarriesTheWorkersCapabilities(t *testing.T) {
 		}
 		// With no transport in the pipeline, only the metrics are derived.
 		want := caps
-		want.Metrics = new(false)
+		want.Metrics = new(true)
 		if !reflect.DeepEqual(*d.Capabilities, want) {
 			t.Errorf("capabilities = %+v, want %+v", *d.Capabilities, want)
 		}
@@ -243,7 +243,7 @@ func TestBotReadyCarriesTheWorkersCapabilities(t *testing.T) {
 		if err := json.Unmarshal(encoded, &wire); err != nil {
 			t.Fatal(err)
 		}
-		wantWire := map[string]bool{"audio_in": true, "audio_out": true, "video_in": false, "metrics": false}
+		wantWire := map[string]bool{"audio_in": true, "audio_out": true, "video_in": false, "metrics": true}
 		if !reflect.DeepEqual(wire.Data.Capabilities, wantWire) {
 			t.Errorf("wire capabilities = %v, want %v with the unknown left out", wire.Data.Capabilities, wantWire)
 		}

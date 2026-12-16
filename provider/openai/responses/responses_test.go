@@ -327,7 +327,7 @@ func TestFailedResponseReportsItsUsage(t *testing.T) {
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics: true, EnableUsageMetrics: true, SendInitialEmptyMetrics: &noInitial,
+			EnableMetrics: new(true), EnableUsageMetrics: new(true), SendInitialEmptyMetrics: &noInitial,
 		},
 	})
 	jevent.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

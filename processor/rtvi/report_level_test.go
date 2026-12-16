@@ -39,6 +39,7 @@ func observerHarness(t *testing.T, params rtvi.ObserverParams, queue ...frames.F
 	// the frames carrying the bot's output are reported from there rather than
 	// from the service that produced them.
 	task := pipeline.NewWorker(pipeline.New(proc, newPlayback()), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Observers:               []processor.Observer{rtvi.NewObserverWithParams(proc, params)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

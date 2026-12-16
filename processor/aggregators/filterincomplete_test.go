@@ -37,10 +37,12 @@ type pause time.Duration
 // sendAndCollect queues the frames into a pipeline around ps, flushing on a
 // flush and sleeping on a pause, and returns every frame that reached its end.
 // A flush after the user starts speaking lets the interruption it raises go by,
-// since that drops the frames queued behind it.
+// since that drops the frames queued behind it. Metrics are off, so the
+// zeroed MetricsFrame a worker sends at start does not reach the end.
 func sendAndCollect(t *testing.T, ps []processor.Processor, send ...any) []frames.Frame {
 	t.Helper()
-	return sendAndCollectWith(t, pipeline.Params{}, ps, send...)
+	noMetrics := pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}
+	return sendAndCollectWith(t, noMetrics, ps, send...)
 }
 
 // sendAndCollectWith is sendAndCollect in a pipeline told params.

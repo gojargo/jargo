@@ -130,7 +130,10 @@ func join(parts ...script) script {
 // it has played out.
 func runScript(t *testing.T, s script, ps ...processor.Processor) {
 	t.Helper()
-	task := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{IdleTimeout: -1})
+	task := pipeline.NewWorker(pipeline.New(ps...), pipeline.WorkerConfig{
+		Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		IdleTimeout: -1,
+	})
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 	time.Sleep(50 * time.Millisecond)
