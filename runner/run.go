@@ -488,46 +488,153 @@ func (s *server) routes(mux *http.ServeMux) http.Handler {
 	return s.cors(mux)
 }
 
-// cors answers cross-origin requests from the allowed origins, or from any
-// origin when none are configured, with credentials allowed.
+// corsMethods are the methods a preflight allows: every method, as
+// allow_methods=["*"] gives.
+const corsMethods = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY"
+
+// corsPreflightVary is the Vary header of every preflight response.
+const corsPreflightVary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, " +
+	"Access-Control-Request-Private-Network"
+
+// cors is the CORS middleware the runner's routes sit behind, configured to
+// allow the --allowed-origins (any origin when none is given, or when "*" is
+// one of them), any method and any header, with credentials. A preflight is
+// answered here; any other response gets the CORS headers when it starts. A
+// WebSocket handshake passes through untouched.
 func (s *server) cors(next http.Handler) http.Handler {
-	allowAll := len(s.args.AllowedOrigins) == 0
-	allowed := func(origin string) bool {
-		if allowAll {
-			return true
-		}
-		return slices.Contains(s.args.AllowedOrigins, origin)
+	origins := s.args.AllowedOrigins
+	if len(origins) == 0 {
+		origins = []string{"*"}
 	}
+	c := &corsPolicy{origins: origins, allowAll: slices.Contains(origins, "*")}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := r.Header.Get("Origin")
-		if origin == "" {
+		if isWebSocketHandshake(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		h := w.Header()
-		h.Add("Vary", "Origin")
-		preflight := r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != ""
-		if !allowed(origin) {
-			if preflight {
-				http.Error(w, "Disallowed CORS origin", http.StatusBadRequest)
-				return
-			}
-			next.ServeHTTP(w, r)
+		_, hasOrigin := r.Header["Origin"]
+		_, hasMethod := r.Header["Access-Control-Request-Method"]
+		if hasOrigin && r.Method == http.MethodOptions && hasMethod {
+			c.preflight(w, r)
 			return
 		}
-		h.Set("Access-Control-Allow-Origin", origin)
-		h.Set("Access-Control-Allow-Credentials", "true")
-		if preflight {
-			h.Set("Access-Control-Allow-Methods", "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT")
-			if req := r.Header.Get("Access-Control-Request-Headers"); req != "" {
-				h.Set("Access-Control-Allow-Headers", req)
-			}
-			h.Set("Access-Control-Max-Age", "600")
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(&corsWriter{ResponseWriter: w, policy: c, request: r}, r)
 	})
+}
+
+// isWebSocketHandshake reports whether the server takes r for a WebSocket
+// handshake rather than an HTTP request: the last Connection header lists
+// "upgrade" and the last Upgrade header is "websocket", both compared in ASCII
+// lower case.
+func isWebSocketHandshake(r *http.Request) bool {
+	connection := r.Header.Values("Connection")
+	upgrade := r.Header.Values("Upgrade")
+	if len(connection) == 0 || len(upgrade) == 0 {
+		return false
+	}
+	for token := range strings.SplitSeq(connection[len(connection)-1], ",") {
+		if asciiLower(strings.Trim(token, " \t\n\r\v\f")) == "upgrade" {
+			return asciiLower(upgrade[len(upgrade)-1]) == "websocket"
+		}
+	}
+	return false
+}
+
+// asciiLower lowercases the ASCII letters of s, leaving any other byte alone.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// corsPolicy is what the CORS middleware allows.
+type corsPolicy struct {
+	origins  []string
+	allowAll bool
+}
+
+func (c *corsPolicy) allowed(origin string) bool {
+	return c.allowAll || slices.Contains(c.origins, origin)
+}
+
+// preflight answers a preflight request: 200 "OK" when the origin, the
+// method and the private network access it asks for are allowed, else 400
+// naming each failure.
+func (c *corsPolicy) preflight(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Vary", corsPreflightVary)
+	h.Set("Access-Control-Allow-Methods", corsMethods)
+	h.Set("Access-Control-Max-Age", "600")
+	h.Set("Access-Control-Allow-Credentials", "true")
+	var failures []string
+	if origin := r.Header.Get("Origin"); c.allowed(origin) {
+		h.Set("Access-Control-Allow-Origin", origin)
+	} else {
+		failures = append(failures, "origin")
+	}
+	if !slices.Contains(strings.Split(corsMethods, ", "), r.Header.Get("Access-Control-Request-Method")) {
+		failures = append(failures, "method")
+	}
+	if headers, ok := r.Header["Access-Control-Request-Headers"]; ok {
+		h.Set("Access-Control-Allow-Headers", headers[0])
+	}
+	if _, ok := r.Header["Access-Control-Request-Private-Network"]; ok {
+		failures = append(failures, "private-network")
+	}
+	status, body := http.StatusOK, "OK"
+	if len(failures) > 0 {
+		status, body = http.StatusBadRequest, "Disallowed CORS "+strings.Join(failures, ", ")
+	}
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+// corsWriter sets the CORS headers of a response when it starts, over
+// whatever the handler set.
+type corsWriter struct {
+	http.ResponseWriter
+	policy  *corsPolicy
+	request *http.Request
+	started bool
+}
+
+func (w *corsWriter) WriteHeader(status int) {
+	w.start()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *corsWriter) Write(b []byte) (int, error) {
+	w.start()
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *corsWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *corsWriter) start() {
+	if w.started {
+		return
+	}
+	w.started = true
+	h := w.Header()
+	origins, hasOrigin := w.request.Header["Origin"]
+	if hasOrigin {
+		if w.policy.allowAll {
+			h.Set("Access-Control-Allow-Origin", "*")
+		}
+		h.Set("Access-Control-Allow-Credentials", "true")
+	}
+	if hasOrigin && (w.policy.allowAll || w.policy.allowed(origins[0])) {
+		// With credentials allowed, the origin is named rather than "*".
+		h.Set("Access-Control-Allow-Origin", origins[0])
+	}
+	h.Set("Vary", strings.Join(append(h.Values("Vary"), "Origin"), ", "))
 }
 
 // setupFrontendRoutes serves the browser client at /client and sends / there.

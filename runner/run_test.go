@@ -613,24 +613,102 @@ func TestTelephonyWebhookXML(t *testing.T) {
 
 // --- CORS ---
 
+// The CORS middleware answers as the server's does with any method and
+// header allowed, with credentials: the origin is named rather than "*",
+// every response varies on Origin, and a preflight lists each failure.
 func TestCORS(t *testing.T) {
-	preflight := func(url, origin string) (int, http.Header) {
-		req, _ := http.NewRequestWithContext(t.Context(), http.MethodOptions, url+"/start", nil)
-		req.Header.Set("Origin", origin)
-		req.Header.Set("Access-Control-Request-Method", "POST")
-		status, header, _ := send(t, req)
-		return status, header
+	request := func(url, method string, header map[string]string) (int, http.Header, string) {
+		req, _ := http.NewRequestWithContext(t.Context(), method, url+"/start", nil)
+		for k, v := range header {
+			req.Header.Set(k, v)
+		}
+		status, h, body := send(t, req)
+		return status, h, string(body)
 	}
 
 	tr := newTestRunner(t, &Args{})
-	status, header := preflight(tr.srv.URL, "http://localhost:3000")
-	if status != http.StatusOK || header.Get("Access-Control-Allow-Origin") != "http://localhost:3000" {
-		t.Fatalf("preflight = %d %v", status, header)
+	status, h, body := request(tr.srv.URL, http.MethodOptions, map[string]string{
+		"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST",
+		"Access-Control-Request-Headers": "x-custom, content-type",
+	})
+	want := http.Header{
+		"Access-Control-Allow-Origin":      {"http://localhost:3000"},
+		"Access-Control-Allow-Credentials": {"true"},
+		"Access-Control-Allow-Methods":     {"DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY"},
+		"Access-Control-Allow-Headers":     {"x-custom, content-type"},
+		"Access-Control-Max-Age":           {"600"},
+		"Vary": {"Origin, Access-Control-Request-Method, Access-Control-Request-Headers, " +
+			"Access-Control-Request-Private-Network"},
+		"Content-Type":   {"text/plain; charset=utf-8"},
+		"Content-Length": {"2"},
+	}
+	for k, v := range want {
+		if !reflect.DeepEqual(h[k], v) {
+			t.Errorf("preflight %s = %q, want %q", k, h[k], v)
+		}
+	}
+	if status != http.StatusOK || body != "OK" {
+		t.Fatalf("preflight = %d %q", status, body)
+	}
+
+	status, _, body = request(tr.srv.URL, http.MethodOptions, map[string]string{
+		"Origin": "http://localhost:3000", "Access-Control-Request-Method": "post",
+		"Access-Control-Request-Private-Network": "true",
+	})
+	if status != http.StatusBadRequest || body != "Disallowed CORS method, private-network" {
+		t.Fatalf("preflight with a lower-case method and private network = %d %q", status, body)
+	}
+
+	_, h, _ = request(tr.srv.URL, http.MethodPost, map[string]string{"Origin": "http://localhost:3000"})
+	if h.Get("Access-Control-Allow-Origin") != "http://localhost:3000" ||
+		h.Get("Access-Control-Allow-Credentials") != "true" || h.Get("Vary") != "Origin" {
+		t.Fatalf("simple response headers = %v", h)
+	}
+	_, h, _ = request(tr.srv.URL, http.MethodPost, nil)
+	if h.Get("Access-Control-Allow-Origin") != "" || h.Get("Vary") != "Origin" {
+		t.Fatalf("response without an origin = %v, want only Vary: Origin", h)
 	}
 
 	restricted := newTestRunner(t, &Args{AllowedOrigins: []string{"https://app.example.com"}})
-	if status, _ := preflight(restricted.srv.URL, "https://evil.example.com"); status != http.StatusBadRequest {
-		t.Fatalf("preflight from a disallowed origin = %d, want 400", status)
+	status, h, body = request(restricted.srv.URL, http.MethodOptions, map[string]string{
+		"Origin": "https://evil.example.com", "Access-Control-Request-Method": "POST",
+	})
+	if status != http.StatusBadRequest || body != "Disallowed CORS origin" || h.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("preflight from a disallowed origin = %d %q %v", status, body, h)
+	}
+	_, h, _ = request(restricted.srv.URL, http.MethodPost, map[string]string{"Origin": "https://evil.example.com"})
+	if h.Get("Access-Control-Allow-Origin") != "" || h.Get("Access-Control-Allow-Credentials") != "true" ||
+		h.Get("Vary") != "Origin" {
+		t.Fatalf("simple response to a disallowed origin = %v", h)
+	}
+	_, h, _ = request(restricted.srv.URL, http.MethodPost, map[string]string{"Origin": "https://app.example.com"})
+	if h.Get("Access-Control-Allow-Origin") != "https://app.example.com" {
+		t.Fatalf("simple response to an allowed origin = %v", h)
+	}
+}
+
+// A WebSocket handshake is told from an HTTP request as the server tells it:
+// by the last Connection and Upgrade headers, in ASCII lower case.
+func TestIsWebSocketHandshake(t *testing.T) {
+	cases := []struct {
+		connection, upgrade []string
+		want                bool
+	}{
+		{[]string{"Upgrade"}, []string{"websocket"}, true},
+		{[]string{"keep-alive, Upgrade"}, []string{"WebSocket"}, true},
+		{[]string{"keep-alive"}, []string{"websocket"}, false},
+		{[]string{"upgrade", "close"}, []string{"websocket"}, false},
+		{[]string{"upgrade"}, []string{"websocket", "h2c"}, false},
+		{[]string{"upgrade"}, []string{"web\u017focket"}, false},
+		{nil, []string{"websocket"}, false},
+	}
+	for _, tc := range cases {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws", nil)
+		r.Header["Connection"] = tc.connection
+		r.Header["Upgrade"] = tc.upgrade
+		if got := isWebSocketHandshake(r); got != tc.want {
+			t.Errorf("isWebSocketHandshake(%q, %q) = %v, want %v", tc.connection, tc.upgrade, got, tc.want)
+		}
 	}
 }
 
