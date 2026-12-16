@@ -107,9 +107,9 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 
 // DeserializeMessage converts a Vonage message to a frame: a binary message is
 // audio, and a text message is a JSON event. See Deserialize for the events.
-func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+func (s *Serializer) DeserializeMessage(m wsserver.Message) ([]frames.Frame, error) {
 	if m.Binary {
-		return s.deserializeAudio(m.Data)
+		return wsserver.OneFrame(s.deserializeAudio(m.Data))
 	}
 	return s.Deserialize(m.Data)
 }
@@ -122,14 +122,14 @@ func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error
 // with a digit that is not a keypad key, and every other event. It fails with
 // ErrMalformedMessage on a message whose fields are not the shape the connector
 // sends.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var parsed any
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	// A digit sent as a number is read as written, not as a float.
 	decoder.UseNumber()
 	if err := decoder.Decode(&parsed); err != nil || !errors.Is(decoder.Decode(new(any)), io.EOF) {
 		slog.Warn("vonage: failed to parse JSON message", "message", string(data))
-		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
+		return nil, nil //nolint:nilerr // not a message, no frame
 	}
 	message, ok := parsed.(map[string]any)
 	if !ok {
@@ -139,18 +139,18 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	switch event {
 	case "websocket:connected":
 		slog.Debug("vonage: websocket connected", "content_type", message["content-type"])
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	case "websocket:cleared":
 		slog.Debug("vonage: audio buffer cleared")
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	case "websocket:notify":
 		slog.Debug("vonage: notify event", "payload", message["payload"])
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	case "websocket:dtmf":
-		return deserializeDTMF(message)
+		return wsserver.OneFrame(deserializeDTMF(message))
 	default:
 		slog.Debug("vonage: event", "event", event)
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	}
 }
 

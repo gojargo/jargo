@@ -112,28 +112,29 @@ func audioProto(f *frames.OutputAudioRawFrame) *framepb.AudioRawFrame {
 //
 // A frame takes the id and the name it carries on the wire, each when it is
 // not empty.
-func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (*Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var in framepb.Frame
 	if err := proto.Unmarshal(data, &in); err != nil {
 		slog.Error("protobuf: unable to deserialize Protobuf frame", "err", err)
-		return nil, nil //nolint:nilnil // the message is skipped
+		return nil, nil // the message is skipped
 	}
 	switch f := in.GetFrame().(type) {
 	case *framepb.Frame_Text:
-		return withWireIdentity(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId(), f.Text.GetName()), nil
+		return []frames.Frame{withWireIdentity(frames.NewTextFrame(f.Text.GetText()), f.Text.GetId(), f.Text.GetName())}, nil
 	case *framepb.Frame_Audio:
-		return withWireIdentity(inputAudio(f.Audio), f.Audio.GetId(), f.Audio.GetName()), nil
+		return []frames.Frame{withWireIdentity(inputAudio(f.Audio), f.Audio.GetId(), f.Audio.GetName())}, nil
 	case *framepb.Frame_Transcription:
 		t := f.Transcription
 		tf := frames.NewTranscriptionFrame(t.GetText(), t.GetUserId(), t.GetTimestamp())
-		return withWireIdentity(tf, t.GetId(), t.GetName()), nil
+		return []frames.Frame{withWireIdentity(tf, t.GetId(), t.GetName())}, nil
 	case *framepb.Frame_Message:
-		return inputMessage(f.Message), nil
+		return wsserver.OneFrame(inputMessage(f.Message), nil)
 	case *framepb.Frame_Interruption:
-		return withWireIdentity(frames.NewInterruptionFrame(), f.Interruption.GetId(), f.Interruption.GetName()), nil
+		interruption := frames.NewInterruptionFrame()
+		return []frames.Frame{withWireIdentity(interruption, f.Interruption.GetId(), f.Interruption.GetName())}, nil
 	default:
 		slog.Error("protobuf: unable to deserialize a valid frame")
-		return nil, nil //nolint:nilnil // the message is skipped
+		return nil, nil // the message is skipped
 	}
 }
 

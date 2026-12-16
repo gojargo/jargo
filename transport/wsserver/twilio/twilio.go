@@ -254,11 +254,11 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 // event with no payload, a DTMF digit that is not a keypad key, and any other
 // event. It fails with ErrMalformedMessage on a message whose fields are not
 // the shape Twilio sends, and on a payload that is not base64.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var parsed any
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		slog.Warn("twilio: failed to parse JSON message", "message", string(data))
-		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
+		return nil, nil //nolint:nilerr // not a message, no frame
 	}
 	message, ok := parsed.(map[string]any)
 	if !ok {
@@ -266,11 +266,11 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	switch message["event"] {
 	case "media":
-		return s.deserializeMedia(message)
+		return wsserver.OneFrame(s.deserializeMedia(message))
 	case "dtmf":
-		return deserializeDTMF(message)
+		return wsserver.OneFrame(deserializeDTMF(message))
 	default: // connected, start, mark, stop
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	}
 }
 

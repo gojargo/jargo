@@ -87,16 +87,16 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 // Deserialize wraps an inbound RTVI message in an InputTransportMessageFrame so
 // the pipeline's RTVI processor parses and routes it (the handshake, send-text,
 // raw-audio, and so on). Payloads that are not RTVI messages are ignored.
-func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (*Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	in, err := rtvi.ParseIncoming(data)
 	if err != nil || in.Label != rtvi.MessageLabel {
 		// Malformed or non-RTVI payloads carry no frame and are dropped, per the
 		// wsserver.Serializer contract, rather than reported as an error.
-		return nil, nil //nolint:nilnil,nilerr // dropping a non-RTVI message is intentional
+		return nil, nil //nolint:nilerr // dropping a non-RTVI message is intentional
 	}
 	// The transport may reuse its read buffer, and the frame outlives this call,
 	// so hand the RTVI processor its own copy.
 	msg := make([]byte, len(data))
 	copy(msg, data)
-	return frames.NewInputTransportMessageFrame(msg), nil
+	return []frames.Frame{frames.NewInputTransportMessageFrame(msg)}, nil
 }

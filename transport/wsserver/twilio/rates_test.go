@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
@@ -107,7 +108,7 @@ func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
 	msg := []byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)
 	received, n := 0, 0
 	for range rateChunks {
-		f, err := s.Deserialize(msg)
+		f, err := wstest.OnlyFrame(s.Deserialize(msg))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -56,11 +56,13 @@ type Serializer interface {
 	// the call; application messages are encoded for its own wire after
 	// asking BaseSerializer.ShouldIgnoreFrame whether they belong on it.
 	Serialize(f frames.Frame) ([]Message, error)
-	// Deserialize converts an inbound wire message to a frame, or (nil, nil) for
-	// messages that carry no frame (handshake, marks, stop). A serializer that
-	// needs to know whether the message came as text or as binary implements
-	// MessageDeserializer as well.
-	Deserialize(data []byte) (frames.Frame, error)
+	// Deserialize converts an inbound wire message to the frames it carries,
+	// which the transport pushes in order. It returns none when the message
+	// carries no frame (handshake, marks, stop), cannot be parsed, or the
+	// serializer is waiting for more of it, and several when it carries
+	// several. A serializer that needs to know whether the message came as
+	// text or as binary implements MessageDeserializer as well.
+	Deserialize(data []byte) ([]frames.Frame, error)
 }
 
 // closableSerializer is a Serializer holding resources that have to be handed
@@ -719,27 +721,31 @@ func (in *InputTransport) receiveMessages(ctx context.Context) {
 			// Whatever arrives now belongs to a call that is already over.
 			return
 		}
-		f, err := DeserializeMessage(in.ser, msg)
+		fs, err := DeserializeMessage(in.ser, msg)
 		if err != nil {
 			slog.Error("wsserver: exception receiving data", "processor", in.Name(), "err", err)
 			in.reportClientDisconnected(ctx)
 			return
 		}
-		if f == nil {
-			continue
+		for _, f := range fs {
+			in.pushReceived(ctx, f)
 		}
-		if af, ok := f.(frames.InputAudioFrame); ok {
-			in.PushAudioFrame(ctx, af)
-			continue
-		}
-		if mf, ok := f.(*frames.InputTransportMessageFrame); ok {
-			// Broadcast, so whatever handles client messages hears them whether
-			// it sits ahead of this transport or behind it.
-			in.PushTransportMessage(ctx, mf.Message)
-			continue
-		}
-		_ = in.PushFrame(ctx, f, processor.Downstream)
 	}
+}
+
+// pushReceived pushes a frame a message from the client carried.
+func (in *InputTransport) pushReceived(ctx context.Context, f frames.Frame) {
+	if af, ok := f.(frames.InputAudioFrame); ok {
+		in.PushAudioFrame(ctx, af)
+		return
+	}
+	if mf, ok := f.(*frames.InputTransportMessageFrame); ok {
+		// Broadcast, so whatever handles client messages hears them whether it
+		// sits ahead of this transport or behind it.
+		in.PushTransportMessage(ctx, mf.Message)
+		return
+	}
+	_ = in.PushFrame(ctx, f, processor.Downstream)
 }
 
 // peerDisconnected reports a read that ended because the connection did: the

@@ -39,17 +39,17 @@ type Message struct {
 // It is optional, and separate from Serializer, so that a serializer whose
 // messages say what they are does not have to implement it.
 type MessageDeserializer interface {
-	// DeserializeMessage converts an inbound wire message to a frame, or
-	// (nil, nil) for a message that carries no frame. See
+	// DeserializeMessage converts an inbound wire message to the frames it
+	// carries, none for a message that carries no frame. See
 	// Serializer.Deserialize.
-	DeserializeMessage(m Message) (frames.Frame, error)
+	DeserializeMessage(m Message) ([]frames.Frame, error)
 }
 
-// DeserializeMessage converts an inbound wire message to a frame with s: with
-// DeserializeMessage when s implements MessageDeserializer, and with
-// Deserialize on the message's data otherwise. A transport calls it for every
-// message it receives.
-func DeserializeMessage(s Serializer, m Message) (frames.Frame, error) {
+// DeserializeMessage converts an inbound wire message to the frames it carries
+// with s: with DeserializeMessage when s implements MessageDeserializer, and
+// with Deserialize on the message's data otherwise. A transport calls it for
+// every message it receives, and pushes the frames in order.
+func DeserializeMessage(s Serializer, m Message) ([]frames.Frame, error) {
 	if md, ok := s.(MessageDeserializer); ok {
 		return md.DeserializeMessage(m)
 	}
@@ -58,6 +58,18 @@ func DeserializeMessage(s Serializer, m Message) (frames.Frame, error) {
 
 // Empty reports that the message carries no data.
 func (m Message) Empty() bool { return len(m.Data) == 0 }
+
+// OneFrame builds the frames of a message that carries at most one: none when
+// f is nil. It takes an error alongside the frame so that it can wrap a call
+// whole:
+//
+//	return wsserver.OneFrame(s.deserializeMedia(message))
+func OneFrame(f frames.Frame, err error) ([]frames.Frame, error) {
+	if err != nil || f == nil {
+		return nil, err
+	}
+	return []frames.Frame{f}, nil
+}
 
 // TextMessage builds the payloads of a frame sent as one text wire message. It
 // takes an error alongside the data so that it can wrap an encoder call whole:

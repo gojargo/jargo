@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -47,7 +48,7 @@ func ready(t *testing.T, cfg Config, rate int) *Serializer {
 func TestDeserializeMediaIsRawPCM(t *testing.T) {
 	s := ready(t, Config{}, wireRate)
 	payload := base64.StdEncoding.EncodeToString(pcm())
-	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+	f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
 	}
@@ -121,7 +122,7 @@ func TestMediaRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serialize audio: %v", err)
 	}
-	f, err := s.Deserialize(outbound)
+	f, err := wstest.OnlyFrame(s.Deserialize(outbound))
 	if err != nil {
 		t.Fatalf("deserialize: %v", err)
 	}
@@ -132,28 +133,30 @@ func TestMediaRoundTrip(t *testing.T) {
 }
 
 func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
-	f, err := ready(t, Config{}, wireRate).Deserialize([]byte("not json"))
+	f, err := wstest.OnlyFrame(ready(t, Config{}, wireRate).Deserialize([]byte("not json")))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
 }
 
 func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
-	f, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{}}`))
+	f, err := wstest.OnlyFrame(ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{}}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
 }
 
 func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
-	f, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"foo":"bar"}`))
+	f, err := wstest.OnlyFrame(ready(t, Config{}, wireRate).Deserialize([]byte(`{"foo":"bar"}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
 }
 
 func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
-	_, err := ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`))
+	_, err := wstest.OnlyFrame(
+		ready(t, Config{}, wireRate).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`)),
+	)
 	if !errors.Is(err, ErrMalformedMessage) {
 		t.Fatalf("Deserialize = %v, want ErrMalformedMessage", err)
 	}
@@ -161,7 +164,9 @@ func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
 
 func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 	for _, msg := range []string{`[1]`, `"media"`, `{"event":"media","media":"x"}`, `{"event":"dtmf","dtmf":null}`} {
-		if f, err := ready(t, Config{}, wireRate).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+		if f, err := wstest.OnlyFrame(
+			ready(t, Config{}, wireRate).Deserialize([]byte(msg)),
+		); !errors.Is(err, ErrMalformedMessage) {
 			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
 		}
 	}
@@ -173,7 +178,7 @@ func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 func TestDeserializeStartCarriesNoFrameAndChangesNothing(t *testing.T) {
 	s := ready(t, Config{}, wireRate)
 	start := `{"event":"start","start":{"stream_sid":"stream-2","call_sid":"call-2"}}`
-	if f, err := s.Deserialize([]byte(start)); f != nil || err != nil {
+	if f, err := wstest.OnlyFrame(s.Deserialize([]byte(start))); f != nil || err != nil {
 		t.Fatalf("deserialize start = %v, %v; want nil, nil", f, err)
 	}
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
@@ -195,7 +200,7 @@ func TestDeserializeLogsAnInvalidDTMFDigitAtInfo(t *testing.T) {
 		var logs strings.Builder
 		previous := slog.Default()
 		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-		f, err := s.Deserialize([]byte(msg))
+		f, err := wstest.OnlyFrame(s.Deserialize([]byte(msg)))
 		slog.SetDefault(previous)
 
 		if f != nil || err != nil {
@@ -262,7 +267,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 	payload := base64.StdEncoding.EncodeToString(make([]byte, wireSamples*2))
 	got := 0
 	for range chunks {
-		f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+		f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 		if err != nil {
 			t.Fatalf("deserialize media: %v", err)
 		}

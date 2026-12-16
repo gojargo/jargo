@@ -18,6 +18,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -110,7 +111,7 @@ func TestDeserializeMediaDecodesULaw(t *testing.T) {
 	ulaw := encodeULaw(t, pcm())
 	payload := base64.StdEncoding.EncodeToString(ulaw)
 
-	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+	f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
 	}
@@ -133,7 +134,7 @@ func TestDeserializeMediaDecodesULaw(t *testing.T) {
 func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
 	t.Parallel()
 	const bad = `{"event":"media","media":{"payload":"!!not base64!!"}}`
-	if _, err := started(t, Config{}).Deserialize([]byte(bad)); !errors.Is(err, ErrMalformedMessage) {
+	if _, err := wstest.OnlyFrame(started(t, Config{}).Deserialize([]byte(bad))); !errors.Is(err, ErrMalformedMessage) {
 		t.Errorf("Deserialize = %v, want ErrMalformedMessage", err)
 	}
 }
@@ -144,7 +145,7 @@ func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 		`[1]`, `"media"`, `null`, `{"event":"media","media":"x"}`, `{"event":"media","media":null}`,
 		`{"event":"media","media":{"payload":5}}`, `{"event":"dtmf","dtmf":null}`,
 	} {
-		if f, err := started(t, Config{}).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+		if f, err := wstest.OnlyFrame(started(t, Config{}).Deserialize([]byte(msg))); !errors.Is(err, ErrMalformedMessage) {
 			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
 		}
 	}
@@ -152,7 +153,7 @@ func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 
 func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := started(t, Config{}).Deserialize([]byte("not json"))
+	f, err := wstest.OnlyFrame(started(t, Config{}).Deserialize([]byte("not json")))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -160,7 +161,7 @@ func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
 
 func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := started(t, Config{}).Deserialize([]byte(`{"event":"media","media":{}}`))
+	f, err := wstest.OnlyFrame(started(t, Config{}).Deserialize([]byte(`{"event":"media","media":{}}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -168,7 +169,7 @@ func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
 
 func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := started(t, Config{}).Deserialize([]byte(`{"foo":"bar"}`))
+	f, err := wstest.OnlyFrame(started(t, Config{}).Deserialize([]byte(`{"foo":"bar"}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -190,7 +191,7 @@ func TestDeserializeDTMF(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			f, err := ready(t, Config{}, wireRate).Deserialize([]byte(tt.msg))
+			f, err := wstest.OnlyFrame(ready(t, Config{}, wireRate).Deserialize([]byte(tt.msg)))
 			if err != nil {
 				t.Fatalf("deserialize dtmf: %v", err)
 			}
@@ -222,7 +223,7 @@ func TestDeserializeIgnoredEvents(t *testing.T) {
 		`{"event":"mark"}`,
 		`{"event":"stop"}`,
 	} {
-		f, err := ready(t, Config{}, wireRate).Deserialize([]byte(msg))
+		f, err := wstest.OnlyFrame(ready(t, Config{}, wireRate).Deserialize([]byte(msg)))
 		if err != nil {
 			t.Errorf("deserialize %s: %v", msg, err)
 		}
@@ -275,7 +276,7 @@ func TestSerializeAfterAStartForAnotherStream(t *testing.T) {
 	t.Parallel()
 	s := started(t, Config{})
 	start := `{"event":"start","start":{"streamSid":"stream-2","callSid":"call-2"}}`
-	if _, err := s.Deserialize([]byte(start)); err != nil {
+	if _, err := wstest.OnlyFrame(s.Deserialize([]byte(start))); err != nil {
 		t.Fatalf("deserialize start: %v", err)
 	}
 	msg, err := serialized(s.Serialize(frames.NewInterruptionFrame()))
@@ -492,7 +493,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 
 	var got int
 	for range chunks {
-		f, err := up.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+		f, err := wstest.OnlyFrame(up.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 		if err != nil {
 			t.Fatalf("deserialize media: %v", err)
 		}
@@ -565,7 +566,7 @@ func TestAudioRoundTripsThroughThePipelineRate(t *testing.T) {
 		t.Fatal("200ms of audio produced no message")
 	}
 
-	f, err := s.Deserialize(msg)
+	f, err := wstest.OnlyFrame(s.Deserialize(msg))
 	if err != nil {
 		t.Fatalf("deserialize: %v", err)
 	}

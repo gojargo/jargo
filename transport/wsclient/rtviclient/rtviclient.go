@@ -93,12 +93,12 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 }
 
 // Deserialize hands an incoming RTVI server message on as the raw message it
-// is: a frames.InputTransportMessageFrame carrying data. It returns (nil, nil)
+// is: a frames.InputTransportMessageFrame carrying data. It returns no frames
 // when the message is not an RTVI message.
-func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (*Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	if !json.Valid(data) {
 		slog.Warn("RTVIClientSerializer: dropping non-JSON message")
-		return nil, nil //nolint:nilnil // not an RTVI message
+		return nil, nil // not an RTVI message
 	}
 	var message struct {
 		Label string `json:"label"`
@@ -106,7 +106,7 @@ func (*Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	// JSON that is not an object leaves the label empty.
 	_ = json.Unmarshal(data, &message)
 	if message.Label != rtvi.MessageLabel {
-		return nil, nil //nolint:nilnil // not an RTVI message
+		return nil, nil // not an RTVI message
 	}
-	return frames.NewInputTransportMessageFrame(data), nil
+	return []frames.Frame{frames.NewInputTransportMessageFrame(data)}, nil
 }

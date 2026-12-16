@@ -420,6 +420,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   frame it writes, so input audio that reached the output was sent to the
   call as well. The protobuf serializer no longer warns about a frame it does
   not send.
+- **Breaking:** `wsserver.Serializer.Deserialize` and
+  `wsserver.MessageDeserializer.DeserializeMessage` return the frames a
+  message carries, `[]frames.Frame`, in order and empty when it carries none,
+  instead of a single frame, so one message can become several frames. The
+  WebSocket server and client push each one in order. `wsserver.OneFrame`
+  wraps a call that yields at most one frame:
+  `return wsserver.OneFrame(s.deserializeMedia(message))`.
 
 ### Fixed
 

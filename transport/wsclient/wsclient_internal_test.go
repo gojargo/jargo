@@ -115,8 +115,8 @@ func (s *coalescingSerializer) Serialize(f frames.Frame) ([]wsserver.Message, er
 }
 
 // Deserialize is unused; only the output transport is exercised here.
-func (*coalescingSerializer) Deserialize([]byte) (frames.Frame, error) {
-	return nil, nil //nolint:nilnil // nothing inbound is under test
+func (*coalescingSerializer) Deserialize([]byte) ([]frames.Frame, error) {
+	return nil, nil // nothing inbound is under test
 }
 
 // setUpOutput gives the output the sample rate the pipeline would, without

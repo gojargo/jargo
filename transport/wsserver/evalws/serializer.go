@@ -285,46 +285,46 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 // InputTransportMessageFrame wrapping any other RTVI message. eval-connect and
 // eval-image are consumed, and a payload that is not an RTVI message is
 // dropped.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var decoded any
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		slog.Warn("evalws: dropping non-JSON message", "err", err)
-		return nil, nil //nolint:nilnil,nilerr // dropping a non-JSON message is intentional
+		return nil, nil //nolint:nilerr // dropping a non-JSON message is intentional
 	}
 
 	message, ok := decoded.(map[string]any)
 	if !ok || message["label"] != rtvi.MessageLabel {
 		slog.Warn("evalws: ignoring non-RTVI message", "message", string(data))
-		return nil, nil //nolint:nilnil // dropping a non-RTVI message is intentional
+		return nil, nil // dropping a non-RTVI message is intentional
 	}
 
 	// The transport already applied the connection's flags: from this message
 	// when it was built, or from the URL when it is the server.
 	if ParseConnect(message) != nil {
-		return nil, nil //nolint:nilnil // eval-connect is consumed
+		return nil, nil // eval-connect is consumed
 	}
 
 	if f, matched := s.maybeContextFrame(message); matched {
-		return f, nil
+		return wsserver.OneFrame(f, nil)
 	}
 
 	if f, matched := s.maybeConfigureFrame(message); matched {
-		return f, nil
+		return wsserver.OneFrame(f, nil)
 	}
 
 	if f := s.maybeCancelFrame(message); f != nil {
-		return f, nil
+		return []frames.Frame{f}, nil
 	}
 
 	if s.maybeStoreImage(message) {
-		return nil, nil //nolint:nilnil // eval-image is consumed
+		return nil, nil // eval-image is consumed
 	}
 
 	// The transport may reuse its read buffer, and the frame outlives this call,
 	// so hand the RTVI processor its own copy.
 	msg := make([]byte, len(data))
 	copy(msg, data)
-	return frames.NewInputTransportMessageFrame(msg), nil
+	return []frames.Frame{frames.NewInputTransportMessageFrame(msg)}, nil
 }
 
 // evalPayload returns the `d` of a client-message whose `t` is t, and whether

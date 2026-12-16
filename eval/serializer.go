@@ -51,16 +51,16 @@ func NewClientSerializer() *ClientSerializer {
 }
 
 // Deserialize turns an RTVI server message into a frame: the bot's audio as
-// audio, any other as the raw message it is. It returns (nil, nil) for a
+// audio, any other as the raw message it is. It returns no frames for a
 // message that is not an RTVI message.
-func (s *ClientSerializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *ClientSerializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var message map[string]any
 	if err := json.Unmarshal(data, &message); err != nil {
 		return s.Serializer.Deserialize(data)
 	}
 	if label, _ := message["label"].(string); label == rtvi.MessageLabel && message["type"] == evalws.BotAudioType {
 		payload, _ := message["data"].(map[string]any)
-		return s.botAudio(payload)
+		return wsserver.OneFrame(s.botAudio(payload))
 	}
 	return s.Serializer.Deserialize(data)
 }

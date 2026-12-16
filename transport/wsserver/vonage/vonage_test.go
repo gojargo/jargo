@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -75,7 +76,7 @@ func TestABinaryMessageIsMonoAudioAtThePipelineRate(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
-	f, err := s.DeserializeMessage(binary(pcm()))
+	f, err := wstest.OnlyFrame(s.DeserializeMessage(binary(pcm())))
 	if err != nil {
 		t.Fatalf("DeserializeMessage: %v", err)
 	}
@@ -95,7 +96,7 @@ func TestAnEmptyBinaryMessageCarriesNoFrame(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
-	if f, err := s.DeserializeMessage(binary(nil)); f != nil || err != nil {
+	if f, err := wstest.OnlyFrame(s.DeserializeMessage(binary(nil))); f != nil || err != nil {
 		t.Errorf("DeserializeMessage(empty) = %v, %v; want nil, nil", f, err)
 	}
 }
@@ -104,7 +105,7 @@ func TestATextMessageIsAnEvent(t *testing.T) {
 	t.Parallel()
 	s := ready(t, Config{}, wireRate)
 
-	f, err := s.DeserializeMessage(text(`{"event":"websocket:dtmf","digit":"5"}`))
+	f, err := wstest.OnlyFrame(s.DeserializeMessage(text(`{"event":"websocket:dtmf","digit":"5"}`)))
 	if err != nil {
 		t.Fatalf("DeserializeMessage: %v", err)
 	}
@@ -124,7 +125,7 @@ func TestEventsWithoutAFrameAreLoggedAtDebug(t *testing.T) {
 	} {
 		var f frames.Frame
 		var err error
-		logs := logged(t, func() { f, err = s.DeserializeMessage(text(msg)) })
+		logs := logged(t, func() { f, err = wstest.OnlyFrame(s.DeserializeMessage(text(msg))) })
 
 		if f != nil || err != nil {
 			t.Errorf("Deserialize(%s) = %v, %v; want nil, nil", msg, f, err)
@@ -147,7 +148,7 @@ func TestDTMFDigitIsReadWhereverTheConnectorPutsIt(t *testing.T) {
 		`{"event":"websocket:dtmf","digit":"","dtmf":{"digit":"9"}}`:  frames.KeypadNine,
 		`{"event":"websocket:dtmf","digit":"1","dtmf":{"digit":"2"}}`: frames.KeypadOne,
 	} {
-		f, err := s.Deserialize([]byte(msg))
+		f, err := wstest.OnlyFrame(s.Deserialize([]byte(msg)))
 		if err != nil {
 			t.Fatalf("Deserialize(%s): %v", msg, err)
 		}
@@ -166,7 +167,7 @@ func TestADTMFEventWithoutADigitIsLoggedAtWarning(t *testing.T) {
 	} {
 		var f frames.Frame
 		var err error
-		logs := logged(t, func() { f, err = s.Deserialize([]byte(msg)) })
+		logs := logged(t, func() { f, err = wstest.OnlyFrame(s.Deserialize([]byte(msg))) })
 
 		if f != nil || err != nil {
 			t.Errorf("Deserialize(%s) = %v, %v; want nil, nil", msg, f, err)
@@ -188,7 +189,7 @@ func TestADigitOffTheKeypadIsLoggedAtWarning(t *testing.T) {
 	} {
 		var f frames.Frame
 		var err error
-		logs := logged(t, func() { f, err = s.Deserialize([]byte(msg)) })
+		logs := logged(t, func() { f, err = wstest.OnlyFrame(s.Deserialize([]byte(msg))) })
 
 		if f != nil || err != nil {
 			t.Errorf("Deserialize(%s) = %v, %v; want nil, nil", msg, f, err)
@@ -204,7 +205,7 @@ func TestATextMessageThatIsNotJSONIsLoggedAtWarning(t *testing.T) {
 	for _, msg := range []string{`not json`, `{"event":`, `{"event":"websocket:cleared"}}`} {
 		var f frames.Frame
 		var err error
-		logs := logged(t, func() { f, err = s.Deserialize([]byte(msg)) })
+		logs := logged(t, func() { f, err = wstest.OnlyFrame(s.Deserialize([]byte(msg))) })
 
 		if f != nil || err != nil {
 			t.Errorf("Deserialize(%s) = %v, %v; want nil, nil", msg, f, err)
@@ -225,7 +226,7 @@ func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 		`{"event":"websocket:dtmf","dtmf":null}`,
 		`{"event":"websocket:dtmf","dtmf":"5"}`,
 	} {
-		if f, err := s.Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+		if f, err := wstest.OnlyFrame(s.Deserialize([]byte(msg))); !errors.Is(err, ErrMalformedMessage) {
 			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
 		}
 	}
@@ -345,7 +346,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 
 	got := 0
 	for range chunks {
-		f, err := s.DeserializeMessage(binary(make([]byte, wireSamples*2)))
+		f, err := wstest.OnlyFrame(s.DeserializeMessage(binary(make([]byte, wireSamples*2))))
 		if err != nil {
 			t.Fatalf("DeserializeMessage: %v", err)
 		}
