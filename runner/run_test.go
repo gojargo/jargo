@@ -756,6 +756,22 @@ func TestParseICEServers(t *testing.T) {
 			t.Errorf("%s: accepted", env)
 		}
 	}
+
+	// Every unsupported key is named, sorted, with the entry as given.
+	_, err := parseICEServers(`{"urls": "turn:t:3478", "user": "u", "a": 1.0, "b": [true, null]}`, nil)
+	want := "unsupported key(s) ['a', 'b', 'user'] in {'urls': 'turn:t:3478', 'user': 'u', 'a': 1.0, " +
+		"'b': [True, None]}; supported keys are ['credential', 'urls', 'username']"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("err = %v, want it to end with %s", err, want)
+	}
+	// Any truthy urls is accepted; a falsy one is missing.
+	if got, err := parseICEServers(`{"urls": 1}`, nil); err != nil || len(got) != 1 {
+		t.Errorf("truthy urls: %v %v", got, err)
+	}
+	_, err = parseICEServers(`{"urls": 0}`, nil)
+	if err == nil || !strings.HasSuffix(err.Error(), "missing 'urls' in {'urls': 0}") {
+		t.Errorf("falsy urls: %v", err)
+	}
 }
 
 // --- startup output ---

@@ -1607,7 +1607,10 @@ func parseICEServers(env string, tokens []string) ([]map[string]any, error) {
 // tokens as given, or the environment value as a JSON array, one JSON object,
 // or comma-separated URLs.
 func iceEntries(env string, tokens []string) ([]any, error) {
-	var entries []any
+	var (
+		entries []any
+		ok      bool
+	)
 	if len(tokens) > 0 {
 		for _, t := range tokens {
 			entries = append(entries, t)
@@ -1619,8 +1622,14 @@ func iceEntries(env string, tokens []string) ([]any, error) {
 	case text == "":
 		return nil, nil
 	case strings.HasPrefix(text, "["):
-		if err := json.Unmarshal([]byte(text), &entries); err != nil {
-			return nil, fmt.Errorf("%w: could not parse %q as a JSON array: %w", ErrInvalidICEServer, text, err)
+		v, err := pytext.Loads([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("%w: could not parse %s as a JSON array: %w",
+				ErrInvalidICEServer, pytext.Repr(text), err)
+		}
+		if entries, ok = v.([]any); !ok {
+			return nil, fmt.Errorf("%w: expected a JSON array of ICE servers, got %s",
+				ErrInvalidICEServer, pytext.Repr(text))
 		}
 	case strings.HasPrefix(text, "{"):
 		entries = []any{text}
@@ -1634,6 +1643,11 @@ func iceEntries(env string, tokens []string) ([]any, error) {
 	return entries, nil
 }
 
+// iceServerKeys are the keys an ICE server object may carry, sorted.
+//
+//nolint:gochecknoglobals // a fixed set of keys
+var iceServerKeys = []any{"credential", keyURLs, "username"}
+
 // parseICEEntry reads one ICE server entry: a bare URL, or an object (or its
 // JSON) with urls and optional credentials. An empty entry reads as nil.
 func parseICEEntry(entry any) (map[string]any, error) {
@@ -1645,44 +1659,42 @@ func parseICEEntry(entry any) (map[string]any, error) {
 		if !strings.HasPrefix(text, "{") {
 			return map[string]any{keyURLs: text}, nil
 		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(text), &obj); err != nil {
-			return nil, fmt.Errorf("%w: could not parse %q as a JSON object: %w", ErrInvalidICEServer, text, err)
+		v, err := pytext.Loads([]byte(text))
+		if err != nil {
+			return nil, fmt.Errorf("%w: could not parse %s as a JSON object: %w",
+				ErrInvalidICEServer, pytext.Repr(text), err)
 		}
-		entry = obj
+		entry = v
 	}
-	obj, ok := entry.(map[string]any)
+	obj, ok := entry.(ordered.Object)
 	if !ok {
-		return nil, fmt.Errorf("%w: expected a URL or a JSON object, got %v", ErrInvalidICEServer, entry)
+		return nil, fmt.Errorf("%w: expected a URL or a JSON object, got %s", ErrInvalidICEServer, pytext.Repr(entry))
 	}
-	for k := range obj {
-		if k != keyURLs && k != "username" && k != "credential" {
-			return nil, fmt.Errorf("%w: unsupported key %q in %v; supported keys are credential, urls, username",
-				ErrInvalidICEServer, k, obj)
+	var names []string
+	for _, k := range obj.Keys() {
+		if !slices.Contains(iceServerKeys, any(k)) {
+			names = append(names, k)
 		}
 	}
-	if !hasURLs(obj[keyURLs]) {
-		return nil, fmt.Errorf("%w: missing 'urls' in %v", ErrInvalidICEServer, obj)
+	if len(names) > 0 {
+		slices.Sort(names)
+		unknown := make([]any, len(names))
+		for i, k := range names {
+			unknown[i] = k
+		}
+		return nil, fmt.Errorf("%w: unsupported key(s) %s in %s; supported keys are %s", ErrInvalidICEServer,
+			pytext.Repr(unknown), pytext.Repr(obj), pytext.Repr(iceServerKeys))
+	}
+	if urls, _ := obj.Get(keyURLs); !pytext.Truthy(urls) {
+		return nil, fmt.Errorf("%w: missing 'urls' in %s", ErrInvalidICEServer, pytext.Repr(obj))
 	}
 	server := map[string]any{}
-	for k, v := range obj {
-		if v != nil {
-			server[k] = v
+	for _, f := range obj {
+		if f.Value != nil {
+			server[f.Key] = f.Value
 		}
 	}
 	return server, nil
-}
-
-// hasURLs reports whether an ICE server's urls value names any.
-func hasURLs(v any) bool {
-	switch urls := v.(type) {
-	case string:
-		return urls != ""
-	case []any:
-		return len(urls) > 0
-	default:
-		return false
-	}
 }
 
 // countFlag counts how many times a flag is given.
