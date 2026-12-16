@@ -673,6 +673,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   node the flow stays on: they are set aside while the new node is set up and
   scheduled again if setup fails before the new node takes over (unless a
   pre-action moved the flow on meanwhile).
+- `pipeline.EventIdleTimeout` no longer fires again while a handler from an
+  earlier firing is still running, so a slow handler (one that says goodbye
+  before ending the call, say) is not run several times over.
 
 ### Added
 
@@ -808,6 +811,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   stays quiet from the start of a conversation that opens on their turn, such
   as a call with no greeting, is reported idle. A bot that speaks first
   cancels it. Off by default.
+- `event.Registry.SkipIfRunning` has a call of an asynchronous event skipped
+  while a handler from an earlier call is still running.
 
 ### Deprecated
 

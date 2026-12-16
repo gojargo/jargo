@@ -284,7 +284,8 @@ const (
 	// as the silence lasts. It carries nothing.
 	EventHeartbeatTimeout = "on_heartbeat_timeout"
 	// EventIdleTimeout fires when the pipeline has gone idle, before it is
-	// canceled. It carries nothing.
+	// canceled. It carries nothing. It is not fired again while a handler from
+	// an earlier firing is still running.
 	EventIdleTimeout = "on_idle_timeout"
 	// EventPipelineStarted fires once the StartFrame has traveled the whole
 	// pipeline, meaning every processor is up, carrying that frame.
@@ -719,6 +720,7 @@ func (t *Worker) registerEvents() {
 	t.Register(EventFrameReachedDownstream, false)
 	t.Register(EventHeartbeatTimeout, false)
 	t.Register(EventIdleTimeout, false)
+	t.SkipIfRunning(EventIdleTimeout)
 	t.Register(EventPipelineStarted, false)
 	t.Register(EventPipelineFinished, false)
 	t.Register(EventPipelineFlushed, false)

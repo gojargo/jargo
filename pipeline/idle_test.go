@@ -128,6 +128,62 @@ func TestQuietUserAudioIsNotActivity(t *testing.T) {
 	})
 }
 
+// on_idle_timeout does not fire again until its running handler finishes.
+func TestIdleTimeoutSkippedWhileHandlerRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			IdleTimeout:         50 * time.Millisecond,
+			CancelOnIdleTimeout: new(bool),
+		})
+		firstStarted := make(chan struct{})
+		// The handler waits on the session's loop, as a handler awaiting
+		// something would, so the loop goes on running meanwhile.
+		releaseFirst := &tasks.Event{}
+		secondStarted := make(chan struct{})
+		var (
+			mu    sync.Mutex
+			calls int
+		)
+		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(ctx context.Context) {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			switch n {
+			case 1:
+				close(firstStarted)
+				releaseFirst.Wait(ctx, tasks.Current())
+			case 2:
+				close(secondStarted)
+			}
+		})
+
+		done := runTask(t, task)
+		select {
+		case <-firstStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("the idle timeout never fired")
+		}
+		// Several idle periods pass while the first handler is running.
+		time.Sleep(200 * time.Millisecond)
+		mu.Lock()
+		got := calls
+		mu.Unlock()
+		if got != 1 {
+			t.Errorf("idle timeout handlers started = %d while the first ran, want 1", got)
+		}
+
+		releaseFirst.Set()
+		select {
+		case <-secondStarted:
+		case <-time.After(2 * time.Second):
+			t.Error("the idle timeout did not fire again once its handler finished")
+		}
+		task.QueueFrame(frames.NewEndFrame())
+		waitDone(t, done)
+	})
+}
+
 // keepBusy queues a text frame every half idle period, three times, and reports
 // how long the run lasted.
 func keepBusy(t *testing.T, task *pipeline.Worker, idleTimeout time.Duration) time.Duration {

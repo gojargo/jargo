@@ -59,6 +59,9 @@ type event struct {
 	// deprecated is the warning logged when a handler is added, empty for an
 	// event that is not deprecated.
 	deprecated string
+	// skipIfRunning skips a call of the event while a handler task from an
+	// earlier call is still running. It only applies to an asynchronous event.
+	skipIfRunning bool
 }
 
 // registered is one attached handler and the id that removes it.
@@ -116,6 +119,21 @@ func (r *Registry) Register(name string, sync bool) {
 		return
 	}
 	r.events[name] = &event{name: name, sync: sync}
+}
+
+// SkipIfRunning has a call of a declared asynchronous event skipped while a
+// handler task from an earlier call is still running, instead of running the
+// handlers again alongside it. Call it at construction, after Register. It has
+// no effect on a synchronous event.
+func (r *Registry) SkipIfRunning(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.events[name]
+	if !ok {
+		slog.Warn("event handler not registered", "event", name)
+		return
+	}
+	e.skipIfRunning = true
 }
 
 // Deprecate marks a declared event deprecated: adding a handler to it still
@@ -230,6 +248,12 @@ func (r *Registry) Call(ctx context.Context, name string, source any, args ...an
 		r.mu.Unlock()
 		return
 	}
+	if e.skipIfRunning && !e.sync && r.isEventRunning(name) {
+		r.mu.Unlock()
+		slog.Debug("skipping event, a previous call is still running",
+			"source", sourceName(source), "event", name)
+		return
+	}
 	// Copy under the lock: a handler is free to add or remove handlers, and the
 	// slice would otherwise be rewritten while it is being walked.
 	handlers := append([]registered(nil), e.handlers...)
@@ -274,6 +298,22 @@ func (r *Registry) createEventTask(ctx context.Context, name string, fn Handler,
 		run(ctx, name, fn, source, args)
 	})
 	r.eventTasks[task] = name
+}
+
+// isEventRunning reports whether a handler task for the event has not finished
+// yet. Callers hold r.mu.
+func (r *Registry) isEventRunning(name string) bool {
+	for task, n := range r.eventTasks {
+		if n != name {
+			continue
+		}
+		select {
+		case <-task.Done():
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // eventTaskFinished drops a handler's task that has finished from the ones
