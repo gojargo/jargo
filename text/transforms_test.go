@@ -1,6 +1,8 @@
 package text
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -41,7 +43,7 @@ func assertStripMarkdown(t *testing.T, strip Transform, cases map[string]string)
 func TestStripMarkdownATXHeaders(t *testing.T) {
 	for level := 1; level <= 6; level++ {
 		marker := strings.Repeat("#", level)
-		if got := apply(StripMarkdown, marker + " Title " + marker); got != "Title" {
+		if got := apply(StripMarkdown, marker+" Title "+marker); got != "Title" {
 			t.Errorf("StripMarkdown(%q) = %q, want %q", marker+" Title "+marker, got, "Title")
 		}
 	}
@@ -1073,6 +1075,53 @@ func TestExpandUnitsTimeAbbreviationSingularAndCase(t *testing.T) {
 	})
 }
 
+func TestExpandUnitsAllCapsTimeAbbreviationsLeftAsAcronyms(t *testing.T) {
+	for _, text := range []string{
+		"Please see the Q3 HR report.",
+		"Call our 24/7 HR helpline.",
+		"Read the 2024 SEC filing.",
+		"the 2025 MIN number",
+		"Open 24 HRS",
+		"Wait 10 MINS",
+		"5 SECS",
+		"30 SEC/MIN",
+	} {
+		t.Run(text, func(t *testing.T) {
+			if got := apply(ExpandUnits, text); got != text {
+				t.Errorf("ExpandUnits(%q) = %q, want it unchanged", text, got)
+			}
+		})
+	}
+}
+
+// Units follow Python's \d, \s and \b: digits and spaces of any script count,
+// and a letter that matches a unit only when ignoring case by Python's rules
+// ("ſec", with a long s) has no spoken form, so the transform fails, as the
+// unit lookup does.
+func TestExpandUnitsPythonCharacterClasses(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"5 km":                 "5 kilometers",
+		"5\u001fkm":            "5 kilometers",
+		"25 ° C":               "25 degrees Celsius",
+		"٣km":                  "٣ kilometers",
+		".٥km":                 "0.٥ kilometers",
+		"5 km / h":             "5 kilometers per hour",
+		"5 Kg":                 "5 kilograms",
+		"3 HRx":                "3 HRx",
+		"3 Hrs":                "3 hours",
+		"5Km/h":                "5 kilometers per hour",
+		"the Q3 HR report":     "the Q3 HR report",
+		"3 HR/h":               "3 HR/h",
+		"12 MINS of 5 mins":    "12 MINS of 5 minutes",
+		"2 hrs then 2 HRS too": "2 hours then 2 HRS too",
+	})
+	for _, in := range []string{"5 ſec", "5 mİn", "5 mı", "5 km/ſ"} {
+		if got, err := ExpandUnits(context.Background(), in, frames.TextTypeSentence); err == nil {
+			t.Errorf("ExpandUnits(%q) = %q, want an error", in, got)
+		}
+	}
+}
+
 func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
 	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithDigitCutoff(2025)), map[string]string{
 		"-5":                               "minus five",
@@ -1525,7 +1574,8 @@ func TestUnicodeWordBoundariesAndDigits(t *testing.T) {
 		"CAFÉ MÜNCHEN API xAPI API. A1PI": "CAFÉ MÜNCHEN A P I xAPI A P I. A1PI",
 	})
 	assertTransform(t, "NormalizeDates", NormalizeDates, map[string]string{
-		"2023-05-10é é2023-05-10 ٢٠٢٣-٠٥-١٠ 05/10/2023": "2023-05-10é é2023-05-10 May 10th, twenty twenty-three May 10th, twenty twenty-three",
+		"2023-05-10é é2023-05-10 ٢٠٢٣-٠٥-١٠ 05/10/2023": "2023-05-10é é2023-05-10 " +
+			"May 10th, twenty twenty-three May 10th, twenty twenty-three",
 	})
 }
 
@@ -1535,13 +1585,62 @@ func TestUnicodeWordBoundariesAndDigits(t *testing.T) {
 func TestStripMarkdownPythonBoundariesAndSpaces(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"_italic_é and é_a_ b and x _a_ y": "italic_é and é_a b and x a y",
-		"-  x":                         "-  x",
-		"- \u000bx":                         "- \u000bx",
-		"_a_b_ c":                           "a_b c",
-		"snake_case_var":                    "snake_case_var",
-		"_ital_\u001f":                      "ital\u001f",
-		"*a\u001f*":                         "*a\u001f*",
-		"_a\nb_":                            "_a\nb_",
-		"2٣*٤":                              "2٣*٤",
+		"-  x":                             "-  x",
+		"- \u000bx":                        "- \u000bx",
+		"_a_b_ c":                          "a_b c",
+		"snake_case_var":                   "snake_case_var",
+		"_ital_\u001f":                     "ital\u001f",
+		"*a\u001f*":                        "*a\u001f*",
+		"_a\nb_":                           "_a\nb_",
+		"2٣*٤":                             "2٣*٤",
 	})
+}
+
+// The number transforms read the decimal digits of any script, as Python's \d
+// and int() do, and Python's whitespace. A number too large to spell fails the
+// transform with ErrNumberTooLarge, as num2words raises.
+func TestNumberTransformsPythonDigitsAndSpaces(t *testing.T) {
+	assertTransform(t, "ExpandPhoneNumbers", ExpandPhoneNumbers, map[string]string{
+		"٣(555) 123-4567":   "٣(5 5 5 1 2 3 4 5 6 7",
+		"٥٥٥-١٢٣-٤٥٦٧":      "٥ ٥ ٥ ١ ٢ ٣ ٤ ٥ ٦ ٧",
+		"555\u001f123 4567": "5 5 5 1 2 3 4 5 6 7",
+	})
+	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
+		"$٥٠":                          "fifty dollars",
+		"£\u001f5":                     "five pounds",
+		"$1,٠٠٠.٥٠":                    "one thousand dollars and fifty cents",
+		"₹1,٠٠,٠٠٠":                    "one hundred thousand rupees",
+		"$1" + strings.Repeat("0", 24): "one septillion dollars",
+	})
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
+		"٥٠%":      "fifty percent",
+		"5\u001f%": "five percent",
+		"100000000000000000000000%": "ninety-nine sextillion, nine hundred and ninety-nine quintillion, " +
+			"nine hundred and ninety-nine quadrillion, nine hundred and ninety-nine trillion, nine hundred " +
+			"and ninety-nine billion, nine hundred and ninety-one million, six hundred and eleven thousand, " +
+			"three hundred and ninety-two percent",
+	})
+	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
+		"1.٥%": "one point five percent",
+	})
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(), map[string]string{
+		"٣ items":                       "three items",
+		"٢٠٢٦":                          "٢ ٠ ٢ ٦",
+		"1.٥":                           "one point five",
+		"1,000,000,000,000,000,000,000": "one sextillion",
+	})
+	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithoutDigitCutoff()), map[string]string{
+		"1" + strings.Repeat("0", 24): "one septillion",
+	})
+	tooLarge := map[string]Transform{
+		"$" + strings.Repeat("9", 307):       ExpandCurrency,
+		strings.Repeat("9", 400) + "%":       ExpandPercentages(false),
+		"1" + strings.Repeat("0", 306):       ExpandNumbers(WithoutDigitCutoff()),
+		"1" + strings.Repeat("0", 306) + "%": ExpandPercentages(true),
+	}
+	for in, transform := range tooLarge {
+		if _, err := transform(context.Background(), in, frames.TextTypeSentence); !errors.Is(err, ErrNumberTooLarge) {
+			t.Errorf("transform(%.12q...) error = %v, want ErrNumberTooLarge", in, err)
+		}
+	}
 }

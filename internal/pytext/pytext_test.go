@@ -1,8 +1,10 @@
 package pytext_test
 
 import (
+	"regexp"
 	"slices"
 	"testing"
+	"unicode"
 
 	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/internal/pytext"
@@ -117,5 +119,49 @@ func TestIgnoreCaseEqualFollowsPython(t *testing.T) {
 		if got := pytext.IgnoreCaseEqual(c.a, c.b); got != c.want {
 			t.Errorf("IgnoreCaseEqual(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+// SpaceClass and NonSpaceClass split the code points the way str.isspace
+// does, and IsWord the way \w does, over every code point.
+func TestCharacterClassesMatchTheirPredicates(t *testing.T) {
+	space := regexp.MustCompile(`^` + pytext.SpaceClass + `$`)
+	nonSpace := regexp.MustCompile(`^` + pytext.NonSpaceClass + `$`)
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		s := string(r)
+		if space.MatchString(s) != pytext.IsSpace(r) || nonSpace.MatchString(s) == pytext.IsSpace(r) {
+			t.Fatalf("U+%04X: SpaceClass %v, NonSpaceClass %v, IsSpace %v",
+				r, space.MatchString(s), nonSpace.MatchString(s), pytext.IsSpace(r))
+		}
+		if pytext.IsWord(r) != (r == '_' || pytext.IsAlnum(r)) {
+			t.Fatalf("U+%04X: IsWord %v, want isalnum or underscore", r, pytext.IsWord(r))
+		}
+	}
+}
+
+// Python's int() reads the decimal digits of any script, at any size.
+func TestIntAndDecimalDigits(t *testing.T) {
+	cases := map[string]string{
+		"٣٤":                             "34",
+		"१२३":                            "123",
+		"𝟗𝟗":                             "99",
+		"123456789012345678901234567890": "123456789012345678901234567890",
+	}
+	for in, want := range cases {
+		n, ok := pytext.Int(in)
+		if !ok || n.String() != want {
+			t.Errorf("Int(%q) = %v, %v, want %s", in, n, ok, want)
+		}
+	}
+	for _, in := range []string{"", "12a", "1.5", "-3", "²"} {
+		if _, ok := pytext.Int(in); ok {
+			t.Errorf("Int(%q) succeeded, want it to fail", in)
+		}
+	}
+	if got := pytext.ASCIIDigits("٣.٥ and x"); got != "3.5 and x" {
+		t.Errorf("ASCIIDigits = %q, want %q", got, "3.5 and x")
 	}
 }

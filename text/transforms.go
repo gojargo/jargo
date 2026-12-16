@@ -3,7 +3,10 @@ package text
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"maps"
+	"math/big"
 	"regexp"
 	"slices"
 	"sort"
@@ -16,6 +19,27 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/pytext"
 )
+
+// replaceAllSubmatchErr is replaceAllSubmatch with a replacer that may fail.
+// The first error stops the rewrite and is returned.
+func replaceAllSubmatchErr(re *regexp.Regexp, text string, repl func(groups []string) (string, error)) (string, error) {
+	var err error
+	out := replaceAllSubmatch(re, text, func(g []string) string {
+		if err != nil {
+			return g[0]
+		}
+		s, e := repl(g)
+		if e != nil {
+			err = e
+			return g[0]
+		}
+		return s
+	})
+	if err != nil {
+		return "", err
+	}
+	return out, nil
+}
 
 // replaceAllSubmatch rewrites every match of re, passing the replacer the full
 // match (groups[0]) and its capture groups (groups[1:]); a group that did not
@@ -380,12 +404,12 @@ type phoneStep func(text string, p int) []int
 //nolint:gochecknoglobals // immutable pattern
 var phoneSteps = []phoneStep{
 	phoneCountryCode,
-	optionalByte(func(c byte) bool { return c == '(' }),
+	optionalRune(func(r rune) bool { return r == '(' }),
 	phoneDigits(3),
-	optionalByte(func(c byte) bool { return c == ')' }),
-	optionalByte(isPhoneSeparator),
+	optionalRune(func(r rune) bool { return r == ')' }),
+	optionalRune(isPhoneSeparator),
 	phoneDigits(3),
-	optionalByte(isPhoneSeparator),
+	optionalRune(isPhoneSeparator),
 	phoneDigits(4),
 }
 
@@ -414,10 +438,10 @@ func expandPhoneNumbers(text string) string {
 			continue
 		}
 		b.WriteString(text[last:i])
-		digits := make([]string, 0, end-i)
-		for j := i; j < end; j++ {
-			if isDigit(text[j]) {
-				digits = append(digits, text[j:j+1])
+		var digits []string
+		for _, r := range text[i:end] {
+			if pytext.IsDecimal(r) {
+				digits = append(digits, string(r))
 			}
 		}
 		b.WriteString(strings.Join(digits, " "))
@@ -437,10 +461,10 @@ func phoneCanStartAt(text string, i int) bool {
 	if i == 0 {
 		return true
 	}
-	if isDigit(text[i-1]) {
+	if digitBefore(text, i) {
 		return false
 	}
-	if text[i-1] == '.' && i >= 2 && isDigit(text[i-2]) {
+	if text[i-1] == '.' && digitBefore(text, i-1) {
 		return false
 	}
 	prev, _ := utf8.DecodeLastRuneInString(text[:i])
@@ -455,7 +479,7 @@ func matchPhone(text string, p int) (int, bool) {
 	var try func(step, pos int) (int, bool)
 	try = func(step, pos int) (int, bool) {
 		if step == len(phoneSteps) {
-			return pos, pos >= len(text) || !isDigit(text[pos])
+			return pos, digitAt(text, pos) == 0
 		}
 		for _, next := range phoneSteps[step](text, pos) {
 			if end, ok := try(step+1, next); ok {
@@ -479,15 +503,15 @@ func phoneCountryCode(text string, p int) []int {
 	default:
 		return []int{p}
 	}
-	return append(optionalByte(isPhoneSeparator)(text, q), p)
+	return append(optionalRune(isPhoneSeparator)(text, q), p)
 }
 
 // optionalByte reads one byte that satisfies ok, or nothing: with it first,
 // then without.
-func optionalByte(ok func(byte) bool) phoneStep {
+func optionalRune(ok func(rune) bool) phoneStep {
 	return func(text string, p int) []int {
-		if p < len(text) && ok(text[p]) {
-			return []int{p + 1, p}
+		if r, size := utf8.DecodeRuneInString(text[p:]); p < len(text) && ok(r) {
+			return []int{p + size, p}
 		}
 		return []int{p}
 	}
@@ -496,24 +520,97 @@ func optionalByte(ok func(byte) bool) phoneStep {
 // phoneDigits reads exactly n digits.
 func phoneDigits(n int) phoneStep {
 	return func(text string, p int) []int {
-		if p+n > len(text) || digitRunEnd(text, p) < p+n {
-			return nil
+		if end := digitsEnd(text, p, n); end >= 0 {
+			return []int{end}
 		}
-		return []int{p + n}
+		return nil
 	}
 }
 
-// isPhoneSeparator reports whether c may separate the parts of a phone
+// isPhoneSeparator reports whether r may separate the parts of a phone
 // number: whitespace, a dot or a dash.
-func isPhoneSeparator(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\r', '\f', '\v', '.', '-':
-		return true
-	}
-	return false
+func isPhoneSeparator(r rune) bool {
+	return r == '.' || r == '-' || pytext.IsSpace(r)
 }
 
-func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+// digitAt is the byte length of the decimal digit at text[i], or zero when
+// there is none. A digit is one of any script, as Python's \d matches.
+func digitAt(text string, i int) int {
+	if i >= len(text) {
+		return 0
+	}
+	if c := text[i]; c < utf8.RuneSelf {
+		if c >= '0' && c <= '9' {
+			return 1
+		}
+		return 0
+	}
+	if r, size := utf8.DecodeRuneInString(text[i:]); pytext.IsDecimal(r) {
+		return size
+	}
+	return 0
+}
+
+// digitBefore reports whether the character ending at byte offset i is a
+// decimal digit.
+func digitBefore(text string, i int) bool {
+	if i <= 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:i])
+	return pytext.IsDecimal(r)
+}
+
+// digitsEnd returns the offset just past exactly n decimal digits starting at
+// i, or -1 when fewer than n start there.
+func digitsEnd(text string, i, n int) int {
+	for range n {
+		size := digitAt(text, i)
+		if size == 0 {
+			return -1
+		}
+		i += size
+	}
+	return i
+}
+
+// digitEnds lists the offsets just past each decimal digit of the run
+// starting at i: after one digit, after two, and so on.
+func digitEnds(text string, i int) []int {
+	var ends []int
+	for size := digitAt(text, i); size > 0; size = digitAt(text, i) {
+		i += size
+		ends = append(ends, i)
+	}
+	return ends
+}
+
+// digitWords reads each decimal digit of s, in any script, as a word.
+func digitWords(s string) []string {
+	words := make([]string, 0, len(s))
+	for _, r := range s {
+		words = append(words, onesWords[pytext.DecimalValue(r)])
+	}
+	return words
+}
+
+// parseInt reads a run of decimal digits in any script as Python's int()
+// does, whatever its size.
+func parseInt(s string) *big.Int {
+	n, ok := pytext.Int(s)
+	if !ok {
+		return new(big.Int)
+	}
+	return n
+}
+
+// parseFloat reads a decimal number with digits in any script as Python's
+// float() does: a magnitude beyond the largest float is an infinity, not an
+// error.
+func parseFloat(s string) float64 {
+	f, _ := strconv.ParseFloat(pytext.ASCIIDigits(s), 64)
+	return f
+}
 
 //
 // Acronyms
@@ -792,11 +889,12 @@ type currencyMatch struct {
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
 func ExpandCurrency(_ context.Context, text string, _ frames.TextType) (string, error) {
-	return expandCurrency(text), nil
+	return expandCurrency(text)
 }
 
-// expandCurrency is the rewrite ExpandCurrency applies.
-func expandCurrency(text string) string {
+// expandCurrency is the rewrite ExpandCurrency applies. It fails with
+// ErrNumberTooLarge on an amount too large to spell.
+func expandCurrency(text string) (string, error) {
 	text = repeatRangeSymbols(text)
 	text = sayCurrencyRanges(text)
 	text = replaceSigns(text, func(text string, i int) bool {
@@ -820,14 +918,18 @@ func expandCurrency(text string) string {
 				b.WriteByte(' ')
 			}
 		}
-		b.WriteString(spokenCurrency(m, text[i:m.end]))
+		spoken, err := spokenCurrency(m)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(spoken)
 		i, last = m.end, m.end
 	}
 	if last == 0 {
-		return text
+		return text, nil
 	}
 	b.WriteString(text[last:])
-	return b.String()
+	return b.String(), nil
 }
 
 // repeatRangeSymbols writes a range with one symbol ("$10-20") in full ("$10 to
@@ -892,12 +994,8 @@ func repeatSymbol(text string, i int, m currencyMatch, second, secondScale strin
 	if m.scale == "" {
 		// A range goes up: in "$99-12 month plan" the second number is not a
 		// price.
-		low, err := strconv.ParseFloat(cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0")+"."+cmp.Or(m.frac, "0"), 64)
-		if err != nil {
-			return original
-		}
-		high, err := strconv.ParseFloat(strings.ReplaceAll(second, ",", ""), 64)
-		if err != nil || high <= low {
+		low := parseFloat(cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0") + "." + cmp.Or(m.frac, "0"))
+		if parseFloat(strings.ReplaceAll(second, ",", "")) <= low {
 			return original
 		}
 		first += secondScale
@@ -1083,51 +1181,58 @@ func matchCurrencyRange(text string, i int) (end, dashEnd int, ok bool) {
 	return 0, 0, false
 }
 
-// spokenCurrency reads one matched amount aloud. original is the matched text,
-// returned as is when the whole part does not fit an int64.
-func spokenCurrency(m currencyMatch, original string) string {
+// spokenCurrency reads one matched amount aloud. It fails with
+// ErrNumberTooLarge when the whole part is too large to spell.
+func spokenCurrency(m currencyMatch) (string, error) {
 	cur := currencyMap[m.symbol]
 	// An amount without a leading zero ("$.99") has no whole part.
-	wholeStr := cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0")
-	whole, err := strconv.ParseInt(wholeStr, 10, 64)
-	if err != nil {
-		return original
-	}
+	whole := parseInt(cmp.Or(strings.ReplaceAll(m.whole, ",", ""), "0"))
 	if m.scale != "" {
 		// "$2.5 billion" and "$2.5bn" read "two point five billion dollars":
 		// the fraction belongs to the scaled number, and the unit is always
 		// plural.
-		return spellDecimal(whole, m.frac) + " " + m.scale + " " + cur.plural
+		number, err := spellDecimal(whole, m.frac)
+		if err != nil {
+			return "", err
+		}
+		return number + " " + m.scale + " " + cur.plural, nil
 	}
-	result := amountWords(whole, cur.singular, cur.plural)
+	result, err := amountWords(whole, cur.singular, cur.plural)
+	if err != nil {
+		return "", err
+	}
 	if m.frac != "" && cur.centSingular != "" {
 		// Only the first two digits are subunits; anything past them is below
 		// what the currency can express.
-		cents, _ := strconv.ParseInt(padRight(truncate(m.frac, 2), 2, '0'), 10, 64)
-		if cents > 0 {
-			result += " and " + amountWords(cents, cur.centSingular, cur.centPlural)
+		cents := parseInt(padRight(firstRunes(m.frac, 2), 2, '0'))
+		if cents.Sign() > 0 {
+			words, _ := amountWords(cents, cur.centSingular, cur.centPlural)
+			result += " and " + words
 		} else if strings.Trim(m.frac, "0") != "" {
 			// No whole cents but a non-zero fraction ("$0.0085"): "zero
 			// dollars" would misstate the price, so read the amount as a
 			// decimal.
-			return spellDecimal(whole, m.frac) + " " + cur.plural
+			number, err := spellDecimal(whole, m.frac)
+			if err != nil {
+				return "", err
+			}
+			return number + " " + cur.plural, nil
 		}
 	}
-	return result
+	return result, nil
 }
 
 // spellDecimal spells whole and the digits of frac ("2", "50" is "two point
 // five"). Trailing zeros in frac are not read out.
-func spellDecimal(whole int64, frac string) string {
-	number := cardinal(whole)
-	if fraction := strings.TrimRight(frac, "0"); fraction != "" {
-		digits := make([]string, len(fraction))
-		for i := range fraction {
-			digits[i] = onesWords[fraction[i]-'0']
-		}
-		number += " point " + strings.Join(digits, " ")
+func spellDecimal(whole *big.Int, frac string) (string, error) {
+	number, err := spellInt(whole)
+	if err != nil {
+		return "", err
 	}
-	return number
+	if fraction := strings.TrimRight(frac, "0"); fraction != "" {
+		number += " point " + strings.Join(digitWords(fraction), " ")
+	}
+	return number, nil
 }
 
 // matchCurrency matches a currency amount starting at byte offset i: a symbol,
@@ -1150,7 +1255,7 @@ func matchCurrency(text string, i int) (currencyMatch, bool) {
 func currencyReadings(text string, i int) []currencyMatch {
 	var found []currencyMatch
 	for _, st := range currencyStarts(text, i) {
-		found = append(found, currencyReadingsAfter(text, st, skipSpaces(text, st.end))...)
+		found = append(found, currencyReadingsAfter(text, st, skipPySpaces(text, st.end))...)
 	}
 	return found
 }
@@ -1166,7 +1271,7 @@ func currencyReadingsAfter(text string, st currencyStart, p int) []currencyMatch
 	}
 	var found []currencyMatch
 	for _, wholeEnd := range wholeEnds {
-		if wholeEnd < len(text) && isDigit(text[wholeEnd]) {
+		if digitAt(text, wholeEnd) > 0 {
 			continue
 		}
 		// With a fraction, every digit of it: a shorter one leaves a digit
@@ -1200,16 +1305,23 @@ func groupedWholeEnds(text string, p int) []int {
 // the last three digits, "1,00,000") may end when it starts at p: a longer
 // lead before a shorter one, more groups before fewer.
 func indianWholeEnds(text string, p int) []int {
-	run := digitRunEnd(text, p) - p
+	run := digitEnds(text, p)
 	var ends []int
-	for lead := min(run, 2); lead >= 1; lead-- {
+	for lead := min(len(run), 2); lead >= 1; lead-- {
 		var groups []int
-		for q := p + lead; q+3 <= len(text) && text[q] == ',' && digitRunEnd(text, q+1) >= q+3; q += 3 {
-			groups = append(groups, q+3)
+		for q := run[lead-1]; q < len(text) && text[q] == ','; {
+			next := digitsEnd(text, q+1, 2)
+			if next < 0 {
+				break
+			}
+			groups = append(groups, next)
+			q = next
 		}
 		for _, q := range slices.Backward(groups) {
-			if q+4 <= len(text) && text[q] == ',' && digitRunEnd(text, q+1) >= q+4 {
-				ends = append(ends, q+4)
+			if q < len(text) && text[q] == ',' {
+				if end := digitsEnd(text, q+1, 3); end >= 0 {
+					ends = append(ends, end)
+				}
 			}
 		}
 	}
@@ -1220,25 +1332,27 @@ func indianWholeEnds(text string, p int) []int {
 // whole part of an amount starting at p may end: digits grouped by commas
 // (1,000), longest reading first, then a plain run of digits.
 func currencyWholeEnds(text string, p int) []int {
-	run := digitRunEnd(text, p) - p
-	if run == 0 {
+	run := digitEnds(text, p)
+	if len(run) == 0 {
 		return nil
 	}
 	var ends []int
-	for lead := min(run, 3); lead >= 1; lead-- {
-		groups := []int{p + lead}
-		for q := p + lead; q+4 <= len(text) && text[q] == ','; q += 4 {
-			if digitRunEnd(text, q+1) < q+4 {
+	for lead := min(len(run), 3); lead >= 1; lead-- {
+		groups := []int{run[lead-1]}
+		for q := run[lead-1]; q < len(text) && text[q] == ','; {
+			next := digitsEnd(text, q+1, 3)
+			if next < 0 {
 				break
 			}
-			groups = append(groups, q+4)
+			groups = append(groups, next)
+			q = next
 		}
 		for _, end := range slices.Backward(groups) {
 			ends = append(ends, end)
 		}
 	}
-	for n := run; n >= 1; n-- {
-		ends = append(ends, p+n)
+	for _, end := range slices.Backward(run) {
+		ends = append(ends, end)
 	}
 	return ends
 }
@@ -1318,49 +1432,43 @@ func wordRuneAt(text string, i int) bool {
 
 // dotDigitAt reports whether a "." followed by a digit starts at byte offset i.
 func dotDigitAt(text string, i int) bool {
-	return i+1 < len(text) && text[i] == '.' && isDigit(text[i+1])
+	return i < len(text) && text[i] == '.' && digitAt(text, i+1) > 0
 }
 
 // colonDigitAt reports whether text[i] is a colon followed by a digit, as in a
 // clock time or a ratio.
 func colonDigitAt(text string, i int) bool {
-	return i+1 < len(text) && text[i] == ':' && isDigit(text[i+1])
+	return i < len(text) && text[i] == ':' && digitAt(text, i+1) > 0
 }
 
-// digitRunEnd returns the offset just past the run of ASCII digits starting
+// digitRunEnd returns the offset just past the run of decimal digits starting
 // at i.
 func digitRunEnd(text string, i int) int {
-	for i < len(text) && isDigit(text[i]) {
-		i++
-	}
-	return i
-}
-
-// skipSpaces returns the offset just past the run of whitespace starting at i.
-func skipSpaces(text string, i int) int {
-	for i < len(text) {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if !unicode.IsSpace(r) {
-			break
-		}
+	for size := digitAt(text, i); size > 0; size = digitAt(text, i) {
 		i += size
 	}
 	return i
 }
 
-func amountWords(n int64, singular, plural string) string {
+func amountWords(n *big.Int, singular, plural string) (string, error) {
 	unit := plural
-	if n == 1 {
+	if n.IsInt64() && n.Int64() == 1 {
 		unit = singular
 	}
-	return cardinal(n) + " " + unit
+	words, err := spellInt(n)
+	if err != nil {
+		return "", err
+	}
+	return words + " " + unit, nil
 }
 
-// truncate returns at most the first n bytes of s. It is used on digits, which
-// are one byte each.
-func truncate(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+// firstRunes returns at most the first n characters of s.
+func firstRunes(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
 	}
 	return s
 }
@@ -1377,7 +1485,7 @@ func padRight(s string, width int, pad byte) string {
 //
 
 //nolint:gochecknoglobals // compiled once, immutable
-var percentRE = regexp.MustCompile(`(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\s*%`)
+var percentRE = regexp.MustCompile(`(\p{Nd}{1,3}(?:,\p{Nd}{3})*|\p{Nd}+)(?:\.(\p{Nd}+))?` + pytext.SpaceClass + `*%`)
 
 // ExpandPercentages returns a transform that expands percentage expressions
 // into spoken form, e.g. "50%" → "fifty percent". A thousands separator is part
@@ -1389,46 +1497,48 @@ var percentRE = regexp.MustCompile(`(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\s*%`)
 // ("1.0%" → "one percent"). With readTrailingZeros set, the fraction is read
 // one digit at a time, like ExpandNumbers, so every written digit is spoken
 // ("1.10%" → "one point one zero percent").
+//
+// A number too large to spell fails the transform with ErrNumberTooLarge.
 func ExpandPercentages(readTrailingZeros bool) Transform {
-	return transformOf(expandPercentages(readTrailingZeros))
+	return func(_ context.Context, text string, _ frames.TextType) (string, error) {
+		return expandPercentages(text, readTrailingZeros)
+	}
 }
 
-// expandPercentages is the rewrite ExpandPercentages returns.
-func expandPercentages(readTrailingZeros bool) rewrite {
-	toWords := func(g []string) string {
+// expandPercentages is the rewrite ExpandPercentages applies.
+func expandPercentages(text string, readTrailingZeros bool) (string, error) {
+	toWords := func(g []string) (string, error) {
 		whole := strings.ReplaceAll(g[1], ",", "")
+		var number string
+		var err error
 		if g[2] != "" && readTrailingZeros {
-			n, err := strconv.ParseInt(whole, 10, 64)
-			if err != nil {
-				return g[0]
+			number, err = spellInt(parseInt(whole))
+			number += " point " + strings.Join(digitWords(g[2]), " ")
+		} else {
+			value := whole
+			if g[2] != "" {
+				value += "." + g[2]
 			}
-			digits := make([]string, len(g[2]))
-			for i := range g[2] {
-				digits[i] = onesWords[g[2][i]-'0']
-			}
-			return cardinal(n) + " point " + strings.Join(digits, " ") + " percent"
+			number, err = spellFloat(parseFloat(value))
 		}
-		value := whole
-		if g[2] != "" {
-			value += "." + g[2]
+		if err != nil {
+			return "", err
 		}
-		return floatToWords(value) + " percent"
+		return number + " percent", nil
 	}
-	return func(text string) string {
-		text = insertMissingZeros(text, func(text string, i int) bool {
-			j := skipPySpaces(text, i)
-			return j < len(text) && text[j] == '%'
-		})
-		text = sayPercentRanges(text)
-		text = replaceSigns(text, func(text string, i int) bool {
-			// A hyphen joined to a preceding word or number is not a minus.
-			if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,%/+", r)) {
-				return false
-			}
-			return percentAhead(text, i+signLen(text, i))
-		})
-		return replaceAllSubmatch(percentRE, text, toWords)
-	}
+	text = insertMissingZeros(text, func(text string, i int) bool {
+		j := skipPySpaces(text, i)
+		return j < len(text) && text[j] == '%'
+	})
+	text = sayPercentRanges(text)
+	text = replaceSigns(text, func(text string, i int) bool {
+		// A hyphen joined to a preceding word or number is not a minus.
+		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,%/+", r)) {
+			return false
+		}
+		return percentAhead(text, i+signLen(text, i))
+	})
+	return replaceAllSubmatchErr(percentRE, text, toWords)
 }
 
 //
@@ -1475,7 +1585,7 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 	}
 	for _, wholeEnd := range groupedWholeEnds(text, p) {
 		if dotDigitAt(text, wholeEnd) {
-			for fracEnd := digitRunEnd(text, wholeEnd+1); fracEnd > wholeEnd+1; fracEnd-- {
+			for _, fracEnd := range slices.Backward(digitEnds(text, wholeEnd+1)) {
 				if ends(fracEnd) {
 					return numberMatch{p, fracEnd, text[p:wholeEnd], text[wholeEnd+1 : fracEnd]}, true
 				}
@@ -1492,13 +1602,13 @@ func matchNumber(text string, p int) (numberMatch, bool) {
 // that neither continues a word nor follows a digit and a dot or a colon (the
 // "5" of "1.5" or the "05" of "9:05").
 func numberStartsAt(text string, p int) bool {
-	if p >= len(text) || !isDigit(text[p]) {
+	if digitAt(text, p) == 0 {
 		return false
 	}
 	if r, _ := utf8.DecodeLastRuneInString(text[:p]); p > 0 && isWordRune(r) {
 		return false
 	}
-	return p < 2 || (text[p-1] != '.' && text[p-1] != ':') || !isDigit(text[p-2])
+	return p < 1 || (text[p-1] != '.' && text[p-1] != ':') || !digitBefore(text, p-1)
 }
 
 // DefaultDigitCutoff is the digit cutoff ExpandNumbers uses unless an option
@@ -1544,63 +1654,65 @@ func ExpandNumbers(opts ...NumbersOption) Transform {
 	for _, opt := range opts {
 		opt(&c)
 	}
-	return transformOf(expandNumbers(c))
-}
-
-// expandNumbers is the rewrite ExpandNumbers returns.
-func expandNumbers(c numbersConfig) rewrite {
-	return func(text string) string {
-		text = insertMissingZeros(text, func(text string, i int) bool {
-			return !wordRuneAt(text, i) && !dotDigitAt(text, i) && !colonDigitAt(text, i)
-		})
-		text = sayMinus(text, startsNumber)
-		return replaceNumbers(text, func(m numberMatch) string {
-			wholeStr := strings.ReplaceAll(m.whole, ",", "")
-			frac := m.frac
-			whole, err := strconv.ParseInt(wholeStr, 10, 64)
-			if err != nil {
-				return text[m.start:m.end]
-			}
-			// Thousand separators mark a quantity ("5,000 people"), never an ID
-			// or a year.
-			grouped := wholeStr != m.whole
-			if c.hasCutoff && whole > int64(c.cutoff) && !grouped {
-				out := decimalDigits(wholeStr)
-				if frac != "" {
-					out += " point " + decimalDigits(frac)
-				}
-				return out
-			}
-			if frac != "" {
-				// Reading the fraction one digit at a time keeps trailing zeros
-				// audible, which also keeps a decimal agreeing with the plural
-				// unit ExpandUnits picks for it ("1.0 kilometers").
-				digits := make([]string, len(frac))
-				for i := range frac {
-					digits[i] = onesWords[frac[i]-'0']
-				}
-				return cardinal(whole) + " point " + strings.Join(digits, " ")
-			}
-			return cardinal(whole)
-		})
+	return func(_ context.Context, text string, _ frames.TextType) (string, error) {
+		return expandNumbers(text, c)
 	}
 }
 
-// replaceNumbers rewrites every number findNumbers finds with repl.
-func replaceNumbers(text string, repl func(numberMatch) string) string {
+// expandNumbers is the rewrite ExpandNumbers applies.
+func expandNumbers(text string, c numbersConfig) (string, error) {
+	text = insertMissingZeros(text, func(text string, i int) bool {
+		return !wordRuneAt(text, i) && !dotDigitAt(text, i) && !colonDigitAt(text, i)
+	})
+	text = sayMinus(text, startsNumber)
+	return replaceNumbers(text, func(m numberMatch) (string, error) {
+		wholeStr := strings.ReplaceAll(m.whole, ",", "")
+		frac := m.frac
+		whole := parseInt(wholeStr)
+		// Thousand separators mark a quantity ("5,000 people"), never an ID
+		// or a year.
+		grouped := wholeStr != m.whole
+		if c.hasCutoff && whole.Cmp(big.NewInt(int64(c.cutoff))) > 0 && !grouped {
+			out := decimalDigits(wholeStr)
+			if frac != "" {
+				out += " point " + decimalDigits(frac)
+			}
+			return out, nil
+		}
+		words, err := spellInt(whole)
+		if err != nil {
+			return "", err
+		}
+		if frac != "" {
+			// Reading the fraction one digit at a time keeps trailing zeros
+			// audible, which also keeps a decimal agreeing with the plural
+			// unit ExpandUnits picks for it ("1.0 kilometers").
+			words += " point " + strings.Join(digitWords(frac), " ")
+		}
+		return words, nil
+	})
+}
+
+// replaceNumbers rewrites every number findNumbers finds with repl. The first
+// error stops the rewrite and is returned.
+func replaceNumbers(text string, repl func(numberMatch) (string, error)) (string, error) {
 	found := findNumbers(text)
 	if found == nil {
-		return text
+		return text, nil
 	}
 	var b strings.Builder
 	last := 0
 	for _, m := range found {
 		b.WriteString(text[last:m.start])
-		b.WriteString(repl(m))
+		spoken, err := repl(m)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(spoken)
 		last = m.end
 	}
 	b.WriteString(text[last:])
-	return b.String()
+	return b.String(), nil
 }
 
 //
@@ -1671,26 +1783,11 @@ var (
 	// they immediately follow a digit with no space ("5m", not "1 m people").
 	ambiguousUnits = map[string]bool{"in": true, "m": true, "g": true, "l": true}
 
-	// A rate expands whole, so it is matched before single units. The slash
-	// marks any unit as one, so even an ambiguous unit may follow a space
-	// ("9.8 m/s"). Optional spaces around the slash cover the common written
-	// form "km / h".
-	rateRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + longestFirst(slices.Collect(maps.Keys(unitMap))) +
-		`)\s*/\s*(` + longestFirst(slices.Collect(maps.Keys(perUnitMap))) + `)\b`)
-	// Unambiguous units allow optional whitespace between the number and the
-	// unit, and match in any case.
-	unitRE = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(` + unitAlternation(false) + `)\b`)
-	// Ambiguous units must follow the digit with no space, and match case
-	// sensitively: "5M" (million) and "5G" (the network) are not meters or
-	// grams. Liters are also written with a capital "L".
-	ambiguousUnitRE = regexp.MustCompile(`(\d+(?:\.\d+)?)(` + unitAlternation(true, "L") + `)\b`)
+	// timeUnitCapitals are the time units that are left alone written in
+	// capitals, where they collide with acronyms ("the Q3 HR report"), longest
+	// first.
+	timeUnitCapitals = []string{"HRS", "MINS", "SECS", "HR", "MIN", "SEC"}
 
-	// degreeRE finds a number and a degree sign: "25°C", "25°c", "72 °F", "a 90°
-	// turn".
-	// The degree sign is not a word, so a TTS engine may skip it or read the
-	// scale letter on its own ("twenty-five C"). What may follow the sign is
-	// checked by matchDegree.
-	degreeRE = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*°`)
 	// The unit abbreviations, longest first, for matching by hand: all of them,
 	// the time units written after a slash, the unambiguous ones, and the
 	// ambiguous ones with the capital "L" of liters.
@@ -1703,12 +1800,6 @@ var (
 	degreeScales = map[byte]string{'C': " Celsius", 'c': " Celsius", 'F': " Fahrenheit", 'f': " Fahrenheit"}
 )
 
-// unitAlternation builds a regex alternation of the ambiguous or unambiguous
-// unit abbreviations, plus any extra spellings of them.
-func unitAlternation(ambiguous bool, extra ...string) string {
-	return longestFirst(unitsWhere(ambiguous, extra...))
-}
-
 // unitsWhere lists the ambiguous or unambiguous unit abbreviations, plus any
 // extra spellings of them.
 func unitsWhere(ambiguous bool, extra ...string) []string {
@@ -1719,12 +1810,6 @@ func unitsWhere(ambiguous bool, extra ...string) []string {
 		}
 	}
 	return units
-}
-
-// longestFirst builds a regex alternation of words, longest first so a longer
-// word wins over a prefix of it ("mph" before "mi").
-func longestFirst(words []string) string {
-	return strings.Join(longestFirstList(words), "|")
 }
 
 // longestFirstList sorts a copy of words longest first.
@@ -1743,22 +1828,18 @@ func longestFirstList(words []string) []string {
 // e.g. "5km" → "5 kilometers", "100kph" → "100 kilometers per hour". A quantity
 // of exactly one takes the singular form, "1km" → "1 kilometer". The dash of a
 // range reads "to" ("5-10km" → "5 to 10 kilometers") and a leading minus sign
-// reads "minus" ("-5°C" → "minus 5 degrees Celsius").
+// reads "minus" ("-5°C" → "minus 5 degrees Celsius"). A time unit written in
+// capitals is left alone, since it reads as an acronym ("the Q3 HR report").
+//
+// Units match in any case, with Python's rules for which letters are the same
+// ignoring case. A look-alike letter that matches but has no spoken form
+// ("5 ſec", with a long s) fails the transform.
 func ExpandUnits(_ context.Context, text string, _ frames.TextType) (string, error) {
-	return expandUnits(text), nil
+	return expandUnits(text)
 }
 
 // expandUnits is the rewrite ExpandUnits applies.
-func expandUnits(text string) string {
-	expand := func(g []string) string {
-		forms := unitMap[strings.ToLower(g[2])]
-		// Only a bare "1" takes the singular; a decimal such as "1.0" reads as
-		// plural in speech, and ExpandNumbers spells it out that way.
-		if g[1] == "1" {
-			return g[1] + " " + forms.singular
-		}
-		return g[1] + " " + forms.plural
-	}
+func expandUnits(text string) (string, error) {
 	text = insertMissingZeros(text, func(text string, i int) bool {
 		return len(attachedUnitEnds(text, i)) > 0
 	})
@@ -1770,12 +1851,171 @@ func expandUnits(text string) string {
 		}
 		return unitQuantityAt(text, i+signLen(text, i))
 	})
-	text = expandDegrees(text)
-	text = replaceAllSubmatch(rateRE, text, func(g []string) string {
-		return expand(g) + " per " + perUnitMap[strings.ToLower(g[3])]
-	})
-	text = replaceAllSubmatch(unitRE, text, expand)
-	return replaceAllSubmatch(ambiguousUnitRE, text, expand)
+	text, _ = substitute(text, matchDegrees)
+	text, err := substitute(text, matchRate)
+	if err != nil {
+		return "", err
+	}
+	if text, err = substitute(text, matchUnit); err != nil {
+		return "", err
+	}
+	return substitute(text, matchAmbiguousUnit)
+}
+
+// unitMatcher reports whether a match starts at text[i], where it ends and
+// what replaces it.
+type unitMatcher func(text string, i int) (end int, repl string, ok bool, err error)
+
+// substitute rewrites text left to right the way Python's re.sub does with a
+// pattern that never matches empty: match is tried at each character, and
+// reports whether a match starts at text[i], where it ends and what replaces
+// it. Its first error stops the rewrite and is returned.
+func substitute(text string, match unitMatcher) (string, error) {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		end, repl, ok, err := match(text, i)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			_, size := utf8.DecodeRuneInString(text[i:])
+			i += size
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(repl)
+		i, last = end, end
+	}
+	if last == 0 {
+		return text, nil
+	}
+	b.WriteString(text[last:])
+	return b.String(), nil
+}
+
+// unitNumberEnds lists where the number of a quantity starting at text[i] may
+// end, in the order they are tried: digits with a decimal part, then without.
+func unitNumberEnds(text string, i int) []int {
+	end := digitRunEnd(text, i)
+	if end == i {
+		return nil
+	}
+	if dotDigitAt(text, end) {
+		return []int{digitRunEnd(text, end+1), end}
+	}
+	return []int{end}
+}
+
+// timeUnitCapitalsAt reports whether a time unit written in capitals ("HR",
+// "MINS") stands as a word at text[j].
+func timeUnitCapitalsAt(text string, j int) bool {
+	for _, u := range timeUnitCapitals {
+		if strings.HasPrefix(text[j:], u) && !wordRuneAt(text, j+len(u)) {
+			return true
+		}
+	}
+	return false
+}
+
+// errNoSpokenUnit reports a unit matched ignoring case that has no spoken
+// form.
+var errNoSpokenUnit = errors.New("text: unit has no spoken form")
+
+// spokenUnit reads a number and the unit written after it. Only a bare "1"
+// takes the singular; a decimal such as "1.0" reads as plural in speech, and
+// ExpandNumbers spells it out that way. The unit is looked up by its Python
+// lowercase form, which a look-alike letter matched ignoring case ("ſec")
+// does not have.
+func spokenUnit(number, unit string) (string, error) {
+	forms, ok := unitMap[unitLower(unit)]
+	if !ok {
+		return "", fmt.Errorf("%w: %q", errNoSpokenUnit, unitLower(unit))
+	}
+	if number == "1" {
+		return number + " " + forms.singular, nil
+	}
+	return number + " " + forms.plural, nil
+}
+
+// unitLower is Python's str.lower for a unit matched ignoring case. Of the
+// letters that match a unit's letters, only "İ" lowercases differently in
+// Go, to "i" where Python writes "i̇".
+func unitLower(s string) string {
+	return strings.ToLower(strings.ReplaceAll(s, "İ", "i\u0307"))
+}
+
+// matchRate matches a rate at text[i]: a number, any unit, a slash and a time
+// unit ("5km/h", "9.8 m/s", "10 km / h"). A rate expands whole, so it is
+// matched before single units, and the slash marks any unit as one, so even an
+// ambiguous unit may follow a space.
+func matchRate(text string, i int) (int, string, bool, error) {
+	for _, numEnd := range unitNumberEnds(text, i) {
+		j := skipPySpaces(text, numEnd)
+		if timeUnitCapitalsAt(text, j) {
+			continue
+		}
+		for _, u := range allUnitsLongestFirst {
+			n, ok := pytext.IgnoreCasePrefix(text[j:], u)
+			if !ok {
+				continue
+			}
+			k := skipPySpaces(text, j+n)
+			if k >= len(text) || text[k] != '/' {
+				continue
+			}
+			k = skipPySpaces(text, k+1)
+			for _, per := range perUnitsLongestFirst {
+				m, ok := pytext.IgnoreCasePrefix(text[k:], per)
+				if !ok || wordRuneAt(text, k+m) {
+					continue
+				}
+				spoken, err := spokenUnit(text[i:numEnd], text[j:j+n])
+				if err != nil {
+					return 0, "", false, err
+				}
+				perSpoken, ok := perUnitMap[unitLower(text[k:k+m])]
+				if !ok {
+					return 0, "", false, fmt.Errorf("%w: %q", errNoSpokenUnit, unitLower(text[k:k+m]))
+				}
+				return k + m, spoken + " per " + perSpoken, true, nil
+			}
+		}
+	}
+	return 0, "", false, nil
+}
+
+// matchUnit matches a number and an unambiguous unit at text[i], with
+// optional spaces between them ("5km", "5 km").
+func matchUnit(text string, i int) (int, string, bool, error) {
+	for _, numEnd := range unitNumberEnds(text, i) {
+		j := skipPySpaces(text, numEnd)
+		if timeUnitCapitalsAt(text, j) {
+			continue
+		}
+		for _, u := range unambiguousUnitsLongestFirst {
+			if n, ok := pytext.IgnoreCasePrefix(text[j:], u); ok && !wordRuneAt(text, j+n) {
+				spoken, err := spokenUnit(text[i:numEnd], text[j:j+n])
+				return j + n, spoken, err == nil, err
+			}
+		}
+	}
+	return 0, "", false, nil
+}
+
+// matchAmbiguousUnit matches a number and an ambiguous unit written tight
+// against it, in the case it is listed in: "5m" is meters, but "5M"
+// (million), "5G" (the network) and "1 in 5" are left alone.
+func matchAmbiguousUnit(text string, i int) (int, string, bool, error) {
+	for _, numEnd := range unitNumberEnds(text, i) {
+		for _, u := range ambiguousUnitsLongestFirst {
+			if strings.HasPrefix(text[numEnd:], u) && !wordRuneAt(text, numEnd+len(u)) {
+				spoken, err := spokenUnit(text[i:numEnd], u)
+				return numEnd + len(u), spoken, err == nil, err
+			}
+		}
+	}
+	return 0, "", false, nil
 }
 
 // sayUnitRanges reads the dash of a range of unit quantities as "to": "5-10km"
@@ -1917,38 +2157,28 @@ func skipPySpaces(text string, i int) int {
 	return i
 }
 
-// expandDegrees reads each degree sign after a number as "degrees", with the
-// scale that follows it: "25°C" → "25 degrees Celsius", "a 90° turn" → "a 90
-// degrees turn". A sign directly followed by another letter or a digit ("40°N",
-// "40°30′") is left alone.
-func expandDegrees(text string) string {
-	var b strings.Builder
-	last, pos := 0, 0
-	for pos < len(text) {
-		loc := degreeRE.FindStringSubmatchIndex(text[pos:])
-		if loc == nil {
-			break
-		}
-		start, signEnd := pos+loc[0], pos+loc[1]
-		end, scale, ok := matchDegree(text, signEnd)
-		if !ok {
-			pos = signEnd
+// matchDegrees matches a number and a degree sign at text[i], with the scale
+// that follows it: "25°C" → "25 degrees Celsius", "a 90° turn" → "a 90
+// degrees turn". A sign directly followed by another letter or a digit
+// ("40°N", "40°30′") is left alone.
+func matchDegrees(text string, i int) (int, string, bool, error) {
+	for _, numEnd := range unitNumberEnds(text, i) {
+		j := skipPySpaces(text, numEnd)
+		if !strings.HasPrefix(text[j:], "°") {
 			continue
 		}
-		number := text[pos+loc[2] : pos+loc[3]]
+		end, scale, ok := matchDegree(text, j+len("°"))
+		if !ok {
+			continue
+		}
+		number := text[i:numEnd]
 		degrees := "degrees"
 		if number == "1" {
 			degrees = "degree"
 		}
-		b.WriteString(text[last:start])
-		b.WriteString(number + " " + degrees + scale)
-		last, pos = end, end
+		return end, number + " " + degrees + scale, true, nil
 	}
-	if last == 0 {
-		return text
-	}
-	b.WriteString(text[last:])
-	return b.String()
+	return 0, "", false, nil
 }
 
 // matchDegree reads what follows the degree sign ending at i: optional spaces
@@ -1956,10 +2186,7 @@ func expandDegrees(text string) string {
 // letter or a digit. It returns where the match ends and the spoken scale, and
 // false when the sign is part of something else.
 func matchDegree(text string, i int) (end int, scale string, ok bool) {
-	j := i
-	for j < len(text) && isASCIISpace(text[j]) {
-		j++
-	}
+	j := skipPySpaces(text, i)
 	if j < len(text) && degreeScales[text[j]] != "" && (j+1 == len(text) || !isASCIILetter(text[j+1])) {
 		return j + 1, degreeScales[text[j]], true
 	}
@@ -1967,7 +2194,7 @@ func matchDegree(text string, i int) (end int, scale string, ok bool) {
 		return i, "", true
 	}
 	r, _ := utf8.DecodeRuneInString(text[i:])
-	if (r < utf8.RuneSelf && isASCIILetter(byte(r))) || unicode.IsDigit(r) {
+	if (r < utf8.RuneSelf && isASCIILetter(byte(r))) || pytext.IsDecimal(r) {
 		return 0, "", false
 	}
 	return i, "", true
@@ -1976,15 +2203,6 @@ func matchDegree(text string, i int) (end int, scale string, ok bool) {
 // isASCIILetter reports whether c is a letter from a to z in either case.
 func isASCIILetter(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
-}
-
-// isASCIISpace reports whether c is whitespace to the \s of package regexp.
-func isASCIISpace(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\f', '\r':
-		return true
-	}
-	return false
 }
 
 //
