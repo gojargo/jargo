@@ -7,20 +7,26 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/clock"
+	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 )
 
 const testRate = 16000
 
-// capture collects what the callbacks were handed.
+// capture collects what the events were raised with.
 type capture struct {
+	p        *Processor
 	mu       sync.Mutex
 	merged   []byte
 	user     []byte
@@ -32,10 +38,52 @@ type capture struct {
 	flushes  int
 }
 
-func (c *capture) tracks() (user, bot []byte) {
+// lock lets the event handlers still running finish, then locks what they
+// collected for reading.
+func (c *capture) lock() {
+	settle(c.p)
 	c.mu.Lock()
+}
+
+func (c *capture) tracks() (user, bot []byte) {
+	c.lock()
 	defer c.mu.Unlock()
 	return c.user, c.bot
+}
+
+// attach subscribes the capture to the processor's events.
+func (c *capture) attach(p *Processor) {
+	c.p = p
+	ev := p.Events()
+	event.OnSignal(ev, EventRecordingStarted, func(context.Context) {
+		c.mu.Lock()
+		c.started++
+		c.mu.Unlock()
+	})
+	event.OnSignal(ev, EventRecordingStopped, func(context.Context) {
+		c.mu.Lock()
+		c.stopped++
+		c.mu.Unlock()
+	})
+	event.On(ev, EventAudioData, func(_ context.Context, d AudioData) {
+		c.mu.Lock()
+		c.merged = d.Audio
+		c.rate, c.channels = d.SampleRate, d.NumChannels
+		c.flushes++
+		c.mu.Unlock()
+	})
+	event.On(ev, EventTrackAudioData, func(_ context.Context, d TrackAudioData) {
+		c.mu.Lock()
+		c.user, c.bot = d.User, d.Bot
+		c.rate, c.channels = d.SampleRate, d.NumChannels
+		c.mu.Unlock()
+	})
+}
+
+// settle waits for the processor's event handlers still running: each runs as
+// a task of its own.
+func settle(p *Processor) {
+	p.Events().Cleanup(context.Background())
 }
 
 // newProc builds a processor ready to record: the start frame has been through
@@ -47,31 +95,8 @@ func newProc(t *testing.T, cfg Config, got *capture, start bool) *Processor {
 	if cfg.NumChannels == 0 {
 		cfg.NumChannels = 2
 	}
-	cfg.OnRecordingStarted = func() {
-		got.mu.Lock()
-		got.started++
-		got.mu.Unlock()
-	}
-	cfg.OnRecordingStopped = func() {
-		got.mu.Lock()
-		got.stopped++
-		got.mu.Unlock()
-	}
-	cfg.OnAudioData = func(audio []byte, rate, channels int) {
-		got.mu.Lock()
-		got.merged = audio
-		got.rate, got.channels = rate, channels
-		got.flushes++
-		got.mu.Unlock()
-	}
-	cfg.OnTrackAudioData = func(user, bot []byte, rate, channels int) {
-		got.mu.Lock()
-		got.user, got.bot = user, bot
-		got.rate, got.channels = rate, channels
-		got.mu.Unlock()
-	}
-
 	p := New(cfg)
+	got.attach(p)
 	// Setup before the start frame, as a pipeline would: the base opens its
 	// frame task there and needs the session context.
 	if err := p.Setup(context.Background(), processor.Setup{Clock: clock.NewSystem()}); err != nil {
@@ -80,7 +105,7 @@ func newProc(t *testing.T, cfg Config, got *capture, start bool) *Processor {
 	t.Cleanup(func() { _ = p.Cleanup(context.Background()) })
 	send(t, p, frames.NewStartFrame())
 	if start {
-		p.StartRecording()
+		p.StartRecording(context.Background())
 	}
 	return p
 }
@@ -130,7 +155,7 @@ func TestFlushUserAudioPadsBotTrack(t *testing.T) {
 		t.Fatalf("bot track = %x, want silence of the same length", gotBot)
 	}
 
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.rate != testRate || got.channels != 2 {
 		t.Fatalf("delivered at %d Hz on %d channels, want %d on 2", got.rate, got.channels, testRate)
@@ -165,7 +190,7 @@ func TestFlushBotAudioPadsUserTrack(t *testing.T) {
 		t.Fatalf("bot track = %x, want %x", gotBot, bot)
 	}
 
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if !bytes.Equal(got.merged[0:2], []byte{0, 0}) || !bytes.Equal(got.merged[2:4], bot[0:2]) ||
 		!bytes.Equal(got.merged[4:6], []byte{0, 0}) || !bytes.Equal(got.merged[6:8], bot[2:4]) {
@@ -192,7 +217,7 @@ func TestStereoBotAudioIsDownmixedBeforeRecording(t *testing.T) {
 
 	send(t, p, frames.NewOutputAudioRawFrame(pcm16(1000, 3000, -4000, 1000), testRate, 2))
 
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if want := pcm16(0, 2000, 0, -1500); !bytes.Equal(got.merged, want) || got.rate != testRate || got.channels != 2 {
 		t.Fatalf("recorded %x at %d Hz on %d channels, want %x at %d Hz on 2",
@@ -213,7 +238,9 @@ func TestNoSilenceIntoTheBotTrackWhileTheBotSpeaks(t *testing.T) {
 	send(t, p, frames.NewBotStartedSpeakingFrame())
 	userAudio(t, p, []byte{5, 6, 7, 8})
 	botAudio(t, p, bot)
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	_, gotBot := got.tracks()
 	if !bytes.Equal(gotBot[:4], bot) {
@@ -235,7 +262,9 @@ func TestNoSilenceIntoTheUserTrackWhileTheUserSpeaks(t *testing.T) {
 	send(t, p, frames.NewUserStartedSpeakingFrame())
 	botAudio(t, p, []byte{5, 6, 7, 8})
 	userAudio(t, p, user)
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser[:4], user) {
@@ -266,7 +295,9 @@ func TestSilenceResumesIntoTheBotTrackOnceItStopsSpeaking(t *testing.T) {
 		t.Fatalf("bot track holds %d bytes, want 8: the sync resumes once the bot is quiet, "+
 			"catching up to where the user was before the third frame", botLen)
 	}
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // And the same on the user's side.
@@ -287,7 +318,9 @@ func TestSilenceResumesIntoTheUserTrackOnceTheyStopSpeaking(t *testing.T) {
 		t.Fatalf("user track holds %d bytes, want 8: the sync resumes once the user is quiet",
 			userLen)
 	}
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // ago returns a timestamp d in the past, for a test that needs a gap without
@@ -489,7 +522,9 @@ func TestStoppingClearsTheTimestamps(t *testing.T) {
 	p.lastBot = ago(time.Second)
 	p.mu.Unlock()
 
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -543,7 +578,9 @@ func TestStartFrameEnablesRecording(t *testing.T) {
 
 	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
 	userAudio(t, p, audio)
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser, audio) {
@@ -656,7 +693,9 @@ func TestAutoStartBeginsOnTheStartFrame(t *testing.T) {
 
 	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
 	userAudio(t, p, audio)
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	gotUser, _ := got.tracks()
 	if !bytes.Equal(gotUser, audio) {
@@ -671,10 +710,10 @@ func TestAutoStartIsOffByDefault(t *testing.T) {
 	if p.Recording() {
 		t.Fatal("the recording began without being asked to")
 	}
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.started != 0 {
-		t.Fatalf("the started callback fired %d times, want none", got.started)
+		t.Fatalf("EventRecordingStarted fired %d times, want none", got.started)
 	}
 }
 
@@ -682,10 +721,10 @@ func TestAutoStartIsOffByDefault(t *testing.T) {
 func TestAutoStartAnnouncesItself(t *testing.T) {
 	got := &capture{}
 	newProc(t, Config{AutoStart: true}, got, false)
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.started != 1 {
-		t.Fatalf("the started callback fired %d times, want once", got.started)
+		t.Fatalf("EventRecordingStarted fired %d times, want once", got.started)
 	}
 }
 
@@ -700,15 +739,15 @@ func TestARedundantStartChangesNothing(t *testing.T) {
 		t.Fatal("the audio was not recorded")
 	}
 
-	p.StartRecording()
+	p.StartRecording(context.Background())
 
 	if !p.hasAudio() {
 		t.Fatal("starting again threw away what had been recorded")
 	}
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.started != 1 {
-		t.Fatalf("the started callback fired %d times, want once", got.started)
+		t.Fatalf("EventRecordingStarted fired %d times, want once", got.started)
 	}
 }
 
@@ -719,18 +758,47 @@ func TestStoppingDeliversBeforeAnnouncing(t *testing.T) {
 	p := newProc(t, Config{}, got, true)
 
 	userAudio(t, p, []byte{0xe8, 0x03, 0x18, 0xfc})
-	p.StopRecording()
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.flushes != 1 {
 		t.Fatalf("the audio was delivered %d times, want once", got.flushes)
 	}
 	if got.stopped != 1 {
-		t.Fatalf("the stopped callback fired %d times, want once", got.stopped)
+		t.Fatalf("EventRecordingStopped fired %d times, want once", got.stopped)
 	}
 	if p.Recording() {
 		t.Fatal("still recording after the stop")
+	}
+}
+
+// Cleaning the processor up stops the recording, so a pipeline torn down
+// without an EndFrame or a CancelFrame reaching it (a StopFrame, a failed
+// start) still hands its last audio over and announces the stop. The handlers
+// have run by the time Cleanup returns.
+func TestCleanupStopsTheRecording(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{}, got, true)
+
+	audio := []byte{0xe8, 0x03, 0x18, 0xfc}
+	userAudio(t, p, audio)
+	if err := p.Cleanup(context.Background()); err != nil {
+		t.Fatalf("Cleanup: %v", err)
+	}
+
+	if p.Recording() {
+		t.Fatal("still recording after Cleanup")
+	}
+	got.mu.Lock()
+	defer got.mu.Unlock()
+	if !bytes.Equal(got.user, audio) {
+		t.Fatalf("user track = %x, want %x handed over by Cleanup", got.user, audio)
+	}
+	if got.stopped != 1 {
+		t.Fatalf("EventRecordingStopped fired %d times, want once", got.stopped)
 	}
 }
 
@@ -741,10 +809,10 @@ func TestEndingWithoutARecordingAnnouncesNothing(t *testing.T) {
 
 	send(t, p, frames.NewEndFrame())
 
-	got.mu.Lock()
+	got.lock()
 	defer got.mu.Unlock()
 	if got.stopped != 0 {
-		t.Fatalf("the stopped callback fired %d times with no recording to stop", got.stopped)
+		t.Fatalf("EventRecordingStopped fired %d times with no recording to stop", got.stopped)
 	}
 }
 
@@ -896,7 +964,9 @@ func TestSynthesizedAudioLandsOnTheBotTrack(t *testing.T) {
 			p := newProc(t, Config{}, got, true)
 
 			send(t, p, frame)
-			p.StopRecording()
+			if err := p.StopRecording(context.Background()); err != nil {
+				t.Fatal(err)
+			}
 
 			gotUser, gotBot := got.tracks()
 			if !bytes.Equal(gotBot, audio) {
@@ -911,6 +981,7 @@ func TestSynthesizedAudioLandsOnTheBotTrack(t *testing.T) {
 
 // turnCapture collects the turns handed over.
 type turnCapture struct {
+	p    *Processor
 	mu   sync.Mutex
 	user [][]byte
 	bot  [][]byte
@@ -919,21 +990,46 @@ type turnCapture struct {
 }
 
 func (c *turnCapture) config() Config {
-	return Config{
-		EnableTurnAudio: true,
-		OnUserTurnAudioData: func(audio []byte, rate, ch int) {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			c.user = append(c.user, audio)
-			c.rate, c.ch = rate, ch
-		},
-		OnBotTurnAudioData: func(audio []byte, rate, ch int) {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			c.bot = append(c.bot, audio)
-			c.rate, c.ch = rate, ch
-		},
-	}
+	return Config{EnableTurnAudio: true}
+}
+
+// attachRuns collects each run of speech, from the per-run events.
+func (c *turnCapture) attachRuns(p *Processor) {
+	c.p = p
+	event.On(p.Events(), EventUserTurnAudioData, func(_ context.Context, d AudioData) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.user = append(c.user, d.Audio)
+		c.rate, c.ch = d.SampleRate, d.NumChannels
+	})
+	event.On(p.Events(), EventBotTurnAudioData, func(_ context.Context, d AudioData) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.bot = append(c.bot, d.Audio)
+		c.rate, c.ch = d.SampleRate, d.NumChannels
+	})
+}
+
+// attachTurns collects each turn, from the per-turn events.
+func (c *turnCapture) attachTurns(p *Processor) {
+	c.p = p
+	event.On(p.Events(), EventUserTurnAudio, func(_ context.Context, d TurnAudioData) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.user = append(c.user, d.Audio)
+	})
+	event.On(p.Events(), EventBotTurnAudio, func(_ context.Context, d TurnAudioData) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.bot = append(c.bot, d.Audio)
+	})
+}
+
+// lock lets the event handlers still running finish, then locks what they
+// collected for reading.
+func (c *turnCapture) lock() {
+	settle(c.p)
+	c.mu.Lock()
 }
 
 // A turn's audio is handed over as that turn ends, so it can be scored,
@@ -945,13 +1041,14 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
 		userAudio(t, p, []byte{5, 6, 7, 8})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.user) != 1 {
 			t.Fatalf("%d user turns handed over, want one", len(turns.user))
@@ -969,6 +1066,7 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
@@ -978,7 +1076,7 @@ func TestTurnAudio(t *testing.T) {
 		userAudio(t, p, []byte{9, 10, 11, 12})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.user) != 2 {
 			t.Fatalf("%d user turns handed over, want two", len(turns.user))
@@ -994,13 +1092,14 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		userAudio(t, p, []byte{1, 2, 3, 4}) // before anyone knew
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{5, 6, 7, 8})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if want := []byte{1, 2, 3, 4, 5, 6, 7, 8}; !bytes.Equal(turns.user[0], want) {
 			t.Fatalf("the turn holds %x, want the run-up with it, %x", turns.user[0], want)
@@ -1012,6 +1111,7 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		// Two seconds of audio with nobody speaking.
 		chunk := make([]byte, testRate/10*2) // 100ms
@@ -1031,13 +1131,14 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		botAudio(t, p, []byte{1, 2, 3, 4}) // not speaking yet: not its turn
 		send(t, p, frames.NewBotStartedSpeakingFrame())
 		botAudio(t, p, []byte{5, 6, 7, 8})
 		send(t, p, frames.NewBotStoppedSpeakingFrame())
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.bot) != 1 {
 			t.Fatalf("%d bot turns handed over, want one", len(turns.bot))
@@ -1052,11 +1153,14 @@ func TestTurnAudio(t *testing.T) {
 		turns := &turnCapture{}
 		got := &capture{}
 		p := newProc(t, turns.config(), got, true)
+		turns.attachRuns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
-		p.StopRecording()
+		if err := p.StopRecording(context.Background()); err != nil {
+			t.Fatal(err)
+		}
 
 		gotUser, _ := got.tracks()
 		if want := []byte{1, 2, 3, 4}; !bytes.Equal(gotUser, want) {
@@ -1071,12 +1175,13 @@ func TestTurnAudio(t *testing.T) {
 		cfg.EnableTurnAudio = false
 		got := &capture{}
 		p := newProc(t, cfg, got, true)
+		turns.attachRuns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
 		send(t, p, frames.NewUserStoppedSpeakingFrame())
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.user) != 0 {
 			t.Fatalf("%d turns handed over with turn audio switched off", len(turns.user))
@@ -1087,32 +1192,14 @@ func TestTurnAudio(t *testing.T) {
 // Starting and stopping a recording treat the turn buffers differently:
 // stopping keeps them and starting clears them.
 func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
-	// turnConfig captures the per-turn handovers, which are what the turn
-	// buffers feed.
-	turnConfig := func(c *turnCapture) Config {
-		cfg := c.config()
-		cfg.OnUserTurnAudio = func(d TurnAudioData) {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			c.user = append(c.user, d.Audio)
-		}
-		cfg.OnBotTurnAudio = func(d TurnAudioData) {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			c.bot = append(c.bot, d.Audio)
-		}
-		// The per-run callbacks would mix into the same slices, so leave them off.
-		cfg.OnUserTurnAudioData = nil
-		cfg.OnBotTurnAudioData = nil
-		return cfg
-	}
-
 	t.Run("stopping keeps what the open turn had gathered", func(t *testing.T) {
 		// The turn tracker ends a turn on its own schedule, so a turn can end
 		// after the recording has been stopped. What it had gathered is still
 		// its audio, and clearing the turn buffers on stop would lose it.
 		turns := &turnCapture{}
-		p := newProc(t, turnConfig(turns), &capture{}, true)
+		p := newProc(t, turns.config(), &capture{}, true)
+		// The per-turn events, which are what the turn buffers feed.
+		turns.attachTurns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
@@ -1122,10 +1209,12 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 		send(t, p, frames.NewBotStartedSpeakingFrame())
 		botAudio(t, p, []byte{5, 6, 7, 8})
 
-		p.StopRecording()
-		p.emitTurnAudio(1)
+		if err := p.StopRecording(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		p.emitTurnAudio(context.Background(), 1)
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.user) != 1 || !bytes.Equal(turns.user[0], []byte{1, 2, 3, 4}) {
 			t.Errorf("user turns = %x, want the audio gathered before the stop", turns.user)
@@ -1139,7 +1228,9 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 		// A turn half-heard before this recording began belongs to nothing it
 		// is going to report.
 		turns := &turnCapture{}
-		p := newProc(t, turnConfig(turns), &capture{}, true)
+		p := newProc(t, turns.config(), &capture{}, true)
+		// The per-turn events, which are what the turn buffers feed.
+		turns.attachTurns(p)
 
 		send(t, p, frames.NewUserStartedSpeakingFrame())
 		userAudio(t, p, []byte{1, 2, 3, 4})
@@ -1147,11 +1238,13 @@ func TestStartAndStopTreatTheTurnBuffersDifferently(t *testing.T) {
 		send(t, p, frames.NewBotStartedSpeakingFrame())
 		botAudio(t, p, []byte{5, 6, 7, 8})
 
-		p.StopRecording()
-		p.StartRecording()
-		p.emitTurnAudio(1)
+		if err := p.StopRecording(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		p.StartRecording(context.Background())
+		p.emitTurnAudio(context.Background(), 1)
 
-		turns.mu.Lock()
+		turns.lock()
 		defer turns.mu.Unlock()
 		if len(turns.user) != 0 || len(turns.bot) != 0 {
 			t.Errorf("turns reported user=%x bot=%x, want nothing: the new recording "+
@@ -1180,12 +1273,123 @@ func TestTheTracksCanBeReadWhileRecording(t *testing.T) {
 		if !p.HasAudio() {
 			t.Fatalf("%d channels: HasAudio = false with audio buffered", ch)
 		}
-		want := audio.MixAudio(user, bot)
+		want, err := audio.MixAudio(user, bot)
 		if ch == 2 {
-			want = audio.InterleaveStereo(user, bot)
+			want, err = audio.InterleaveStereo(user, bot)
 		}
-		if merged := p.MergeAudioBuffers(); !bytes.Equal(merged, want) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		merged, err := p.MergeAudioBuffers()
+		if err != nil {
+			t.Fatalf("%d channels: MergeAudioBuffers: %v", ch, err)
+		}
+		if !bytes.Equal(merged, want) {
 			t.Errorf("%d channels: merged = %x, want %x", ch, merged, want)
 		}
+	}
+}
+
+// TestMergeAudioBuffersRejectsAPartialSample checks a track that is not a whole
+// number of 16-bit samples fails the merge instead of losing its last byte.
+func TestMergeAudioBuffersRejectsAPartialSample(t *testing.T) {
+	for _, ch := range []int{1, 2} {
+		p := New(Config{NumChannels: ch})
+		p.userBuf = []byte{0x10, 0x00, 0x20}
+		p.botBuf = []byte{0x01, 0x00}
+		if _, err := p.MergeAudioBuffers(); !errors.Is(err, audio.ErrPartialSample) {
+			t.Errorf("%d channels: err = %v, want audio.ErrPartialSample", ch, err)
+		}
+	}
+}
+
+// Every handler of an event is called, each with the processor as its source,
+// so more than one consumer can follow the recording.
+func TestEveryHandlerGetsTheProcessorAsItsSource(t *testing.T) {
+	got := &capture{}
+	p := newProc(t, Config{}, got, false)
+
+	var mu sync.Mutex
+	var sources []any
+	for range 2 {
+		p.Events().Add(EventRecordingStarted, func(_ context.Context, source any, _ ...any) {
+			mu.Lock()
+			sources = append(sources, source)
+			mu.Unlock()
+		})
+	}
+	p.StartRecording(context.Background())
+	settle(p)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sources) != 2 || sources[0] != p || sources[1] != p {
+		t.Fatalf("handlers called with %v, want the processor twice", sources)
+	}
+}
+
+// Subscribing to a per-run event warns that it is deprecated and names the
+// event that replaces it.
+func TestThePerRunEventsWarnWhenSubscribed(t *testing.T) {
+	for old, replacement := range map[string]string{
+		EventUserTurnAudioData: EventUserTurnAudio,
+		EventBotTurnAudioData:  EventBotTurnAudio,
+	} {
+		var buf bytes.Buffer
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		p := New(Config{})
+		event.On(p.Events(), old, func(context.Context, AudioData) {})
+		slog.SetDefault(prev)
+
+		logged := buf.String()
+		if strings.Count(logged, "level=WARN") != 1 ||
+			!strings.Contains(logged, "deprecated") || !strings.Contains(logged, "Use "+replacement+" instead") {
+			t.Errorf("subscribing to %s logged %q, want one deprecation warning naming %s",
+				old, logged, replacement)
+		}
+	}
+}
+
+// Audio at a rate no resampler can convert from fails its frame, rather than
+// being recorded at its own rate, which would put the track out of time.
+func TestAudioThatCannotBeResampledFailsItsFrame(t *testing.T) {
+	for name, f := range map[string]frames.Frame{
+		"user": frames.NewInputAudioRawFrame([]byte{1, 0, 2, 0}, 0, 1),
+		"bot":  frames.NewOutputAudioRawFrame([]byte{1, 0, 2, 0}, 0, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProc(t, Config{}, &capture{}, true)
+
+			err := p.ProcessFrame(context.Background(), f, processor.Downstream)
+			if !errors.Is(err, resample.ErrBadRate) {
+				t.Fatalf("ProcessFrame = %v, want resample.ErrBadRate", err)
+			}
+			if p.hasAudio() {
+				t.Fatal("audio that could not be resampled was recorded")
+			}
+		})
+	}
+}
+
+// A track's resampler converts from the first rate that needs converting.
+// Audio at another rate fails its frame, while audio already at the recording
+// rate still goes through as it is.
+func TestATrackResamplerRefusesAnotherRate(t *testing.T) {
+	for name, at := range map[string]func(pcm []byte, rate int) frames.Frame{
+		"user": func(pcm []byte, rate int) frames.Frame { return frames.NewInputAudioRawFrame(pcm, rate, 1) },
+		"bot":  func(pcm []byte, rate int) frames.Frame { return frames.NewOutputAudioRawFrame(pcm, rate, 1) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProc(t, Config{}, &capture{}, true)
+
+			send(t, p, at(make([]byte, 480), 24000))
+			err := p.ProcessFrame(context.Background(), at(make([]byte, 160), 8000), processor.Downstream)
+			if !errors.Is(err, errResamplerRates) {
+				t.Fatalf("ProcessFrame at another rate = %v, want errResamplerRates", err)
+			}
+			send(t, p, at(make([]byte, 320), testRate))
+			send(t, p, at(make([]byte, 480), 24000))
+		})
 	}
 }

@@ -562,3 +562,44 @@ func TestBaseOutputSendAudioWritesIt(t *testing.T) {
 		}
 	})
 }
+
+var errMixFailed = errors.New("mix failed")
+
+// failingMixer fails every mix, counting the calls.
+type failingMixer struct{ calls atomic.Int32 }
+
+func (*failingMixer) Start(context.Context, int) error { return nil }
+func (*failingMixer) Stop(context.Context) error       { return nil }
+
+func (m *failingMixer) Mix(context.Context, []byte) ([]byte, error) {
+	m.calls.Add(1)
+	return nil, errMixFailed
+}
+
+func (*failingMixer) ProcessFrame(context.Context, frames.MixerControlFrame) error { return nil }
+
+// A mix that fails ends the audio task: nothing is written after it, neither
+// the mixer's own audio nor audio queued later.
+func TestBaseOutputMixerFailureEndsTheAudioTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mixer := &failingMixer{}
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = filterTestRate
+		params.AudioOutMixer = mixer
+		o := newFakeOutput(params)
+		task, stop := runOutput(t, o)
+		defer stop()
+
+		task.QueueFrame(filterAudio(1))
+		synctest.Wait()
+
+		select {
+		case pcm := <-o.writes:
+			t.Errorf("wrote %d bytes after the mixer failed", len(pcm))
+		default:
+		}
+		if got := mixer.calls.Load(); got != 1 {
+			t.Errorf("Mix called %d times, want once: the audio task should end on the failure", got)
+		}
+	})
+}

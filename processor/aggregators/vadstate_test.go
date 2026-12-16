@@ -137,9 +137,9 @@ func predictingSmartTurn(t *testing.T, complete bool) turn.Analyzer {
 			Request:    r,
 		}, nil
 	})}
-	params := turn.DefaultParams()
+	params := turn.DefaultSmartTurnParams()
 	params.StopSecs = 3
-	a, err := turn.NewHTTPSmartTurn(turn.HTTPConfig{URL: "http://smart-turn.test", Client: client, Params: &params})
+	a, err := turn.NewHTTPSmartTurn(turn.HTTPConfig{URL: "http://smart-turn.test", Client: client, Params: params})
 	if err != nil {
 		t.Fatal(err)
 	}

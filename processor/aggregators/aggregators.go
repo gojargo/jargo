@@ -19,6 +19,7 @@ package aggregators
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -723,14 +724,18 @@ func (u *UserAggregator) handleLifecycle(
 		if err := u.PushFrame(ctx, f, dir); err != nil {
 			return true, err
 		}
-		u.commitOnSessionEnd(ctx)
+		if err := u.commitOnSessionEnd(ctx); err != nil {
+			return true, err
+		}
 		u.stopControllers()
 		return true, nil
 
 	case *frames.CancelFrame:
 		// Same, the other way round: a cancel tears the pipeline down at once, so
 		// what is held is committed before the frame that stops everything.
-		u.commitOnSessionEnd(ctx)
+		if err := u.commitOnSessionEnd(ctx); err != nil {
+			return true, err
+		}
 		u.stopControllers()
 		return true, u.PushFrame(ctx, f, dir)
 	}
@@ -743,12 +748,15 @@ func (u *UserAggregator) handleLifecycle(
 // In speech-to-speech mode the turn was already reported when it ended, and only
 // the writing was left pending, so the pending write is taken now and the turn
 // is not reported a second time.
-func (u *UserAggregator) commitOnSessionEnd(ctx context.Context) {
+//
+// A turn strategy failing the frame that runs the inference ends the session's
+// handling there, and is returned for the processor to report: the controllers
+// are not stopped, and a CancelFrame is not forwarded.
+func (u *UserAggregator) commitOnSessionEnd(ctx context.Context) error {
 	if u.realtimeMode() {
-		u.realtimeHandoffNow(ctx)
-		return
+		return u.realtimeHandoffNow(ctx)
 	}
-	u.reportTurnStopped(ctx, nil, true, false, u.turn.Process)
+	return u.reportTurnStopped(ctx, nil, true, false, u.turn.Process)
 }
 
 // startControllers brings the controllers up for the session, which is where the
@@ -816,7 +824,9 @@ func (u *UserAggregator) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 			return verr
 		}
 	}
-	u.turn.Process(f)
+	if terr := u.turn.Process(f); terr != nil {
+		return terr
+	}
 	u.idle.Process(f)
 	return err
 }
@@ -1259,7 +1269,7 @@ func (u *UserAggregator) aggregate(part text.Part) {
 // With turn taking it is called only from the turn controller's hooks, which
 // are the sole authority on when the aggregation becomes a message. Without turn
 // taking a finalized transcript alone suffices.
-func (u *UserAggregator) maybeRun(ctx context.Context, feed func(frames.Frame)) (string, error) {
+func (u *UserAggregator) maybeRun(ctx context.Context, feed func(frames.Frame) error) (string, error) {
 	return u.commitTurn(ctx, true, feed)
 }
 
@@ -1278,7 +1288,7 @@ func (u *UserAggregator) maybeRun(ctx context.Context, feed func(frames.Frame)) 
 // With nothing new to write after the user speaking again voided the answer to
 // the words already written, it recovers that answer like an empty user turn
 // that interrupted the bot.
-func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(frames.Frame)) (string, error) {
+func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(frames.Frame) error) (string, error) {
 	u.mu.Lock()
 	parts := u.aggregation
 	u.aggregation = nil
@@ -1298,7 +1308,9 @@ func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(
 		}
 		u.mu.Unlock()
 		if voided {
-			u.maybeRecoverEmptyUserTurn(ctx, true, feed)
+			if _, err := u.maybeRecoverEmptyUserTurn(ctx, true, feed); err != nil {
+				return "", err
+			}
 		}
 		return "", nil
 	}
@@ -1313,6 +1325,9 @@ func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(
 	var err error
 	if runLLM {
 		err = u.runLLM(ctx, feed)
+		if isStrategyError(err) {
+			return said, err
+		}
 	}
 	u.Events().Call(ctx, EventUserTurnMessageAdded, u,
 		UserTurnMessageAdded{Content: said, Timestamp: startedAt, UserID: userID})
@@ -1320,8 +1335,10 @@ func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(
 }
 
 // runLLM pushes the conversation for the turn's inference, and hands the frame
-// that runs it to the turn controller through feed.
-func (u *UserAggregator) runLLM(ctx context.Context, feed func(frames.Frame)) error {
+// that runs it to the turn controller through feed. A strategy failing that
+// frame is returned as a strategyError, which ends whatever committed the
+// turn there.
+func (u *UserAggregator) runLLM(ctx context.Context, feed func(frames.Frame) error) error {
 	u.mu.Lock()
 	u.turnAnswerVoided = false
 	u.mu.Unlock()
@@ -1330,9 +1347,47 @@ func (u *UserAggregator) runLLM(ctx context.Context, feed func(frames.Frame)) er
 	// A stop strategy that waits for the inference, such as
 	// LLMTurnCompletionStop, waits for this one.
 	if feed != nil {
-		feed(f)
+		if ferr := feed(f); ferr != nil {
+			return &strategyError{err: ferr}
+		}
 	}
 	return err
+}
+
+// strategyError is a turn strategy failing the frame the aggregator handed
+// the turn controller. It ends what the aggregator was doing at that point, as
+// a failure in frame handling does, rather than being let go as a frame that
+// could not be pushed is.
+type strategyError struct{ err error }
+
+func (e *strategyError) Error() string { return e.err.Error() }
+func (e *strategyError) Unwrap() error { return e.err }
+
+// isStrategyError reports whether err is a turn strategy failing a frame.
+func isStrategyError(err error) bool {
+	var sf *strategyError
+	return errors.As(err, &sf)
+}
+
+// strategyErrorIn returns the turn strategy failure err carries, nil when it
+// carries none.
+func strategyErrorIn(err error) error {
+	if isStrategyError(err) {
+		return err
+	}
+	return nil
+}
+
+// logHookFailure logs a turn strategy failure that ended one of the turn
+// controller's hooks, as a failure of the event handler it is, and reports
+// whether there was one. Nothing handles frames there to return it to.
+func (u *UserAggregator) logHookFailure(event string, err error) bool {
+	if !isStrategyError(err) {
+		return false
+	}
+	slog.Error("uncaught exception in event handler",
+		"event", event, "source", fmt.Sprintf("%T", u.turn), "err", err)
+	return true
 }
 
 // AssistantAggregator collects the LLM's streamed text into a single assistant
@@ -1603,8 +1658,7 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 	case *frames.LLMAssistantPushAggregationFrame, frames.AnyLLMFullResponseEndFrame,
 		*frames.EndFrame, *frames.CancelFrame, *frames.InterruptionFrame,
 		*assistantTurnInterruptedFrame:
-		a.writeUserMessageBeforeClosing(ctx, f)
-		if err := a.closeTurn(ctx, f); err != nil {
+		if err := a.writeUserMessageAndClose(ctx, f); err != nil {
 			return err
 		}
 	case *frames.LLMRunFrame:
@@ -2986,7 +3040,9 @@ func (u *UserAggregator) onInferenceTriggered(
 		// The turn is still open, so nothing is committed: the inference runs
 		// against a provisional conversation and the aggregation keeps
 		// accumulating for whenever the turn does end.
-		u.runSpeculativeInference(ctx, *speculation)
+		if u.logHookFailure(turns.EventUserTurnInferenceTriggered, u.runSpeculativeInference(ctx, *speculation)) {
+			return
+		}
 		u.Events().Call(ctx, EventUserTurnInferenceTriggered, u, strategy)
 		return
 	}
@@ -3000,7 +3056,10 @@ func (u *UserAggregator) onInferenceTriggered(
 	// What is committed now is the segment since the last commit, so it is kept
 	// alongside the rest of the turn: the report of the turn ending carries
 	// everything the user said, not just the tail nobody answered yet.
-	segment, _ := u.maybeRun(ctx, u.turn.ProcessFromHook)
+	segment, err := u.maybeRun(ctx, u.turn.ProcessFromHook)
+	if u.logHookFailure(turns.EventUserTurnInferenceTriggered, err) {
+		return
+	}
 	u.rememberSegment(segment)
 	u.Events().Call(ctx, EventUserTurnInferenceTriggered, u, strategy)
 }
@@ -3012,7 +3071,7 @@ func (u *UserAggregator) onInferenceTriggered(
 // here touches the real conversation, and the aggregation keeps accumulating for
 // whenever the turn does end. The reply is held downstream until the turn is
 // confirmed, and discarded if it is not.
-func (u *UserAggregator) runSpeculativeInference(ctx context.Context, s turns.UserTurnSpeculation) {
+func (u *UserAggregator) runSpeculativeInference(ctx context.Context, s turns.UserTurnSpeculation) error {
 	// The turn is broadcast as a speculation first. Queued ahead of the
 	// inference, it passes the LLM before the response is held, while the turn
 	// written once it ends waits for the inference to finish.
@@ -3047,7 +3106,10 @@ func (u *UserAggregator) runSpeculativeInference(ctx context.Context, s turns.Us
 	_ = u.PushFrame(ctx, f, processor.Downstream)
 	// A stop strategy that waits for the inference decides on this one too. It
 	// runs from the controller's hook, which holds its lock.
-	u.turn.ProcessFromHook(f)
+	if err := u.turn.ProcessFromHook(f); err != nil {
+		return &strategyError{err: err}
+	}
+	return nil
 }
 
 // onTurnResumed voids the answer started for the turn so far when the user
@@ -3154,7 +3216,8 @@ func (u *UserAggregator) onTurnStopped(
 	}
 	// A turn end confirming a speculation has its reply already: running the
 	// model again would answer the same turn twice.
-	u.reportTurnStopped(ctx, strategy, false, params.ConfirmsSpeculation, u.turn.ProcessFromHook)
+	u.logHookFailure(turns.EventUserTurnStopped,
+		u.reportTurnStopped(ctx, strategy, false, params.ConfirmsSpeculation, u.turn.ProcessFromHook))
 }
 
 // reportTurnStopped commits whatever the turn had left to say and reports the
@@ -3165,8 +3228,8 @@ func (u *UserAggregator) onTurnStopped(
 // must not be reported a second time on the way out.
 func (u *UserAggregator) reportTurnStopped(
 	ctx context.Context, strategy turns.StopStrategy, onSessionEnd, confirmsSpeculation bool,
-	feed func(frames.Frame),
-) {
+	feed func(frames.Frame) error,
+) error {
 	// Like an empty turn, a voided answer is not recovered when the session
 	// ends.
 	if onSessionEnd {
@@ -3177,7 +3240,10 @@ func (u *UserAggregator) reportTurnStopped(
 	// The message is written to the conversation either way: the committed
 	// transcript is what the conversation records, never the speculated one. Only
 	// the inference is skipped, the speculative reply having already answered it.
-	segment, _ := u.commitTurn(ctx, !confirmsSpeculation, feed)
+	segment, err := u.commitTurn(ctx, !confirmsSpeculation, feed)
+	if isStrategyError(err) {
+		return err
+	}
 	u.rememberSegment(segment)
 
 	u.mu.Lock()
@@ -3212,38 +3278,40 @@ func (u *UserAggregator) reportTurnStopped(
 		// An empty turn does not run the LLM, so the bot stays silent unless a
 		// recovery runs it. Without one, restart the idle timer, which this
 		// turn's start canceled.
-		if !u.maybeRecoverEmptyUserTurn(ctx, interruptedBot, nil) {
+		if recovered, _ := u.maybeRecoverEmptyUserTurn(ctx, interruptedBot, nil); !recovered {
 			u.idle.WaitForUser()
 		}
 	}
+	return nil
 }
 
 // maybeRecoverEmptyUserTurn runs the LLM for a user turn with no transcript,
-// and reports whether it did. It also covers the part of a turn after its
-// answer was voided, when the user said nothing new. interruptedBot is whether
-// the turn interrupted a response in progress.
+// and reports whether it did, with the turn strategy failure that ended it. It
+// also covers the part of a turn after its answer was voided, when the user
+// said nothing new. interruptedBot is whether the turn interrupted a response
+// in progress.
 //
 // turnInference is set when the run is the turn's own inference, which a stop
 // strategy such as LLMTurnCompletionStop waits for: the frame that runs it is
 // handed to the turn controller through it, as commitTurn's feed is.
 func (u *UserAggregator) maybeRecoverEmptyUserTurn(
-	ctx context.Context, interruptedBot bool, turnInference func(frames.Frame),
-) bool {
+	ctx context.Context, interruptedBot bool, turnInference func(frames.Frame) error,
+) (bool, error) {
 	u.mu.Lock()
 	cfg := u.emptyUserTurn
 	if cfg == nil {
 		u.mu.Unlock()
-		return false
+		return false, nil
 	}
 	prompt := cfg.Prompt(interruptedBot)
 	if prompt == "" {
 		u.mu.Unlock()
-		return false
+		return false, nil
 	}
 	if u.emptyTurnRecoveries >= cfg.MaxRecoveries() {
 		u.mu.Unlock()
 		slog.DebugContext(ctx, "empty user turn left unanswered, too many in a row", "processor", u.Name())
-		return false
+		return false, nil
 	}
 	u.mu.Unlock()
 
@@ -3253,7 +3321,7 @@ func (u *UserAggregator) maybeRecoverEmptyUserTurn(
 	muted := u.muted
 	u.muteMu.Unlock()
 	if muted || u.idle.FunctionCallsInProgress() {
-		return false
+		return false, nil
 	}
 
 	kind := "idle"
@@ -3271,10 +3339,13 @@ func (u *UserAggregator) maybeRecoverEmptyUserTurn(
 	} else {
 		err = u.PushFrame(ctx, frames.NewLLMContextFrame(u.context), processor.Downstream)
 	}
+	if isStrategyError(err) {
+		return true, err
+	}
 	if err != nil {
 		slog.DebugContext(ctx, "pushing the context for an empty user turn failed", "error", err)
 	}
-	return true
+	return true, nil
 }
 
 var _ turns.Emitter = (*UserAggregator)(nil)
@@ -3304,20 +3375,30 @@ func (a *AssistantAggregator) armUserMessageHandoff() {
 	a.pairedUser.realtimeHandoff()
 }
 
+// writeUserMessageAndClose closes the turn f ends, once the user's message
+// that comes before it is written.
+func (a *AssistantAggregator) writeUserMessageAndClose(ctx context.Context, f frames.Frame) error {
+	if err := a.writeUserMessageBeforeClosing(ctx, f); err != nil {
+		return err
+	}
+	return a.closeTurn(ctx, f)
+}
+
 // writeUserMessageBeforeClosing writes the user's message once the answer is
 // complete, before this half writes the answer itself.
 //
 // By then even a slow transcript has landed, so it goes in whether or not the
 // wait armed when the answer started has elapsed. Writing it first is what keeps
-// the conversation in the order it happened.
-func (a *AssistantAggregator) writeUserMessageBeforeClosing(ctx context.Context, f frames.Frame) {
+// the conversation in the order it happened. A turn strategy failing the frame
+// that runs the user's inference is returned, and the answer is not closed.
+func (a *AssistantAggregator) writeUserMessageBeforeClosing(ctx context.Context, f frames.Frame) error {
 	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); !ok {
-		return
+		return nil
 	}
 	if !a.realtimeMode() || a.pairedUser == nil {
-		return
+		return nil
 	}
-	a.pairedUser.realtimeHandoffNow(ctx)
+	return a.pairedUser.realtimeHandoffNow(ctx)
 }
 
 // realtimeMode reports whether the pipeline is driven by a speech-to-speech
@@ -3359,7 +3440,10 @@ func (u *UserAggregator) realtimeHandoff() {
 		}
 		u.handoffCancel = nil
 		u.mu.Unlock()
-		u.writeUserMessage(ctx)
+		if err := u.writeUserMessage(ctx); err != nil {
+			slog.Error("unexpected exception in task",
+				"task", u.Name()+"::realtime_handoff_flush", "err", err)
+		}
 	})
 	u.handoffCancel = func() {
 		stopped = true
@@ -3368,26 +3452,32 @@ func (u *UserAggregator) realtimeHandoff() {
 	u.mu.Unlock()
 }
 
-// realtimeHandoffNow writes the user's message without waiting any longer.
-func (u *UserAggregator) realtimeHandoffNow(ctx context.Context) {
+// realtimeHandoffNow writes the user's message without waiting any longer. It
+// returns a turn strategy failing the frame that runs the inference.
+func (u *UserAggregator) realtimeHandoffNow(ctx context.Context) error {
 	u.mu.Lock()
 	u.cancelHandoff()
 	u.mu.Unlock()
-	u.writeUserMessage(ctx)
+	return u.writeUserMessage(ctx)
 }
 
 // writeUserMessage commits whatever the user has said, and forgets when the turn
-// began so the next one is stamped for itself.
-func (u *UserAggregator) writeUserMessage(ctx context.Context) {
-	segment, _ := u.maybeRun(ctx, u.turn.Process)
+// began so the next one is stamped for itself. A turn strategy failing the
+// frame that runs the inference is returned, and ends the write there.
+func (u *UserAggregator) writeUserMessage(ctx context.Context) error {
+	segment, err := u.maybeRun(ctx, u.turn.Process)
+	if err = strategyErrorIn(err); err != nil {
+		return err
+	}
 	if segment == "" {
-		return
+		return nil
 	}
 	u.rememberSegment(segment)
 	u.mu.Lock()
 	u.wholeTurn = ""
 	u.turnStartedAt = ""
 	u.mu.Unlock()
+	return nil
 }
 
 // cancelHandoff stops a pending write. The caller holds u.mu.

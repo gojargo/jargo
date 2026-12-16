@@ -74,8 +74,12 @@ func userAudioService(t *testing.T, manual bool, prerollSecs *float64) (*LLMServ
 
 // sendUserAudio sends mono audio at the given rate as the input transport
 // would deliver it.
-func sendUserAudio(s *LLMService, rate int, data []byte) {
-	s.sendAudio(context.Background(), frames.AudioRawData{Audio: data, SampleRate: rate, NumChannels: 1})
+func sendUserAudio(t *testing.T, s *LLMService, rate int, data []byte) {
+	t.Helper()
+	audio := frames.AudioRawData{Audio: data, SampleRate: rate, NumChannels: 1}
+	if err := s.sendAudio(context.Background(), audio); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (s *LLMService) prerollBytes() []byte {
@@ -88,8 +92,8 @@ func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
 
 func TestManualModeAppendsAndBuffersAudio(t *testing.T) {
 	s, sent := userAudioService(t, true, nil)
-	sendUserAudio(s, sampleRate, []byte{0xaa, 0xbb})
-	sendUserAudio(s, sampleRate, []byte{0xcc, 0xdd})
+	sendUserAudio(t, s, sampleRate, []byte{0xaa, 0xbb})
+	sendUserAudio(t, s, sampleRate, []byte{0xcc, 0xdd})
 
 	if got := sent.kinds(); !reflect.DeepEqual(got, []string{kindAppend, kindAppend}) {
 		t.Errorf("events = %v, want two appends", got)
@@ -105,8 +109,8 @@ func TestManualModeAppendsAndBuffersAudio(t *testing.T) {
 
 func TestManualModeReplaysPrerollAfterInterruption(t *testing.T) {
 	s, sent := userAudioService(t, true, nil)
-	sendUserAudio(s, sampleRate, []byte{0xaa, 0xbb})
-	sendUserAudio(s, sampleRate, []byte{0xcc, 0xdd})
+	sendUserAudio(t, s, sampleRate, []byte{0xaa, 0xbb})
+	sendUserAudio(t, s, sampleRate, []byte{0xcc, 0xdd})
 
 	s.handleInterruption(context.Background())
 
@@ -137,7 +141,7 @@ func TestManualModeInterruptionWithEmptyBufferSkipsReplay(t *testing.T) {
 func TestManualModePrerollCappedToDefaultWindow(t *testing.T) {
 	s, _ := userAudioService(t, true, nil)
 	// 1s at 24kHz mono 16-bit is 48000 bytes; the most recent 0.5s is kept.
-	sendUserAudio(s, sampleRate, make([]byte, 48000))
+	sendUserAudio(t, s, sampleRate, make([]byte, 48000))
 	if got := len(s.prerollBytes()); got != 24000 {
 		t.Errorf("pre-roll = %d bytes, want 24000", got)
 	}
@@ -148,7 +152,7 @@ func TestManualModePrerollSizedFromVADStartSecs(t *testing.T) {
 	startSecs := 0.5
 	s.handleSpeechControlParams(frames.NewSpeechControlParamsFrame(&vad.Params{StartSecs: startSecs}, nil))
 	// 2s of audio, more than the window, so the window is what caps it.
-	sendUserAudio(s, sampleRate, make([]byte, 96000))
+	sendUserAudio(t, s, sampleRate, make([]byte, 96000))
 	want := int(24000 * 1 * 2 * (startSecs + prerollMarginSecs))
 	if got := len(s.prerollBytes()); got != want {
 		t.Errorf("pre-roll = %d bytes, want %d", got, want)
@@ -160,7 +164,7 @@ func TestManualModePrerollOverridePinsValueAndIgnoresVADParams(t *testing.T) {
 	s, _ := userAudioService(t, true, &pinned)
 	s.handleSpeechControlParams(frames.NewSpeechControlParamsFrame(&vad.Params{StartSecs: 0.5}, nil))
 	// 0.1s at 24kHz mono 16-bit is 4800 bytes.
-	sendUserAudio(s, sampleRate, make([]byte, 48000))
+	sendUserAudio(t, s, sampleRate, make([]byte, 48000))
 	if got := len(s.prerollBytes()); got != 4800 {
 		t.Errorf("pre-roll = %d bytes, want 4800", got)
 	}
@@ -168,8 +172,8 @@ func TestManualModePrerollOverridePinsValueAndIgnoresVADParams(t *testing.T) {
 
 func TestServerModeAppendsWithoutBuffering(t *testing.T) {
 	s, sent := userAudioService(t, false, nil)
-	sendUserAudio(s, sampleRate, []byte{0xaa, 0xbb})
-	sendUserAudio(s, sampleRate, []byte{0xcc, 0xdd})
+	sendUserAudio(t, s, sampleRate, []byte{0xaa, 0xbb})
+	sendUserAudio(t, s, sampleRate, []byte{0xcc, 0xdd})
 	if got := sent.kinds(); !reflect.DeepEqual(got, []string{kindAppend, kindAppend}) {
 		t.Errorf("events = %v, want two appends", got)
 	}
@@ -180,7 +184,7 @@ func TestServerModeAppendsWithoutBuffering(t *testing.T) {
 
 func TestServerModeInterruptionDoesNotClearOrReplay(t *testing.T) {
 	s, sent := userAudioService(t, false, nil)
-	sendUserAudio(s, sampleRate, []byte{0xaa, 0xbb})
+	sendUserAudio(t, s, sampleRate, []byte{0xaa, 0xbb})
 	s.handleInterruption(context.Background())
 	for _, k := range sent.kinds() {
 		if k == kindClear || k == kindCancel {
@@ -191,10 +195,11 @@ func TestServerModeInterruptionDoesNotClearOrReplay(t *testing.T) {
 
 // sendSecondOfUserAudio sends 1s of audio in 20ms frames, the way an input
 // transport delivers it.
-func sendSecondOfUserAudio(s *LLMService, rate int) {
+func sendSecondOfUserAudio(t *testing.T, s *LLMService, rate int) {
+	t.Helper()
 	frameBytes := rate * 2 / 50
 	for range 50 {
-		sendUserAudio(s, rate, bytes.Repeat([]byte{0x01, 0x02}, frameBytes/2))
+		sendUserAudio(t, s, rate, bytes.Repeat([]byte{0x01, 0x02}, frameBytes/2))
 	}
 }
 
@@ -202,7 +207,7 @@ func sendSecondOfUserAudio(s *LLMService, rate int) {
 
 func TestPrerollHoldsResampledAudio(t *testing.T) {
 	s, _ := userAudioService(t, true, nil)
-	sendSecondOfUserAudio(s, 16000)
+	sendSecondOfUserAudio(t, s, 16000)
 	// The default 0.5s window at 24kHz mono 16-bit.
 	if got := len(s.prerollBytes()); got != 24000 {
 		t.Errorf("pre-roll = %d bytes, want 24000", got)

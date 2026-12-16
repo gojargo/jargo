@@ -536,9 +536,10 @@ func (in *inputTransport) receiveAudio(ctx context.Context) {
 		// picked up as the client connects and forgotten as the peer
 		// disconnects.
 		var (
-			pcm  []byte
-			pts  uint32
-			gone bool
+			pcm     []byte
+			pts     uint32
+			gone    bool
+			readErr error
 		)
 		tasks.Await(func() {
 			if in.client.waitAudioInput(ctx) != nil {
@@ -553,8 +554,12 @@ func (in *inputTransport) receiveAudio(ctx context.Context) {
 				}
 				in.lastAudio = time.Now()
 			}
-			pcm, pts, track, gone = in.readAudio(ctx, track)
+			pcm, pts, track, gone, readErr = in.readAudio(ctx, track)
 		})
+		if readErr != nil {
+			slog.Error("rtc: error receiving audio", "processor", in.Name(), "err", readErr)
+			return
+		}
 		if gone {
 			return
 		}
@@ -570,16 +575,17 @@ func (in *inputTransport) receiveAudio(ctx context.Context) {
 // readAudio reads the next packet of the audio track and decodes it to PCM at
 // the rate the transport reads at. It returns no audio when there was none to
 // decode this time, the track to read from next, and whether reading is over.
+// It fails when the decoded audio cannot be resampled, which ends the reading.
 func (in *inputTransport) readAudio(
 	ctx context.Context, track *webrtc.TrackRemote,
-) (pcm []byte, pts uint32, next *webrtc.TrackRemote, gone bool) {
+) ([]byte, uint32, *webrtc.TrackRemote, bool, error) {
 	_ = track.SetReadDeadline(time.Now().Add(readDeadline))
 	pkt, _, err := track.ReadRTP()
 	if err != nil {
 		// A deadline lets us re-check ctx.
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			in.warnNoAudio()
-			return nil, 0, track, false
+			return nil, 0, track, false, nil
 		}
 		// Any other error means the track is gone. Reading it again would
 		// fail the same way, so park until a restart brings a fresh one;
@@ -589,22 +595,26 @@ func (in *inputTransport) readAudio(
 		in.conn.trackEnded(track)
 		track, err = in.conn.nextRemoteAudioTrack(ctx, track)
 		if err != nil {
-			return nil, 0, nil, true
+			return nil, 0, nil, true, nil //nolint:nilerr // no new track means the reading is over
 		}
 		in.lastAudio = time.Now()
-		return nil, 0, track, false
+		return nil, 0, track, false, nil
 	}
 	in.lastAudio = time.Now()
 	if len(pkt.Payload) == 0 {
-		return nil, 0, track, false
+		return nil, 0, track, false, nil
 	}
-	pcm, err = in.dec.Decode(pkt.Payload)
+	decoded, err := in.dec.Decode(pkt.Payload)
 	if err != nil {
-		return nil, 0, track, false
+		return nil, 0, track, false, nil //nolint:nilerr // a packet that does not decode is skipped
 	}
 	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
 	// for. The frame keeps the packet's timestamp.
-	return in.resampler.Process(pcm), pkt.Timestamp, track, false
+	pcm, err := in.resampler.Process(decoded)
+	if err != nil {
+		return nil, 0, track, false, err
+	}
+	return pcm, pkt.Timestamp, track, false, nil
 }
 
 // warnNoAudio warns, every noAudioTimeout without audio, that none is arriving

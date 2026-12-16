@@ -377,8 +377,7 @@ func (s *SegmentService) ProcessFrame(ctx context.Context, f frames.Frame, dir p
 		if err := s.PushFrame(ctx, f, dir); err != nil {
 			return err
 		}
-		s.endSegment(ctx)
-		return nil
+		return s.endSegment(ctx)
 	case *frames.InterruptionFrame:
 		// The utterance being measured is not the one that matters any more.
 		s.ttfb.interrupted()
@@ -454,8 +453,9 @@ func (s *SegmentService) bufferAudio(pcm []byte, userID string) {
 }
 
 // endSegment closes the segment the VAD just ended and queues it, padded with
-// trailing silence, for the segment task to transcribe.
-func (s *SegmentService) endSegment(ctx context.Context) {
+// trailing silence, for the segment task to transcribe. It fails, queueing
+// nothing, when the segment cannot be resampled to the rate the model reads.
+func (s *SegmentService) endSegment(ctx context.Context) error {
 	s.mu.Lock()
 	segment := s.speech.Stop()
 	// No audio was kept, e.g. the whole turn was spoken while muted. The
@@ -464,14 +464,14 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 	if len(segment) == 0 {
 		s.segmentCount--
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	// A service that can no longer work cannot transcribe this segment. The
 	// buffered audio is released above rather than growing for the rest of the
 	// session.
 	if !s.Usable() {
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	segment = append(segment, silence(s.trailingSilence, s.sampleRate)...)
 	rate := s.sampleRate
@@ -492,9 +492,7 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 		// whole segment converted at once.
 		resampled, err := resample.Resample(segment, s.sampleRate, s.segmentRate, 1)
 		if err != nil {
-			slog.Warn("cannot resample the segment to the rate the model reads, dropping it",
-				"service", s.Name(), "from", s.sampleRate, "to", s.segmentRate, "err", err)
-			return
+			return err
 		}
 		segment, rate = resampled, s.segmentRate
 	}
@@ -503,6 +501,7 @@ func (s *SegmentService) endSegment(ctx context.Context) {
 	}
 	s.queue = append(s.queue, queuedSegment{audio: segment, rate: rate, number: s.segmentCount})
 	s.queued.Set()
+	return nil
 }
 
 // queuedSegment is a segment waiting to be transcribed, with its sample rate

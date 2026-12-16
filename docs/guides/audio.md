@@ -69,7 +69,9 @@ the audio. A `resample.Resampler` is for a stream: it carries filter state
 across calls so chunks join cleanly, and it holds a filter length back at the
 end of every call because more audio is expected. `resample.Resample` is for a
 buffer that is complete on its own (a sound effect, a recorded utterance) and
-flushes that delay, so nothing is clipped off the end.
+flushes that delay, so nothing is clipped off the end. Both refuse audio that
+is not a whole number of 16-bit frames with `resample.ErrPartialFrame`, rather
+than dropping the bytes left over.
 
 A stream resampler that has sat idle longer than 200 ms starts the next chunk
 fresh, so the tail of one utterance is not filtered into the start of the next.
@@ -83,16 +85,16 @@ default is the highest.
 RNNoise, loaded at run time through purego:
 
 ```go
-if filter, err := rnnoise.New(); err != nil {
-    slog.Warn("noise reduction unavailable", "err", err)
-} else {
-    params.AudioInFilter = filter
-}
+params.AudioInFilter = rnnoise.New()
 ```
 
-Treat the error as "run without it" rather than fatal, so the bot works on
-machines that do not have the library. `AudioInFilter` takes any `audio.Filter`,
-so a custom one (gain, a high-pass, your own model) drops in the same way.
+The library is loaded when the transport starts the filter. On a machine that
+does not have it, the filter fails to start with `rnnoise.ErrNotAvailable`: the
+input transport pushes that error upstream (it does not mark the transport
+unusable) and passes the audio through unfiltered for the session, so the bot
+still works. A filter that fails while filtering is handled the same way.
+`AudioInFilter` takes any `audio.Filter`, so a custom one (gain, a high-pass,
+your own model) drops in the same way.
 
 Denoising helps in genuinely noisy rooms and can hurt otherwise: it removes
 information the VAD uses. Measure before shipping it.
@@ -133,22 +135,28 @@ to be reset is reset even when the audio between them is cut off.
 
 An output mixer plays a background track under the bot's speech: hold music,
 ambience, or comfort noise so a silent line does not sound dead. It holds a set
-of sounds by name and plays the one selected:
+of sounds by name, loads them from WAV files when the transport starts, and
+plays the one selected:
 
 ```go
 params.AudioOutMixer = mixer.NewBackground(mixer.Config{
-    Sounds: map[string]mixer.Sound{
-        "hold":    {PCM: holdMusic, SampleRate: 24000},
-        "ambient": {PCM: roomTone, SampleRate: 24000},
+    SoundFiles: map[string]string{
+        "hold":    "assets/hold-24000-mono.wav",
+        "ambient": "assets/room-24000-mono.wav",
     },
     Default: "hold",
-    Volume:  0.4,
+    Volume:  new(0.4), // nil plays at 0.4; 0 starts it silent
 })
 ```
 
-Each sound is 16-bit mono PCM at the transport's output rate; one recorded at
-another rate is dropped when the mixer starts rather than played at the wrong
-pitch. The mixer is active from the start, and loops.
+Each file is a mono WAV (integer PCM of 8 to 32 bits, or float) at the
+transport's output rate. A file that cannot be read, or that is not mono, is
+logged as an error, and one at another rate is logged as a warning and dropped
+rather than played at the wrong pitch; either way that sound is not loaded.
+Other formats (MP3, FLAC, OGG) need a decoder the cgo-free build does not carry:
+convert them to WAV first. Sounds already in memory (embedded with `go:embed`,
+say) go in `Sounds` as 16-bit mono PCM with their rate. The mixer is active
+from the start, and loops.
 
 Drive it at runtime with control frames:
 
@@ -182,6 +190,37 @@ task.QueueFrame(frames.NewAudioBufferStartRecordingFrame())
 ...
 task.QueueFrame(frames.NewAudioBufferStopRecordingFrame())
 ```
+
+The recording is handed over through the processor's events
+(`audiobuffer.EventAudioData`, `EventTrackAudioData`). To store each recording
+while the call runs instead, give the processor a storage:
+
+```go
+storage, err := s3.New(s3.Config{Bucket: "my-recordings"}) // provider/aws/s3
+if err != nil {
+    return err
+}
+rec := audiobuffer.New(audiobuffer.Config{Storage: storage, AutoStart: true})
+event.On(rec.Events(), audiobuffer.EventRecordingStored,
+    func(ctx context.Context, location string) { slog.Info("stored", "at", location) })
+```
+
+The processor hands the storage the audio every `BufferSize` bytes (30 seconds
+of audio when `BufferSize` is 0), and the storage uploads it in the background,
+so stopping a recording does not wait for the upload. A storage that fails
+discards that recording and the processor pushes a non-fatal error upstream.
+When the pipeline ends, cleanup waits up to the storage's cleanup timeout (60 s
+by default) for the last recording, then aborts it. Give each processor its own
+storage.
+
+The S3 storage uploads each recording as one WAV object, in 5 MiB parts as the
+call runs, and works with S3-compatible stores through `Config.EndpointURL`. Its
+credentials come from the config, then the default AWS chain; they need
+`s3:PutObject` and `s3:AbortMultipartUpload` on the bucket. A process that stops
+before a recording finishes leaves its uploaded parts in the bucket: add a
+lifecycle rule that aborts incomplete multipart uploads. Another storage is
+written by embedding a `recording.Base` (package `audio/recording`) and giving it
+a `recording.Backend`.
 
 Recording a call usually has legal consequences. Get consent, and be aware the
 buffer holds audio in memory.

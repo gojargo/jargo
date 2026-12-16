@@ -38,8 +38,11 @@ type HTTPConfig struct {
 	// deadline comes from the analysis parameters rather than from the client,
 	// so a client configured with its own timeout has whichever is shorter apply.
 	Client *http.Client
-	// Params configures the analysis; the zero value uses the defaults.
-	Params *Params
+	// SampleRate fixes the rate of the audio the analyzer is given, in Hz,
+	// over the one the pipeline sets; zero takes the pipeline's.
+	SampleRate int
+	// Params configures the analysis; nil uses DefaultSmartTurnParams.
+	Params *SmartTurnParams
 }
 
 // HTTPSmartTurn is an end-of-turn Analyzer that asks a remote service for the
@@ -53,7 +56,7 @@ type HTTPConfig struct {
 // is down leaves every turn to the stop-seconds safety net rather than cutting
 // the user off mid-sentence.
 type HTTPSmartTurn struct {
-	*smartTurnBase
+	*BaseSmartTurn
 	cfg HTTPConfig
 }
 
@@ -62,15 +65,14 @@ func NewHTTPSmartTurn(cfg HTTPConfig) (*HTTPSmartTurn, error) {
 	if cfg.URL == "" {
 		return nil, errNoURL
 	}
-	params := DefaultParams()
-	if cfg.Params != nil {
-		params = *cfg.Params
-	}
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{}
 	}
 	s := &HTTPSmartTurn{cfg: cfg}
-	s.smartTurnBase = newSmartTurnBase(s, params)
+	s.BaseSmartTurn = NewBaseSmartTurn(PredictorFunc(s.predictEndpoint), SmartTurnConfig{
+		SampleRate: cfg.SampleRate,
+		Params:     cfg.Params,
+	})
 	return s, nil
 }
 
@@ -89,13 +91,13 @@ type httpPrediction struct {
 // predictEndpoint posts the segment for scoring and reads the verdict back. A
 // failure is reported as an unfinished turn rather than as an error, so a
 // service that is down leaves the turn to the silence safety net.
-func (s *HTTPSmartTurn) predictEndpoint(audio []float32) (bool, float64, error) {
+func (s *HTTPSmartTurn) predictEndpoint(audio []float32) (Prediction, error) {
 	complete, prob, err := s.ask(audio)
 	if err != nil {
 		slog.Error("the end-of-turn prediction failed", "err", err)
-		return false, 0, nil
+		return Prediction{}, nil
 	}
-	return complete, prob, nil
+	return Prediction{Complete: complete, Probability: prob}, nil
 }
 
 // ask makes the request and reads the verdict.

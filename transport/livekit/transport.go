@@ -590,7 +590,8 @@ func readPacket(track *webrtc.TrackRemote, dec *opus.Decoder) (pcm []byte, gone 
 }
 
 // audioInTaskHandler converts the participants' audio and pushes it into the
-// pipeline, in the order it was decoded.
+// pipeline, in the order it was decoded. Audio that cannot be converted ends
+// the task, with the error logged.
 func (in *inputTransport) audioInTaskHandler(ctx context.Context, audio *tasks.Queue[participantAudio]) {
 	t := tasks.Current()
 	for {
@@ -598,36 +599,42 @@ func (in *inputTransport) audioInTaskHandler(ctx context.Context, audio *tasks.Q
 		if !ok {
 			return
 		}
-		in.handleAudio(ctx, a)
+		if err := in.handleAudio(ctx, a); err != nil {
+			slog.Error("unexpected error in task", "task", t.Name(), "err", err)
+			return
+		}
 	}
 }
 
 // handleAudio pushes one frame of a participant's audio, or drops their
 // resampler once their track is gone.
-func (in *inputTransport) handleAudio(ctx context.Context, a participantAudio) {
+func (in *inputTransport) handleAudio(ctx context.Context, a participantAudio) error {
 	if a.released {
 		if r := in.resamplers[a.participant]; r != nil {
 			r.Close()
 			delete(in.resamplers, a.participant)
 		}
-		return
+		return nil
 	}
 	if !in.opts.audioInUserTracks {
-		in.pushMixedAudio(ctx, a)
-		return
+		return in.pushMixedAudio(ctx, a)
 	}
 	r, err := in.resamplerFor(a.participant)
 	if err != nil {
-		return
+		return err
 	}
 	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
 	// for.
-	pcm := r.Process(a.pcm)
+	pcm, err := r.Process(a.pcm)
+	if err != nil {
+		return err
+	}
 	if len(pcm) == 0 {
-		return
+		return nil
 	}
 	ch := channels(in.Params().AudioInChannels)
 	in.PushAudioFrame(ctx, frames.NewUserAudioRawFrame(a.participant, pcm, in.sampleRate(), ch))
+	return nil
 }
 
 // resamplerFor returns a participant's resampler, building it on their first
@@ -647,7 +654,7 @@ func (in *inputTransport) resamplerFor(participant string) (*resample.Resampler,
 
 // pushMixedAudio mixes a participant's audio into the room's stream and pushes
 // what is ready.
-func (in *inputTransport) pushMixedAudio(ctx context.Context, a participantAudio) {
+func (in *inputTransport) pushMixedAudio(ctx context.Context, a participantAudio) error {
 	ch := channels(in.Params().AudioInChannels)
 	if in.mixer == nil {
 		in.mixer = newParticipantAudioMixer(opus.SampleRate, ch, mixChunkMs, mixMaxWaitMs)
@@ -655,17 +662,25 @@ func (in *inputTransport) pushMixedAudio(ctx context.Context, a participantAudio
 	if in.mixedResampler == nil {
 		r, err := newStreamResampler(in.sampleRate(), ch)
 		if err != nil {
-			return
+			return err
 		}
 		in.mixedResampler = r
 	}
-	for _, chunk := range in.mixer.add(a.participant, a.pcm) {
-		pcm := in.mixedResampler.Process(chunk)
+	chunks, err := in.mixer.add(a.participant, a.pcm)
+	if err != nil {
+		return err
+	}
+	for _, chunk := range chunks {
+		pcm, err := in.mixedResampler.Process(chunk)
+		if err != nil {
+			return err
+		}
 		if len(pcm) == 0 {
 			continue
 		}
 		in.PushAudioFrame(ctx, frames.NewInputAudioRawFrame(pcm, in.sampleRate(), ch))
 	}
+	return nil
 }
 
 // newStreamResampler builds a resampler from the codec's rate to rate for one

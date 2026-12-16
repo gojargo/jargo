@@ -91,7 +91,11 @@ func resampledWhole(t *testing.T, clip []byte, rate int) []byte {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	return append(r.Process(clip), r.Flush()...)
+	out, err := r.Process(clip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(out, r.Flush()...)
 }
 
 // resampledChunks is the audio one resampler gives for the chunks fed in turn,
@@ -108,7 +112,11 @@ func resampledChunks(t *testing.T, rate int, chunks ...[]byte) []byte {
 	defer r.Close()
 	var out []byte
 	for _, c := range chunks {
-		out = append(out, r.Process(c)...)
+		pcm, err := r.Process(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, pcm...)
 	}
 	return append(out, r.Flush()...)
 }

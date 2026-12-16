@@ -1,8 +1,11 @@
 package rtvi_test
 
 import (
+	"bytes"
 	"encoding/binary"
+	"log/slog"
 	"math"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -174,4 +177,29 @@ func TestAudioLevelPeriodRateLimits(t *testing.T) {
 			t.Errorf("got %d level messages from 6 frames, want the period to allow 1", n)
 		}
 	})
+}
+
+// TestAudioLevelUnmeasurableIsNotSent checks audio whose level cannot be
+// measured (at a rate no loudness meter runs at) sends no level, and is logged
+// as an observer failing.
+func TestAudioLevelUnmeasurableIsNotSent(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	synctest.Test(t, func(t *testing.T) {
+		const rate = 15
+		params := rtvi.DefaultObserverParams()
+		params.UserAudioLevelEnabled = true
+		params.AudioLevelPeriod = new(time.Duration(0))
+
+		msgs := observerHarness(t, params, userAudio(make([]byte, 64), rate))
+		if _, ok := levelOf(t, msgs, rtvi.TypeUserAudioLevel); ok {
+			t.Error("a level was sent for audio that could not be measured")
+		}
+	})
+	if !strings.Contains(buf.String(), "uncaught exception in observer") {
+		t.Errorf("logs = %q, want the failure logged", buf.String())
+	}
 }

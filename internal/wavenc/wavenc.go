@@ -1,5 +1,6 @@
-// Package wavenc wraps PCM in a WAV container, for the packages that cannot
-// import audio (which depends on frames).
+// Package wavenc wraps PCM in a WAV container and reads the samples back out of
+// one, for the packages that cannot import audio (which depends on frames) and
+// for those that load sounds from WAV files.
 package wavenc
 
 import (

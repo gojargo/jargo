@@ -691,7 +691,10 @@ type vadEntry struct {
 // streams it in fixed 80 ms chunks, base64-encoded.
 func (s *sttStream) Send(audio []byte) error {
 	if s.rs != nil {
-		audio = s.rs.Process(audio)
+		var err error
+		if audio, err = s.rs.Process(audio); err != nil {
+			return err
+		}
 	}
 	s.buf = append(s.buf, audio...)
 	for len(s.buf) >= s.chunkBytes {

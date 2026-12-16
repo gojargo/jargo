@@ -11,6 +11,7 @@ import (
 	"math/cmplx"
 	"math/rand/v2"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/audio/resample"
@@ -70,7 +71,7 @@ func streamChunks(t *testing.T, r *resample.Resampler, samples []int16, size int
 	t.Helper()
 	var out [][]int16
 	for k := 0; k+size <= len(samples); k += size {
-		out = append(out, pcmSamples(r.Process(pcmBytes(samples[k:k+size]))))
+		out = append(out, pcmSamples(process(t, r, pcmBytes(samples[k:k+size]))))
 	}
 	return out
 }
@@ -136,7 +137,7 @@ func TestSincStreamChunkingDoesNotChangeTheOutput(t *testing.T) {
 	for _, p := range ratePairs {
 		in, out := p[0], p[1]
 		samples := noisePCM(in)
-		atOnce := pcmSamples(newStream(t, in, out, resample.Config{}).Process(pcmBytes(samples)))
+		atOnce := pcmSamples(process(t, newStream(t, in, out, resample.Config{}), pcmBytes(samples)))
 
 		even := concat(streamChunks(t, newStream(t, in, out, resample.Config{}), samples, in/25))
 		if !equalSamples(even, atOnce[:len(even)]) || len(even) != len(atOnce) {
@@ -150,7 +151,7 @@ func TestSincStreamChunkingDoesNotChangeTheOutput(t *testing.T) {
 			if pos+size > len(samples) {
 				break
 			}
-			got = append(got, pcmSamples(r.Process(pcmBytes(samples[pos:pos+size])))...)
+			got = append(got, pcmSamples(process(t, r, pcmBytes(samples[pos:pos+size])))...)
 			pos += size
 		}
 		if !equalSamples(got, atOnce[:len(got)]) {
@@ -225,7 +226,7 @@ func TestSincStreamUpsamplingRemovesImages(t *testing.T) {
 // freshOutput is a 40 ms chunk of noise converted by a new stream.
 func freshOutput(t *testing.T) []byte {
 	t.Helper()
-	return newStream(t, 24000, 8000, resample.Config{}).Process(pcmBytes(noisePCM(24000)[:960]))
+	return process(t, newStream(t, 24000, 8000, resample.Config{}), pcmBytes(noisePCM(24000)[:960]))
 }
 
 // A flush emits the delayed end and starts over.
@@ -243,7 +244,7 @@ func TestSincStreamFlushEmitsTheDelayedEnd(t *testing.T) {
 	if peak <= amplitude/2 {
 		t.Errorf("the tail peaks at %d, want the tone's end", peak)
 	}
-	if !bytes.Equal(r.Process(pcmBytes(noisePCM(24000)[:960])), freshOutput(t)) {
+	if !bytes.Equal(process(t, r, pcmBytes(noisePCM(24000)[:960])), freshOutput(t)) {
 		t.Error("the stream after a flush does not start over")
 	}
 }
@@ -255,14 +256,14 @@ func TestSincStreamFlushWithoutNewAudioIsEmpty(t *testing.T) {
 		t.Error("flush before any audio is not empty")
 	}
 	chunk := pcmBytes(noisePCM(24000)[:960])
-	r.Process(chunk)
+	process(t, r, chunk)
 	if len(r.Flush()) == 0 {
 		t.Error("flush after audio is empty")
 	}
 	if len(r.Flush()) != 0 {
 		t.Error("a second flush is not empty")
 	}
-	r.Process(chunk)
+	process(t, r, chunk)
 	r.Clear()
 	if len(r.Flush()) != 0 {
 		t.Error("flush after a clear is not empty")
@@ -274,28 +275,64 @@ func TestSincStreamClearDiscardsTheHeldAudio(t *testing.T) {
 	r := newStream(t, 24000, 8000, resample.Config{})
 	streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
 	r.Clear()
-	if !bytes.Equal(r.Process(pcmBytes(noisePCM(24000)[:960])), freshOutput(t)) {
+	if !bytes.Equal(process(t, r, pcmBytes(noisePCM(24000)[:960])), freshOutput(t)) {
 		t.Error("the stream after a clear still carries the audio before it")
+	}
+}
+
+// Equal rates pass the audio through as it is.
+func TestSincStreamEqualRatesPassAudioThrough(t *testing.T) {
+	data := pcmBytes(noisePCM(24000)[:960])
+	out := process(t, newStream(t, 16000, 16000, resample.Config{}), data)
+	if len(out) != len(data) || &out[0] != &data[0] {
+		t.Error("equal rates did not return the input itself")
+	}
+}
+
+// An empty input gives an empty output.
+func TestSincStreamEmptyInputGivesEmptyOutput(t *testing.T) {
+	r := newStream(t, 24000, 8000, resample.Config{})
+	if out := process(t, r, nil); len(out) != 0 {
+		t.Errorf("empty input gave %d bytes, want none", len(out))
+	}
+	if out := process(t, r, []byte{}); len(out) != 0 {
+		t.Errorf("zero-length input gave %d bytes, want none", len(out))
 	}
 }
 
 // Inactivity discards the held audio; a long pause keeps it by default.
 func TestSincStreamInactivity(t *testing.T) {
-	chunk := pcmBytes(noisePCM(24000)[:960])
+	synctest.Test(t, func(t *testing.T) {
+		chunk := pcmBytes(noisePCM(24000)[:960])
 
-	r := newStream(t, 24000, 8000, resample.Config{ClearAfter: 50 * time.Millisecond})
-	streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
-	time.Sleep(100 * time.Millisecond)
-	if !bytes.Equal(r.Process(chunk), freshOutput(t)) {
-		t.Error("a pause past the idle window kept the held audio")
-	}
+		r := newStream(t, 24000, 8000, resample.Config{ClearAfter: 200 * time.Millisecond})
+		streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
+		time.Sleep(500 * time.Millisecond)
+		if !bytes.Equal(process(t, r, chunk), freshOutput(t)) {
+			t.Error("a pause past the idle window kept the held audio")
+		}
 
-	r = newStream(t, 24000, 8000, resample.Config{})
-	streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
-	time.Sleep(100 * time.Millisecond)
-	if bytes.Equal(r.Process(chunk), freshOutput(t)) {
-		t.Error("a pause dropped the held audio with no idle window set")
-	}
+		r = newStream(t, 24000, 8000, resample.Config{})
+		streamChunks(t, r, tonePCM(1000, 24000, 1), 960)
+		time.Sleep(500 * time.Millisecond)
+		if bytes.Equal(process(t, r, chunk), freshOutput(t)) {
+			t.Error("a pause dropped the held audio with no idle window set")
+		}
+	})
+}
+
+// An empty chunk after a pause past the idle window still clears the held
+// audio, so a flush after it is empty.
+func TestSincStreamFlushAfterAnInactivityClearIsEmpty(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newStream(t, 24000, 8000, resample.Config{ClearAfter: 200 * time.Millisecond})
+		process(t, r, pcmBytes(noisePCM(24000)[:960]))
+		time.Sleep(500 * time.Millisecond)
+		process(t, r, nil)
+		if tail := r.Flush(); len(tail) != 0 {
+			t.Errorf("flush after an inactivity clear gave %d bytes, want none", len(tail))
+		}
+	})
 }
 
 // A clip converted in one pass lines up with the ideal tone at the output

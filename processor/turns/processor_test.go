@@ -5,6 +5,7 @@ package turns_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
@@ -257,7 +259,11 @@ func TestTurnAnalyzerStopPublishesItsParams(t *testing.T) {
 
 		if !await(seen, func(f frames.Frame) bool {
 			sc, ok := f.(*frames.SpeechControlParamsFrame)
-			return ok && sc.TurnParams != nil && sc.TurnParams.StopSecs == turn.DefaultParams().StopSecs
+			if !ok {
+				return false
+			}
+			params, ok := sc.TurnParams.(*turn.SmartTurnParams)
+			return ok && params.StopSecs == turn.DefaultSmartTurnParams().StopSecs
 		}) {
 			t.Error("the end-of-turn parameters were never published")
 		}
@@ -268,14 +274,17 @@ func TestTurnAnalyzerStopPublishesItsParams(t *testing.T) {
 // carries rather than the verdicts it reaches.
 type stubAnalyzer struct{ *turn.Base }
 
-func (stubAnalyzer) SetSampleRate(int)                            {}
-func (stubAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState { return turn.Incomplete }
+func (stubAnalyzer) SetSampleRate(int) {}
+func (stubAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return turn.Incomplete, nil
+}
+
 func (stubAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	return turn.Incomplete, nil, nil
 }
 func (stubAnalyzer) SpeechTriggered() bool      { return false }
 func (stubAnalyzer) UpdateVADStartSecs(float64) {}
-func (stubAnalyzer) Params() turn.Params        { return turn.DefaultParams() }
+func (stubAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (stubAnalyzer) Clear()                     {}
 func (stubAnalyzer) Cleanup() error             { return nil }
 
@@ -286,7 +295,9 @@ type countingStop struct {
 	cleanups int
 }
 
-func (s *countingStop) Process(frames.Frame) turns.ProcessFrameResult { return turns.Continue }
+func (s *countingStop) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, nil
+}
 
 func (s *countingStop) Cleanup() { s.cleanups++ }
 
@@ -491,4 +502,74 @@ func TestUserTurnProcessorResolvesAProposalOnceWithAnAggregatorDownstream(t *tes
 			}
 		}
 	})
+}
+
+// errPrediction stands in for an end-of-turn model whose prediction failed.
+var errPrediction = errors.New("prediction failed")
+
+// brokenAnalyzer is a turn analyzer whose every analysis fails.
+type brokenAnalyzer struct{ stubAnalyzer }
+
+func (brokenAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	return turn.Incomplete, nil, errPrediction
+}
+
+// TestUserTurnProcessorReportsAFailedTurnAnalysis checks an end-of-turn
+// analysis that fails reaches the processor running the strategies, which
+// reports it as an error frame.
+func TestUserTurnProcessorReportsAFailedTurnAnalysis(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{turns.NewVADStart()},
+			Stop: []turns.StopStrategy{turns.NewTurnAnalyzerStop(turns.TurnAnalyzerConfig{
+				Analyzer: brokenAnalyzer{},
+			})},
+		},
+	})
+	_, up := pipelinetest.RunTest(t, p, pipelinetest.Options{
+		FramesToSend: []frames.Frame{
+			frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()),
+			frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()),
+		},
+	})
+	for _, f := range up {
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			if want := "Error processing frame: " + errPrediction.Error(); ef.Error != want {
+				t.Errorf("error = %q, want %q", ef.Error, want)
+			}
+			return
+		}
+	}
+	t.Error("the failed analysis was never reported")
+}
+
+// failingStart is a start strategy that fails every frame.
+type failingStart struct{ turns.StartStrategyBase }
+
+func (*failingStart) Process(frames.Frame) (turns.ProcessFrameResult, error) {
+	return turns.Continue, errPrediction
+}
+
+// TestUserTurnProcessorReportsAFailedStartStrategy checks a start strategy
+// that fails a frame reaches the processor running the strategies, which
+// reports it as an error frame.
+func TestUserTurnProcessorReportsAFailedStartStrategy(t *testing.T) {
+	p := turns.NewUserTurnProcessor(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{&failingStart{}},
+			Stop:  []turns.StopStrategy{turns.NewExternalStop(turns.ExternalStopConfig{})},
+		},
+	})
+	_, up := pipelinetest.RunTest(t, p, pipelinetest.Options{
+		FramesToSend: []frames.Frame{frames.NewVADUserStartedSpeakingFrame(0.2, time.Now())},
+	})
+	for _, f := range up {
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			if want := "Error processing frame: " + errPrediction.Error(); ef.Error != want {
+				t.Errorf("error = %q, want %q", ef.Error, want)
+			}
+			return
+		}
+	}
+	t.Error("the failed start strategy was never reported")
 }

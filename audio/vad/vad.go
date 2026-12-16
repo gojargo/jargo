@@ -102,14 +102,17 @@ type Analyzer interface {
 	SetSampleRate(sampleRate int) error
 	// AnalyzeAudio feeds a chunk of mono 16-bit PCM and returns the resulting
 	// state. Chunks need not align to the analyzer's frame size; audio is
-	// buffered internally.
-	AnalyzeAudio(buffer []byte) State
+	// buffered internally. It fails when SetSampleRate has not set a rate, since
+	// there is then no frame size to analyze the audio in.
+	AnalyzeAudio(buffer []byte) (State, error)
 	// Params returns the detection parameters.
 	Params() Params
 	// SetParams applies new detection parameters at runtime and resets the
 	// detection state, so a change takes effect from the next chunk rather than
-	// part-way through the one being decided.
-	SetParams(params Params)
+	// part-way through the one being decided. Before SetSampleRate has set a
+	// rate the parameters are kept but nothing can be sized from them, and it
+	// fails.
+	SetParams(params Params) error
 	// Reset clears all internal state.
 	Reset()
 	// Close releases any resources (for example a model session).
@@ -159,6 +162,12 @@ type Base struct {
 	volume loudness.Tracker
 	// prevVolume is the running volume each new reading is smoothed against.
 	prevVolume float64
+
+	// analyzing holds a token while an analysis runs, so the analyses of one
+	// analyzer never overlap: one asked for while another runs, by a second
+	// caller sharing the analyzer, waits for it, in the order they were asked
+	// for, as on a single worker.
+	analyzing chan struct{}
 }
 
 // NewBase builds the detection logic for an analyzer that scores frames with
@@ -168,7 +177,13 @@ type Base struct {
 // to take the rate from SetSampleRate, which is what a pipeline calls at setup
 // with its input rate. A nonzero rate is kept whatever SetSampleRate is given.
 func NewBase(scorer Scorer, sampleRate int, params Params) *Base {
-	return &Base{self: scorer, initSampleRate: sampleRate, params: params, state: StateQuiet}
+	return &Base{
+		self:           scorer,
+		initSampleRate: sampleRate,
+		params:         params,
+		state:          StateQuiet,
+		analyzing:      make(chan struct{}, 1),
+	}
 }
 
 // vadBase seals Analyzer: a type is an analyzer by embedding Base.
@@ -187,12 +202,14 @@ func (m *Base) Params() Params { return m.params }
 
 // SetParams implements part of Analyzer. It recomputes the frame counts the
 // parameters size and resets the detection state, so the new values apply from
-// a clean start rather than to a decision already part-way made.
-func (m *Base) SetParams(params Params) {
+// a clean start rather than to a decision already part-way made. Before a
+// sample rate is set it keeps the parameters and fails.
+func (m *Base) SetParams(params Params) error {
 	m.params = params
-	if m.sampleRate > 0 {
-		_ = m.SetSampleRate(m.sampleRate)
+	if m.sampleRate <= 0 {
+		return errNoSampleRate
 	}
+	return m.SetSampleRate(m.sampleRate)
 }
 
 // SetSampleRate sets the stream sample rate, recomputes the frame size and the
@@ -209,8 +226,10 @@ func (m *Base) SetSampleRate(sampleRate int) error {
 	frames := m.self.NumFramesRequired()
 	m.frameNumBytes = frames * 2 // mono, 16-bit
 	framesPerSec := float64(frames) / float64(sampleRate)
-	m.startFrames = int(math.Round(m.params.StartSecs / framesPerSec))
-	m.stopFrames = int(math.Round(m.params.StopSecs / framesPerSec))
+	// A count that lands exactly half way between two rounds to the even one:
+	// with 32 ms frames every odd multiple of 16 ms does, 0.4 s among them.
+	m.startFrames = int(math.RoundToEven(m.params.StartSecs / framesPerSec))
+	m.stopFrames = int(math.RoundToEven(m.params.StopSecs / framesPerSec))
 	m.resetDetection()
 	return nil
 }
@@ -274,21 +293,33 @@ func (m *Base) advance(speaking bool) {
 }
 
 // AnalyzeAudio buffers the chunk and advances the state machine over every
-// complete frame it now holds, returning the resulting state.
+// complete frame it now holds, returning the resulting state. Before
+// SetSampleRate has set a rate the chunk is buffered and the analysis fails.
 //
 // The analysis runs a model, so a task of a session that calls this lets the
-// session's other tasks run until it returns.
-func (m *Base) AnalyzeAudio(buffer []byte) State {
-	var state State
-	tasks.Await(func() { state = m.runAnalyzer(buffer) })
-	return state
+// session's other tasks run until it returns. The analyses of one analyzer run
+// one at a time, in the order they were asked for.
+func (m *Base) AnalyzeAudio(buffer []byte) (State, error) {
+	var (
+		state State
+		err   error
+	)
+	tasks.Await(func() {
+		m.analyzing <- struct{}{}
+		defer func() { <-m.analyzing }()
+		state, err = m.runAnalyzer(buffer)
+	})
+	return state, err
 }
 
 // runAnalyzer is the analysis AnalyzeAudio waits for.
-func (m *Base) runAnalyzer(buffer []byte) State {
+func (m *Base) runAnalyzer(buffer []byte) (State, error) {
 	m.buf = append(m.buf, buffer...)
+	if m.frameNumBytes == 0 {
+		return m.state, errNoSampleRate
+	}
 	if len(m.buf) < m.frameNumBytes {
-		return m.state
+		return m.state, nil
 	}
 
 	for len(m.buf) >= m.frameNumBytes {
@@ -296,7 +327,11 @@ func (m *Base) runAnalyzer(buffer []byte) State {
 		m.buf = m.buf[m.frameNumBytes:]
 		confidence := m.self.VoiceConfidence(frame)
 		m.volume.Update(frame, m.sampleRate)
-		m.prevVolume = loudness.Smooth(m.volume.Volume(), m.prevVolume, loudness.SmoothingFactor)
+		volume, err := m.volume.Volume()
+		if err != nil {
+			return m.state, err
+		}
+		m.prevVolume = loudness.Smooth(volume, m.prevVolume, loudness.SmoothingFactor)
 		m.advance(confidence >= m.params.Confidence && m.prevVolume >= m.params.MinVolume)
 	}
 
@@ -313,5 +348,5 @@ func (m *Base) runAnalyzer(buffer []byte) State {
 	if len(m.buf) == 0 {
 		m.buf = m.buf[:0]
 	}
-	return m.state
+	return m.state, nil
 }

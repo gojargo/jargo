@@ -1,7 +1,9 @@
 package resample_test
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"math"
 	"testing"
 
@@ -17,6 +19,16 @@ func sine(freq float64, rate, n int) []byte {
 	return b
 }
 
+// process runs pcm through r, failing the test if r rejects it.
+func process(t *testing.T, r *resample.Resampler, pcm []byte) []byte {
+	t.Helper()
+	out, err := r.Process(pcm)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return out
+}
+
 func TestIdentityWhenRatesMatch(t *testing.T) {
 	r, err := resample.New(48000, 48000, 1)
 	if err != nil {
@@ -24,7 +36,7 @@ func TestIdentityWhenRatesMatch(t *testing.T) {
 	}
 	defer r.Close()
 	in := sine(440, 48000, 100)
-	out := r.Process(in)
+	out := process(t, r, in)
 	if len(out) != len(in) {
 		t.Fatalf("identity changed length: %d -> %d", len(in), len(out))
 	}
@@ -35,10 +47,11 @@ func TestIdentityWhenRatesMatch(t *testing.T) {
 // filter delay negligible relative to the total, so the output-to-input frame
 // ratio converges to outRate/inRate even though any single call is off by the
 // delay.
-func streamFrames(r *resample.Resampler, freq float64, inRate, framesPerBuffer, buffers int) int {
+func streamFrames(t *testing.T, r *resample.Resampler, freq float64, inRate, framesPerBuffer, buffers int) int {
+	t.Helper()
 	total := 0
 	for range buffers {
-		out := r.Process(sine(freq, inRate, framesPerBuffer))
+		out := process(t, r, sine(freq, inRate, framesPerBuffer))
 		total += len(out) / 2
 	}
 	return total
@@ -62,7 +75,7 @@ func TestUpsample24kTo48k(t *testing.T) {
 	defer r.Close()
 	// 500 * 480 = 240000 input frames @ 24k -> ~480000 frames @ 48k. The stream
 	// is long enough that the fixed filter delay is well under the tolerance.
-	got := streamFrames(r, 440, 24000, 480, 500)
+	got := streamFrames(t, r, 440, 24000, 480, 500)
 	assertRatio(t, got, 240000, 24000, 48000)
 }
 
@@ -73,7 +86,7 @@ func TestDownsample48kTo16k(t *testing.T) {
 	}
 	defer r.Close()
 	// 500 * 960 = 480000 input frames @ 48k -> ~160000 frames @ 16k.
-	got := streamFrames(r, 440, 48000, 960, 500)
+	got := streamFrames(t, r, 440, 48000, 960, 500)
 	assertRatio(t, got, 480000, 48000, 16000)
 }
 
@@ -114,7 +127,7 @@ func TestBatchKeepsTheWholeSignal(t *testing.T) {
 	defer r.Close()
 	// A stream keeps pace instead: one call returns exactly what its input
 	// amounts to, and the filter's delay waits for Flush.
-	if got := len(r.Process(in)) / 2; got != want {
+	if got := len(process(t, r, in)) / 2; got != want {
 		t.Errorf("a single Process call returned %d frames, want %d", got, want)
 	}
 }
@@ -153,11 +166,11 @@ func TestClearDropsFilterHistory(t *testing.T) {
 			t.Fatalf("New: %v", err)
 		}
 		defer r.Close()
-		r.Process(loud)
+		process(t, r, loud)
 		if reset {
 			r.Clear()
 		}
-		return peak(r.Process(silence))
+		return peak(process(t, r, silence))
 	}
 
 	kept := bleed(false)
@@ -210,7 +223,7 @@ func TestStreamingLosesNoAudio(t *testing.T) {
 			t.Fatalf("New: %v", err)
 		}
 		defer r.Close()
-		got := streamFrames(r, 440, inRate, framesPerBuffer, buffers)
+		got := streamFrames(t, r, 440, inRate, framesPerBuffer, buffers)
 		return buffers*framesPerBuffer*outRate/inRate - got
 	}
 
@@ -237,7 +250,7 @@ func TestFlushEmitsTheTailTheFilterHolds(t *testing.T) {
 	}
 	defer r.Close()
 
-	out := r.Process(sine(440, inRate, frames))
+	out := process(t, r, sine(440, inRate, frames))
 	tail := r.Flush()
 	if len(tail) == 0 {
 		t.Fatal("Flush emitted nothing, so the filter tail is being dropped")
@@ -261,7 +274,7 @@ func TestFlushLeavesNothingBehind(t *testing.T) {
 	}
 	defer r.Close()
 
-	r.Process(sine(440, 16000, 320))
+	process(t, r, sine(440, 16000, 320))
 	if tail := r.Flush(); len(tail) == 0 {
 		t.Fatal("Flush emitted nothing")
 	}
@@ -279,7 +292,7 @@ func TestFlushPassesThroughNothingWhenRatesMatch(t *testing.T) {
 	}
 	defer r.Close()
 
-	r.Process(sine(440, 16000, 320))
+	process(t, r, sine(440, 16000, 320))
 	if tail := r.Flush(); len(tail) != 0 {
 		t.Errorf("a passthrough buffers nothing, so Flush should give nothing, got %d bytes", len(tail))
 	}
@@ -312,5 +325,66 @@ func TestResampleKeepsTheClipLength(t *testing.T) {
 		if len(o)/2 != want {
 			t.Errorf("%d->%d: %d samples, want %d", in, out, len(o)/2, want)
 		}
+	}
+}
+
+// TestStreamRejectsAPartialFrame checks a stream refuses audio that is not a
+// whole number of frames, mono or stereo, and that the refusal leaves the
+// stream as it was: the audio after it converts as though the refused chunk had
+// never been fed.
+func TestStreamRejectsAPartialFrame(t *testing.T) {
+	for _, channels := range []int{1, 2} {
+		r, err := resample.New(24000, 16000, channels)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		first := sine(440, 24000, 480*channels)
+		next := sine(880, 24000, 480*channels)
+		process(t, r, first)
+		for _, n := range map[int][]int{1: {1, 3}, 2: {2, 5}}[channels] {
+			if _, err := r.Process(make([]byte, n)); !errors.Is(err, resample.ErrPartialFrame) {
+				t.Errorf("%d channel(s), %d bytes: err = %v, want ErrPartialFrame", channels, n, err)
+			}
+		}
+		got := process(t, r, next)
+		r.Close()
+
+		clean, err := resample.New(24000, 16000, channels)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		process(t, clean, first)
+		want := process(t, clean, next)
+		clean.Close()
+		if !bytes.Equal(got, want) {
+			t.Errorf("%d channel(s): the refused chunks changed the stream", channels)
+		}
+	}
+}
+
+// TestStreamPassesAPartialFrameThroughWhenRatesMatch checks equal rates hand
+// the audio back as it is, whatever its length.
+func TestStreamPassesAPartialFrameThroughWhenRatesMatch(t *testing.T) {
+	r, err := resample.New(16000, 16000, 1)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	in := []byte{1, 2, 3}
+	if out := process(t, r, in); !bytes.Equal(out, in) {
+		t.Errorf("passthrough = %v, want %v", out, in)
+	}
+}
+
+// TestBatchRejectsAPartialFrame checks a whole clip that is not a whole number
+// of frames is refused rather than losing its last bytes.
+func TestBatchRejectsAPartialFrame(t *testing.T) {
+	if _, err := resample.Resample(make([]byte, 961), 48000, 16000, 1); !errors.Is(err, resample.ErrPartialFrame) {
+		t.Errorf("mono, odd byte: err = %v, want ErrPartialFrame", err)
+	}
+	if _, err := resample.Resample(make([]byte, 962), 48000, 16000, 2); !errors.Is(err, resample.ErrPartialFrame) {
+		t.Errorf("stereo, half a frame: err = %v, want ErrPartialFrame", err)
+	}
+	if out, err := resample.Resample([]byte{1, 2, 3}, 16000, 16000, 1); err != nil || len(out) != 3 {
+		t.Errorf("equal rates = %v, %v; want the input", out, err)
 	}
 }

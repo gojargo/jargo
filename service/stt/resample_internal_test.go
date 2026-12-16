@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"math"
 	"sync"
 	"testing"
@@ -36,7 +37,11 @@ func resampled(t *testing.T, pcm []byte, inRate, outRate int) []byte {
 	if err != nil {
 		t.Fatalf("resampler: %v", err)
 	}
-	return r.Process(pcm)
+	out, err := r.Process(pcm)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return out
 }
 
 // rateConnector hands out one recording stream, and sends audio at sendRate
@@ -140,4 +145,16 @@ func TestUsageIsCountedAtTheRateTheProviderTakes(t *testing.T) {
 			t.Errorf("usage pending = %s, want the 1s submitted", pending)
 		}
 	})
+}
+
+// Input audio at another rate that is not a whole number of samples cannot be
+// resampled, and is refused rather than sent short of its last byte.
+func TestInputAudioThatIsNotWholeSamplesIsRefused(t *testing.T) {
+	t.Parallel()
+	svc := NewStream("FakeSTT", &rateConnector{stream: &kaStream{}}, 16000)
+	svc.sendRate = 16000
+	odd := append(tone(24000, 10*time.Millisecond), 0)
+	if _, err := svc.resampleAudio(odd, 24000); !errors.Is(err, resample.ErrPartialFrame) {
+		t.Errorf("err = %v, want resample.ErrPartialFrame", err)
+	}
 }

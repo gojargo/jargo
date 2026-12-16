@@ -67,13 +67,12 @@ Enable it per transport rather than globally:
 
 ```go
 params := transport.DefaultParams()
-if filter, err := rnnoise.New(); err == nil {
-    params.AudioInFilter = filter
-}
+params.AudioInFilter = rnnoise.New()
 ```
 
-`rnnoise.New` returns an error when the library is missing, which is the
-idiomatic way to make denoising optional.
+The library is loaded when the transport starts. When it is missing, the filter
+fails to start with `rnnoise.ErrNotAvailable`, the input transport reports the
+error, and the audio passes through without noise reduction.
 
 ### libmoonshine
 

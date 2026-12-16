@@ -1,9 +1,24 @@
 package resample
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 )
+
+// ErrPartialFrame is returned for audio that is not a whole number of frames
+// of 16-bit samples, one sample per channel.
+var ErrPartialFrame = errors.New("resample: audio must be whole frames of 16-bit samples")
+
+// wholeFrames returns how many frames of channels 16-bit samples pcm holds, or
+// ErrPartialFrame when it ends partway through one.
+func wholeFrames(pcm []byte, channels int) (int, error) {
+	frame := 2 * channels
+	if len(pcm)%frame != 0 {
+		return 0, fmt.Errorf("%w for %d channel(s), got %d bytes", ErrPartialFrame, channels, len(pcm))
+	}
+	return len(pcm) / frame, nil
+}
 
 // filters holds the filter of every pair of rates in use, shared by every
 // stream between them: a filter is fixed once made, and designing one is the
@@ -113,28 +128,39 @@ func (r *Resampler) Flush() []byte {
 // A gap longer than a configured idle window clears the audio held in the
 // filter first, so the tail of what came before is not mixed into what comes
 // next.
-func (r *Resampler) Process(in []byte) []byte {
+//
+// Audio that is not a whole number of frames is rejected with ErrPartialFrame
+// when it is to be converted, and the stream is left as it was.
+func (r *Resampler) Process(in []byte) ([]byte, error) {
 	if r.s == nil {
-		return in
+		return in, nil
 	}
 	if r.idle.stale() {
 		r.s.reset()
 	}
-	if len(in)/(2*r.channels) == 0 {
-		return nil
+	n, err := wholeFrames(in, r.channels)
+	if err != nil {
+		return nil, err
 	}
-	return r.s.process(in)
+	if n == 0 {
+		return nil, nil
+	}
+	return r.s.process(in), nil
 }
 
 // resampleAll converts a complete buffer in one pass. It backs Resample; see
 // there.
 func resampleAll(pcm []byte, inRate, outRate, channels int) ([]byte, error) {
-	if len(pcm)/(2*channels) == 0 {
-		return nil, nil
-	}
 	f, err := filterFor(inRate, outRate)
 	if err != nil {
 		return nil, fmt.Errorf("resample: %d->%d ch=%d: %w", inRate, outRate, channels, err)
+	}
+	n, err := wholeFrames(pcm, channels)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, nil
 	}
 	return f.resample(pcm, channels), nil
 }

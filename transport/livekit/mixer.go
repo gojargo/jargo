@@ -34,8 +34,9 @@ func newParticipantAudioMixer(sampleRate, numChannels, chunkMs, maxWaitMs int) *
 }
 
 // add adds a participant's 16-bit PCM audio and returns the mixed chunks it
-// completes, oldest first.
-func (m *participantAudioMixer) add(participant string, pcm []byte) [][]byte {
+// completes, oldest first. Audio that is not a whole number of samples fails
+// the mix of the chunk it lands in, with audio.ErrPartialSample.
+func (m *participantAudioMixer) add(participant string, pcm []byte) ([][]byte, error) {
 	if _, ok := m.buffers[participant]; !ok {
 		m.order = append(m.order, participant)
 	}
@@ -49,9 +50,13 @@ func (m *participantAudioMixer) add(participant string, pcm []byte) [][]byte {
 			}
 			m.dropSilent()
 		}
-		chunks = append(chunks, m.mixChunk())
+		chunk, err := m.mixChunk()
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, chunk)
 	}
-	return chunks
+	return chunks, nil
 }
 
 // anyBelow reports whether some participant has fewer than n bytes buffered.
@@ -88,18 +93,24 @@ func (m *participantAudioMixer) dropSilent() {
 }
 
 // mixChunk takes a chunk from every participant and sums them.
-func (m *participantAudioMixer) mixChunk() []byte {
-	var mixed []byte
-	for i, p := range m.order {
+func (m *participantAudioMixer) mixChunk() ([]byte, error) {
+	parts := make([][]byte, 0, len(m.order))
+	for _, p := range m.order {
 		b := m.buffers[p]
 		n := min(m.chunkBytes, len(b))
-		part := b[:n:n]
+		parts = append(parts, b[:n:n])
 		m.buffers[p] = b[n:]
+	}
+	var mixed []byte
+	for i, part := range parts {
 		if i == 0 {
 			mixed = append([]byte(nil), part...)
 			continue
 		}
-		mixed = audio.MixAudio(mixed, part)
+		var err error
+		if mixed, err = audio.MixAudio(mixed, part); err != nil {
+			return nil, err
+		}
 	}
-	return mixed
+	return mixed, nil
 }

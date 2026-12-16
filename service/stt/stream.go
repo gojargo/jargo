@@ -807,7 +807,9 @@ func (s *StreamService) Setup(ctx context.Context, st processor.Setup) error {
 // service keeps it.
 func (s *StreamService) handleAudio(ctx context.Context, f frames.InputAudioFrame, dir processor.Direction) error {
 	data := f.AudioData()
-	s.sendAudio(data.Audio, data.SampleRate, audioUserID(f))
+	if err := s.sendAudio(data.Audio, data.SampleRate, audioUserID(f)); err != nil {
+		return err
+	}
 	if !s.audioPassthrough {
 		return nil
 	}
@@ -829,8 +831,7 @@ func (s *StreamService) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 			// Meant for another service; leave it untouched for that one.
 			return s.PushFrame(ctx, f, dir)
 		}
-		s.updateSettings(ctx, fr)
-		return nil
+		return s.updateSettings(ctx, fr)
 	case *frames.STTMuteFrame:
 		// Consumed here: the mute is addressed to this service, and nothing
 		// after it has anything to do with it.
@@ -1287,21 +1288,22 @@ func (s *StreamService) setMuted(mute bool) {
 // transcribe anything would drop the chunk anyway, and one that connects on
 // demand would attempt a handshake per chunk to do it. A chunk that is sent is
 // resampled to the rate the provider is sent audio at, and attributes the
-// transcripts after it to userID.
-func (s *StreamService) sendAudio(audio []byte, rate int, userID string) {
+// transcripts after it to userID. It fails, sending nothing, when the chunk
+// cannot be resampled.
+func (s *StreamService) sendAudio(audio []byte, rate int, userID string) error {
 	s.mu.Lock()
 	if s.reopening {
 		s.held = append(s.held, heldAudio{audio: audio, rate: rate, userID: userID})
 		s.mu.Unlock()
-		return
+		return nil
 	}
 	muted := s.muted
 	s.mu.Unlock()
 	if muted {
-		return
+		return nil
 	}
 	if !s.Usable() {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	s.userID = userID
@@ -1310,25 +1312,32 @@ func (s *StreamService) sendAudio(audio []byte, rate int, userID string) {
 		// Nothing to transcribe. Reported, since a transport handing over
 		// empty frames is one whose audio is not reaching the service.
 		slog.Warn("empty audio frame received", "service", s.Name())
-		return
+		return nil
 	}
-	s.send(s.resampleAudio(audio, rate))
+	resampled, err := s.resampleAudio(audio, rate)
+	if err != nil {
+		return err
+	}
+	s.send(resampled)
+	return nil
 }
 
 // resampleAudio returns a chunk of input audio at rate as audio at the rate the
 // provider is sent audio at. The audio is resampled as one stream, so a chunk
 // carries on from the one before it; audio at another rate than the last
 // chunk's starts a new stream. Audio whose rate is not known is sent as it is.
-func (s *StreamService) resampleAudio(audio []byte, rate int) []byte {
+// Audio that is not a whole number of samples fails with
+// resample.ErrPartialFrame.
+func (s *StreamService) resampleAudio(audio []byte, rate int) ([]byte, error) {
 	if rate <= 0 || s.sendRate <= 0 || rate == s.sendRate {
-		return audio
+		return audio, nil
 	}
 	if s.sendResampler == nil || s.resampleFrom != rate {
 		r, err := resample.New(rate, s.sendRate, 1)
 		if err != nil {
 			slog.Warn("cannot resample the input audio to the rate the provider takes, dropping it",
 				"service", s.Name(), "from", rate, "to", s.sendRate, "err", err)
-			return nil
+			return nil, nil
 		}
 		s.sendResampler, s.resampleFrom = r, rate
 	}
@@ -1386,21 +1395,25 @@ func (s *StreamService) EmitSTTUsageMetrics(ctx context.Context) {
 //
 // The reopen is taken after the merge has released its lock, or it would
 // deadlock against the dial it goes on to make.
-func (s *StreamService) updateSettings(ctx context.Context, f *frames.STTUpdateSettingsFrame) {
+//
+// It fails when audio held across the reopen cannot be sent to the new session.
+func (s *StreamService) updateSettings(ctx context.Context, f *frames.STTUpdateSettingsFrame) error {
 	reopen, err := s.set.apply(ctx, f)
 	if err != nil {
 		s.PushError(ctx, "stt: settings update", err)
-		return
+		return nil
 	}
 	if reopen {
-		s.requestReopen(ctx)
+		return s.requestReopen(ctx)
 	}
+	return nil
 }
 
 // requestReopen replaces the session now, or as soon as the user has finished
 // speaking. Reopening mid-sentence would drop what is being said, and the words
-// lost are exactly the ones the change was meant to transcribe better.
-func (s *StreamService) requestReopen(ctx context.Context) {
+// lost are exactly the ones the change was meant to transcribe better. It fails
+// as reopen does.
+func (s *StreamService) requestReopen(ctx context.Context) error {
 	s.mu.Lock()
 	can := s.canReopen
 	if !can {
@@ -1408,8 +1421,9 @@ func (s *StreamService) requestReopen(ctx context.Context) {
 	}
 	s.mu.Unlock()
 	if can {
-		s.reopen(ctx)
+		return s.reopen(ctx)
 	}
+	return nil
 }
 
 // handleVADUserStoppedSpeaking passes the frame on, then asks the provider to
@@ -1431,7 +1445,9 @@ func (s *StreamService) handleVADUserStoppedSpeaking(
 func (s *StreamService) handleUserStoppedSpeaking(
 	ctx context.Context, f *frames.UserStoppedSpeakingFrame, dir processor.Direction,
 ) error {
-	s.reopenIfDeferred(ctx)
+	if err := s.reopenIfDeferred(ctx); err != nil {
+		return err
+	}
 	if err := s.PushFrame(ctx, f, dir); err != nil {
 		return err
 	}
@@ -1439,21 +1455,26 @@ func (s *StreamService) handleUserStoppedSpeaking(
 	return nil
 }
 
-// reopenIfDeferred runs a reopen that waited for the user to stop speaking.
-func (s *StreamService) reopenIfDeferred(ctx context.Context) {
+// reopenIfDeferred runs a reopen that waited for the user to stop speaking. It
+// fails as reopen does.
+func (s *StreamService) reopenIfDeferred(ctx context.Context) error {
 	s.mu.Lock()
 	s.canReopen = true
 	deferred := s.needReopen
 	s.mu.Unlock()
 	if deferred {
-		s.reopen(ctx)
+		return s.reopen(ctx)
 	}
+	return nil
 }
 
 // reopen replaces the session with one carrying the new settings, holding the
 // audio that arrives in between and sending it on once the new session is up, so
 // the words spoken across the gap still reach the provider.
-func (s *StreamService) reopen(ctx context.Context) {
+//
+// It fails when a held chunk cannot be resampled, leaving the chunks after it
+// unsent.
+func (s *StreamService) reopen(ctx context.Context) error {
 	s.mu.Lock()
 	s.held = nil
 	s.reopening = true
@@ -1473,8 +1494,11 @@ func (s *StreamService) reopen(ctx context.Context) {
 	s.mu.Unlock()
 
 	for _, h := range held {
-		s.sendAudio(h.audio, h.rate, h.userID)
+		if err := s.sendAudio(h.audio, h.rate, h.userID); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (s *StreamService) send(audio []byte) {

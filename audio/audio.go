@@ -40,7 +40,9 @@ type Filter interface {
 // transport's outgoing audio. Start is called with the output sample rate
 // when the transport starts; Mix blends the mixer's current audio into an
 // outgoing chunk of bot audio and returns the result; ProcessFrame applies a
-// runtime control frame; Stop is called when the transport stops.
+// runtime control frame; Stop is called when the transport stops. An error
+// from Mix ends the output transport's audio task, logged, as a mixer that
+// cannot mix has no audio to send.
 type Mixer interface {
 	Start(ctx context.Context, sampleRate int) error
 	Stop(ctx context.Context) error

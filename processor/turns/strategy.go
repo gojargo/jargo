@@ -128,8 +128,11 @@ func boolOr(p *bool, configured bool) bool {
 // StartStrategyBase and implement Process.
 type StartStrategy interface {
 	// Process examines one frame; returning Stop short-circuits the start chain
-	// for that frame. It runs with the shared mutex held.
-	Process(f frames.Frame) ProcessFrameResult
+	// for that frame. It runs with the shared mutex held. An error ends the
+	// frame's handling: the start strategies after this one and every stop
+	// strategy do not see the frame, and the processor driving the strategies
+	// reports the error.
+	Process(f frames.Frame) (ProcessFrameResult, error)
 	// TurnStarted readies per-turn state when a turn begins.
 	TurnStarted()
 	// TurnStopped clears per-turn state when a turn ends.
@@ -267,8 +270,10 @@ func (b *StartStrategyBase) TriggerResetAggregation() {
 type StopStrategy interface {
 	// Process examines one frame; returning Stop short-circuits the stop chain.
 	// Stop strategies usually return Continue and report a decision through
-	// ReportStopped. It runs with the shared mutex held.
-	Process(f frames.Frame) ProcessFrameResult
+	// ReportStopped. It runs with the shared mutex held. An error ends the
+	// frame's handling: the strategies after this one do not see the frame, and
+	// the processor driving the strategies reports the error.
+	Process(f frames.Frame) (ProcessFrameResult, error)
 	// TurnStarted readies per-turn state when a turn begins.
 	TurnStarted()
 	// TurnStopped clears per-turn state, including any buffered speech, when a

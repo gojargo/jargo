@@ -8,8 +8,12 @@ package turns
 // behavior is covered by turns_test.go; this file covers the decision logic.
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -67,18 +71,41 @@ func (s *spy) env() strategyEnv {
 }
 
 // send drives one frame through a start strategy the way the controller does:
-// under the shared mutex.
+// under the shared mutex. It is for a frame the strategy does not fail: an
+// error panics.
 func (s *spy) send(str StartStrategy, f frames.Frame) ProcessFrameResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return str.Process(f)
+	result, err := str.Process(f)
+	if err != nil {
+		panic(fmt.Sprintf("start strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+	return result
 }
 
-// sendStop is send for stop strategies.
-func (s *spy) sendStop(str StopStrategy, f frames.Frame) ProcessFrameResult {
+// sendStop is send for stop strategies, for a frame the strategy does not
+// fail: an error panics.
+func (s *spy) sendStop(str StopStrategy, f frames.Frame) {
+	if err := s.sendStopErr(str, f); err != nil {
+		panic(fmt.Sprintf("stop strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+}
+
+// processFrame hands a frame to the controller, for a frame no strategy fails:
+// an error panics.
+func processFrame(c *UserTurnController, f frames.Frame) {
+	if err := c.Process(f); err != nil {
+		panic(fmt.Sprintf("a strategy failed a frame: %v", err)) //nolint:forbidigo // no testing.T to fail
+	}
+}
+
+// sendStopErr is sendStop for a frame the strategy may fail, returning the
+// error.
+func (s *spy) sendStopErr(str StopStrategy, f frames.Frame) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return str.Process(f)
+	_, err := str.Process(f)
+	return err
 }
 
 // starts returns how many turn-starts have been signaled so far.
@@ -1452,14 +1479,17 @@ type slowAnalyzer struct {
 	took time.Duration
 }
 
-func (slowAnalyzer) SetSampleRate(int)                            {}
-func (slowAnalyzer) AppendAudio([]byte, bool) turn.EndOfTurnState { return turn.Incomplete }
+func (slowAnalyzer) SetSampleRate(int) {}
+func (slowAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return turn.Incomplete, nil
+}
+
 func (a slowAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
 	time.Sleep(a.took)
 	return turn.Complete, &turn.MetricsData{Complete: true, Probability: 0.9, E2EProcessing: a.took}, nil
 }
 func (slowAnalyzer) SpeechTriggered() bool      { return false }
-func (slowAnalyzer) Params() turn.Params        { return turn.DefaultParams() }
+func (slowAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
 func (slowAnalyzer) Clear()                     {}
 func (slowAnalyzer) Cleanup() error             { return nil }
 func (slowAnalyzer) UpdateVADStartSecs(float64) {}
@@ -1583,11 +1613,11 @@ func TestTurnAnalyzerNoPublishedLatencyWaitsNothing(t *testing.T) {
 // what the base itself provides.
 type plainStart struct{ StartStrategyBase }
 
-func (p *plainStart) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (p *plainStart) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 type plainStop struct{ StopStrategyBase }
 
-func (p *plainStop) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (p *plainStop) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 // timerStop is a stop strategy that holds nothing but an armed timer, so a test
 // can cancel one from cleanup while its callback is running.
@@ -1598,7 +1628,7 @@ type timerStop struct {
 }
 
 // Process takes no interest in any frame; the timer is all this strategy has.
-func (s *timerStop) Process(frames.Frame) ProcessFrameResult { return Continue }
+func (s *timerStop) Process(frames.Frame) (ProcessFrameResult, error) { return Continue, nil }
 
 // arm schedules the timer. Like everything a strategy does, it runs with the
 // shared mutex held.
@@ -1995,4 +2025,138 @@ func TestFunctionCallUserMuteAnUnknownCallStaysUnmuted(t *testing.T) {
 			t.Error("a result for an unknown call muted the user")
 		}
 	})
+}
+
+// errModel stands in for an end-of-turn model whose prediction failed.
+var errModel = errors.New("model failed")
+
+// failingAnalyzer fails every end-of-turn analysis. complete is what
+// AppendAudio returns, Complete standing in for the silence safety net, and
+// appendErr what it fails with.
+type failingAnalyzer struct {
+	*turn.Base
+
+	complete  turn.EndOfTurnState
+	appendErr error
+}
+
+func (failingAnalyzer) SetSampleRate(int) {}
+func (a failingAnalyzer) AppendAudio([]byte, bool) (turn.EndOfTurnState, error) {
+	return a.complete, a.appendErr
+}
+
+func (failingAnalyzer) AnalyzeEndOfTurn() (turn.EndOfTurnState, *turn.MetricsData, error) {
+	return turn.Incomplete, nil, errModel
+}
+func (failingAnalyzer) SpeechTriggered() bool      { return false }
+func (failingAnalyzer) Params() turn.Params        { return turn.DefaultSmartTurnParams() }
+func (failingAnalyzer) Clear()                     {}
+func (failingAnalyzer) Cleanup() error             { return nil }
+func (failingAnalyzer) UpdateVADStartSecs(float64) {}
+
+// TestTurnAnalyzerStopReturnsAFailedAnalysisOnVADStop checks an analysis that
+// fails when the user stops speaking is returned from Process, with the turn
+// left undecided and no safety net armed for it.
+func TestTurnAnalyzerStopReturnsAFailedAnalysisOnVADStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewTurnAnalyzerStop(TurnAnalyzerConfig{Analyzer: failingAnalyzer{}})
+		spy := attachStop(s)
+
+		spy.sendStop(s, frames.NewSTTMetadataFrame("stt", 100*time.Millisecond))
+		spy.sendStop(s, frames.NewVADUserStartedSpeakingFrame(0.2, time.Now()))
+		spy.sendStop(s, transcript("hello"))
+		err := spy.sendStopErr(s, frames.NewVADUserStoppedSpeakingFrame(0.2, time.Now()))
+		if !errors.Is(err, errModel) {
+			t.Fatalf("Process err = %v, want %v", err, errModel)
+		}
+		if s.turnComplete {
+			t.Error("the turn was taken as complete on a failed analysis")
+		}
+		if s.cancelTimeout != nil {
+			t.Error("a safety net was armed on a failed analysis")
+		}
+		time.Sleep(time.Second)
+		if got := spy.stops(); got != 0 {
+			t.Errorf("the turn was stopped %d times, want 0", got)
+		}
+	})
+}
+
+// TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet checks an analysis
+// that fails after the silence safety net ended the turn in AppendAudio is
+// returned from Process, with the turn left undecided.
+func TestTurnAnalyzerStopReturnsAFailedAnalysisOnTheSafetyNet(t *testing.T) {
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+		Analyzer:          failingAnalyzer{complete: turn.Complete},
+		WaitForTranscript: new(false),
+	})
+	spy := attachStop(s)
+
+	err := spy.sendStopErr(s, frames.NewInputAudioRawFrame(make([]byte, 640), 16000, 1))
+	if !errors.Is(err, errModel) {
+		t.Fatalf("Process err = %v, want %v", err, errModel)
+	}
+	if s.turnComplete || spy.stops() != 0 {
+		t.Errorf("turn complete %v, stopped %d times: want neither on a failed analysis",
+			s.turnComplete, spy.stops())
+	}
+}
+
+// errAudio stands in for audio an end-of-turn analyzer cannot take in.
+var errAudio = errors.New("bad audio")
+
+// TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses checks audio the analyzer
+// fails to take in is returned from Process, with no analysis run on it.
+func TestTurnAnalyzerStopReturnsAudioTheAnalyzerRefuses(t *testing.T) {
+	s := NewTurnAnalyzerStop(TurnAnalyzerConfig{
+		Analyzer: failingAnalyzer{complete: turn.Complete, appendErr: errAudio},
+	})
+	spy := attachStop(s)
+
+	err := spy.sendStopErr(s, frames.NewInputAudioRawFrame(make([]byte, 641), 16000, 1))
+	if !errors.Is(err, errAudio) {
+		t.Fatalf("Process err = %v, want %v", err, errAudio)
+	}
+	if s.turnComplete {
+		t.Error("the turn was taken as complete on refused audio")
+	}
+}
+
+// cancelFailingStop fails the frame that withdraws a speculation.
+type cancelFailingStop struct{ StopStrategyBase }
+
+func (*cancelFailingStop) Process(f frames.Frame) (ProcessFrameResult, error) {
+	if _, ok := f.(*frames.UserTurnResponseCancelFrame); ok {
+		return Continue, errModel
+	}
+	return Continue, nil
+}
+
+// TestAStrategyFailingAWithdrawnSpeculationIsLogged checks a stop strategy
+// failing the frame that tells every strategy a speculation is gone is logged
+// as a failure in the event handler of the strategy that withdrew it, since no
+// frame handling is there to return it to.
+func TestAStrategyFailingAWithdrawnSpeculationIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	withdrawing := &plainStop{}
+	c := NewUserTurnControllerWithParams(UserTurnStrategies{
+		Start: []StartStrategy{NewVADStart()},
+		Stop:  []StopStrategy{withdrawing, &cancelFailingStop{}},
+	}, UserTurnStrategiesParams{}, 0)
+	if err := c.Setup(t.Context(), processor.Setup{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Cleanup)
+
+	c.Locked(withdrawing.CancelSpeculation)
+	logs := buf.String()
+	if !strings.Contains(logs, "uncaught exception in event handler") ||
+		!strings.Contains(logs, "on_user_turn_speculation_cancelled") || //nolint:misspell // the event's name
+		!strings.Contains(logs, errModel.Error()) {
+		t.Errorf("logs = %q, want the failure logged against the withdrawal", logs)
+	}
 }

@@ -58,7 +58,7 @@ func TestARemovedContextIsSkipped(t *testing.T) {
 		base.RemoveAudioContext("a")
 
 		start := time.Now()
-		if !base.handleAudioContext(context.Background(), nil, "a") {
+		if ended, err := base.handleAudioContext(context.Background(), nil, "a"); err != nil || !ended {
 			t.Error("the removed context was not skipped")
 		}
 		if waited := time.Since(start); waited != 0 {

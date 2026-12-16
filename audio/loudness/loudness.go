@@ -13,7 +13,18 @@ package loudness
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"math"
+)
+
+var (
+	// ErrSampleRateOutOfRange is the error of a measurement at a sample rate no
+	// meter can measure at (below 16 Hz or above 2822400 Hz).
+	ErrSampleRateOutOfRange = errors.New("loudness: sample rate not within allowed range")
+	// ErrAudioTooShort is the error of a measurement over less audio than a
+	// gating block (400 ms).
+	ErrAudioTooShort = errors.New("loudness: audio too short")
 )
 
 // Gating thresholds from the standard: a gating block is ignored below the
@@ -370,28 +381,29 @@ func (m *Meter) LoudnessGlobal() float64 {
 // Volume measures how loud a chunk of 16-bit mono PCM is, on a 0..1 scale where
 // 0 is silent, from its integrated loudness.
 //
-// The chunk must hold at least 400 ms of audio, the length of a gating block;
-// a shorter one is not a measurement and reads 0, as does a sample rate the
-// meter cannot measure at. Each call builds a meter of its own; a Tracker
-// measures through one it keeps.
-func Volume(pcm []byte, sampleRate int) float64 {
+// The chunk must hold at least 400 ms of audio, the length of a gating block: a
+// shorter one is not a measurement, and fails with ErrAudioTooShort. A sample
+// rate no meter can measure at fails with ErrSampleRateOutOfRange. Each call
+// builds a meter of its own; a Tracker measures through one it keeps.
+func Volume(pcm []byte, sampleRate int) (float64, error) {
 	m := NewMeter(sampleRate)
 	if m == nil {
-		return 0
+		return 0, fmt.Errorf("%w: %d Hz", ErrSampleRateOutOfRange, sampleRate)
 	}
 	return m.volume(pcm)
 }
 
 // volume clears the meter, measures pcm through it and normalizes the result.
-func (m *Meter) volume(pcm []byte) float64 {
+func (m *Meter) volume(pcm []byte) (float64, error) {
 	m.Reset()
-	if float64(len(pcm)/2)/float64(m.rate) < minDurationSecs {
-		return 0
+	if secs := float64(len(pcm)/2) / float64(m.rate); secs < minDurationSecs {
+		return 0, fmt.Errorf("%w: need at least %f ms, got %f ms",
+			ErrAudioTooShort, minDurationSecs*1000, secs*1000)
 	}
 	m.AddPCM(pcm)
 	// Below the absolute gate loudness measures as negative infinity, which
 	// normalizes to 0.
-	return Normalize(m.LoudnessGlobal(), loudnessFloor, loudnessCeiling)
+	return Normalize(m.LoudnessGlobal(), loudnessFloor, loudnessCeiling), nil
 }
 
 // Normalize maps a value from a range onto 0..1, clamped to it.

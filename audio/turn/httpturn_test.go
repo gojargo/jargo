@@ -59,7 +59,7 @@ func TestEncodeNPYHeaderIsAligned(t *testing.T) {
 
 // httpTurn builds an analyzer pointed at the handler, with a turn's worth of
 // speech already buffered so a verdict can be asked for.
-func httpTurn(t *testing.T, h http.HandlerFunc, params *Params) *HTTPSmartTurn {
+func httpTurn(t *testing.T, h http.HandlerFunc, params *SmartTurnParams) *HTTPSmartTurn {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -69,7 +69,7 @@ func httpTurn(t *testing.T, h http.HandlerFunc, params *Params) *HTTPSmartTurn {
 		t.Fatalf("NewHTTPSmartTurn: %v", err)
 	}
 	a.SetSampleRate(16000)
-	a.AppendAudio(make([]byte, 3200), true)
+	mustAppend(t, a, make([]byte, 3200), true)
 	return a
 }
 
@@ -121,12 +121,12 @@ func TestHTTPSmartTurnReadsAnIncompleteVerdict(t *testing.T) {
 // A request is given the silence window to answer in, and one that outruns it is
 // an unfinished turn: the answer would be about a turn that is over by then.
 func TestHTTPSmartTurnTimesOut(t *testing.T) {
-	params := DefaultParams()
+	params := DefaultSmartTurnParams()
 	params.StopSecs = 0.05
 	a := httpTurn(t, func(w http.ResponseWriter, _ *http.Request) {
 		time.Sleep(500 * time.Millisecond)
 		_ = json.NewEncoder(w).Encode(map[string]any{"prediction": 1, "probability": 0.9})
-	}, &params)
+	}, params)
 
 	state, metrics, err := a.AnalyzeEndOfTurn()
 	if err != nil {
@@ -194,7 +194,7 @@ func TestHTTPSmartTurnSendsItsHeaders(t *testing.T) {
 		t.Fatalf("NewHTTPSmartTurn: %v", err)
 	}
 	a.SetSampleRate(16000)
-	a.AppendAudio(make([]byte, 3200), true)
+	mustAppend(t, a, make([]byte, 3200), true)
 	if _, _, err := a.AnalyzeEndOfTurn(); err != nil {
 		t.Fatalf("AnalyzeEndOfTurn: %v", err)
 	}

@@ -37,7 +37,11 @@ func resampledTone(t *testing.T, pcm []byte, inRate, outRate int) []byte {
 	if err != nil {
 		t.Fatalf("resampler: %v", err)
 	}
-	return r.Process(pcm)
+	out, err := r.Process(pcm)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return out
 }
 
 // lastUserAudio is the audio the last audioInput event on st carried.

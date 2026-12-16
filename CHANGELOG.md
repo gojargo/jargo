@@ -12,6 +12,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the `audiobuffer.Processor` reports through events on
+  `Events()` instead of `audiobuffer.Config` callbacks, so any number of
+  handlers can subscribe, and each runs as a task of its own with the
+  processor as its source: a slow handler (writing a file, uploading) no
+  longer holds up the frames behind it. Subscribe with
+  `event.On(rec.Events(), audiobuffer.EventAudioData, ...)` where
+  `Config.OnAudioData` was set, and likewise `EventTrackAudioData`
+  (`OnTrackAudioData`), `EventUserTurnAudio` and `EventBotTurnAudio`
+  (`OnUserTurnAudio`, `OnBotTurnAudio`), and `EventUserTurnAudioData` and
+  `EventBotTurnAudioData` (`OnUserTurnAudioData`, `OnBotTurnAudioData`). The
+  merged audio and the per-run audio arrive as an `audiobuffer.AudioData`, the
+  tracks as an `audiobuffer.TrackAudioData`. Use `event.OnSignal` with
+  `EventRecordingStarted` and `EventRecordingStopped` where
+  `OnRecordingStarted` and `OnRecordingStopped` were set.
+  `StartRecording` and `StopRecording` take a context.
+- **Breaking:** `rnnoise.New` returns the filter alone, with no error.
+  librnnoise is loaded when the filter starts: `Start` returns
+  `rnnoise.ErrNotAvailable` when the library is missing (or the denoiser
+  error when it cannot be created), the input transport reports it and passes
+  the audio through unfiltered, and `Filter` passes audio through. Write
+  `params.AudioInFilter = rnnoise.New()` where the error used to be checked.
+  The filter logs at info level when it resamples to and from 48 kHz.
+
+- An error from an output mixer's `Mix` ends the output transport's audio
+  task, logged, where the audio was sent unmixed (or, between frames, as
+  silence) and the error dropped. `mixer.Background.Mix` refuses audio that is
+  not a whole number of 16-bit samples with `audio.ErrPartialSample`, where it
+  dropped the last byte.
+
+- **Breaking:** `mixer.Config.Volume` is a `*float64`, nil for the 0.4
+  default, so a mixer can be built at volume 0 (a silent background for a
+  "volume" setting to raise). It was a `float64` that took 0 for the default;
+  write `Volume: new(0.4)` where it was `Volume: 0.4`. The "volume" setting of
+  a `MixerUpdateSettingsFrame` takes a number of any Go numeric type or a
+  `json.Number`, where only a `float64` was taken and anything else was
+  dropped without a word; one that is not a number makes `ProcessFrame`
+  return an error, which the output transport logs. A "sound" setting that is
+  not a string is logged as not available.
+
+- The background mixer's "sound" setting takes any sound it was configured
+  with, including one that failed to load: the background then goes silent
+  until a sound that loaded is selected. It used to refuse that name and keep
+  the previous sound playing. A name that was never configured is still
+  refused and logged.
+
+- **Breaking:** `resample.Resampler.Process` returns an error with its result,
+  and it and `resample.Resample` reject audio that is not a whole number of
+  16-bit frames with `resample.ErrPartialFrame`, where the bytes left over
+  used to be dropped (and, in a stream, shifted the alignment of everything
+  after them). Equal rates still return the input as it is. `audio.ULawToPCM`,
+  `audio.ALawToPCM` and `audio.ResamplePCM` return the error too. Where the
+  audio is converted while a frame is processed (the output transport, the
+  audio buffer processor, the STT services, OpenAI Realtime and Nova Sonic),
+  the frame fails with it; an STT segment that cannot be resampled fails its
+  frame instead of being dropped with a warning. The TTS playback task, the
+  LiveKit and WebRTC input tasks end with the error logged. A wire codec,
+  serializer or provider stream that already returned errors returns this one.
+- **Breaking:** `audio.IsSilence`, `audio.MixAudio`, `audio.ScaleAudio` and
+  `audio.InterleaveStereo` return an error with their result. PCM that is not a
+  whole number of 16-bit samples is rejected with `audio.ErrPartialSample`
+  where its last byte used to be dropped, and `IsSilence` rejects an empty
+  buffer with `audio.ErrNoSamples` where it used to report silence.
+  `audiobuffer.Processor.MergeAudioBuffers` and `StopRecording` return the
+  error too, and a frame whose tracks cannot be merged fails in `ProcessFrame`.
+  The output transport's audio task and the LiveKit input's audio task end,
+  with the error logged, on audio they cannot measure, scale or mix; the
+  LiveKit input's task also ends that way when it cannot build a resampler,
+  where it used to drop the audio.
+  `eval.ClientRecorder.Write` returns the error.
 - **Breaking:** canceling a task can be repeated, and `CancelTask` no longer
   gives up. `Task.Cancel` ends the wait of the `tasks` package the task is in
   each time it is called, whatever context that wait was given, so a second
@@ -249,9 +318,87 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deps-piper` builds libpiper 1.9.0 (from 1.8.0). Both are drop-in: the ONNX
   binding falls back to the C API the runtime serves, and libpiper's only API
   change is a field it reads only when the caller sizes for it.
+- **Breaking:** end-of-turn parameters are of the analyzer's own kind.
+  `turn.Params` is now the interface every analyzer's parameters satisfy by
+  embedding `turn.BaseParams`, and the smart-turn parameters are
+  `turn.SmartTurnParams`, so an analyzer with other parameters can publish them.
+  `Analyzer.Params()` returns a `turn.Params` (a `*turn.SmartTurnParams` for a
+  smart-turn analyzer) and `SpeechControlParamsFrame.TurnParams` is a
+  `turn.Params`: type-assert it to `*turn.SmartTurnParams` to read the fields.
+  Use `turn.DefaultSmartTurnParams()` (a pointer) for `turn.DefaultParams()`;
+  `turn.WithParams` and `turn.HTTPConfig.Params` take a `*turn.SmartTurnParams`.
+  The parameters cross a bus as `SmartTurnParams`.
+- **Breaking:** `vad.Analyzer.AnalyzeAudio` returns `(vad.State, error)`. An
+  analysis asked for before `SetSampleRate` has set a rate fails, where it spun
+  forever on a frame size of zero. The VAD controller returns the error from
+  `ProcessFrame`, so the processor hosting it (`vadproc.Processor`, the user
+  aggregator) reports it as an error frame. An analyzer of your own that
+  overrides `AnalyzeAudio` returns a nil error.
+- **Breaking:** `loudness.Volume` and `loudness.Tracker.Volume` return
+  `(float64, error)`. Audio shorter than a gating block fails with
+  `loudness.ErrAudioTooShort`, and a sample rate no meter measures at with
+  `loudness.ErrSampleRateOutOfRange`, where both read 0 as if silent. A tracker
+  whose measurement failed measures again at the next read. A voice activity
+  analysis whose volume cannot be measured fails with that error, and the RTVI
+  observer logs it and sends no audio level for that frame.
+- **Breaking:** `turns.StopStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, and `UserTurnController.Process` and
+  `ProcessFromHook` return an `error`. A stop strategy that fails a frame ends
+  its handling there: the stop strategies after it do not see the frame, and
+  the user turn processor or user aggregator running the strategies reports
+  the error as an error frame. `TurnAnalyzerStop` returns the error of an
+  end-of-turn analysis that failed, where it dropped it and took the turn as
+  unfinished, arming the safety net all the same. A stop strategy of your own
+  returns a nil error.
+- **Breaking:** `turn.Analyzer.AppendAudio` returns `(turn.EndOfTurnState,
+  error)`. The smart-turn analyzers refuse a chunk that is not a whole number
+  of 16-bit samples, where they dropped its last byte, and fail on silence
+  after speech before a sample rate is set, where they ended the turn at once.
+  `TurnAnalyzerStop` returns the error, so the processor running it reports it.
+  An analyzer of your own returns a nil error.
+- **Breaking:** `vad.Analyzer.SetParams` returns an `error`. Parameters set
+  before `SetSampleRate` has set a rate are kept but fail, since nothing can be
+  sized from them yet; they were taken silently. The VAD controller returns the
+  error from `ProcessFrame` on a `VADParamsUpdateFrame` and does not report the
+  parameters. An analyzer of your own that overrides `SetParams` returns a nil
+  error.
+- **Breaking:** `turns.StartStrategy.Process` returns
+  `(turns.ProcessFrameResult, error)`, as a stop strategy's does. A start
+  strategy that fails a frame ends its handling there: the start strategies
+  after it and every stop strategy do not see the frame, and the processor
+  running the strategies reports the error. A start strategy of your own
+  returns a nil error.
 
 ### Fixed
 
+- The `audiobuffer.Processor` fails a frame whose audio it cannot convert to
+  the recording rate, so `ProcessFrame` returns the error. A rate no
+  resampler can be built for (0, say) returns the `resample` error, and audio
+  at another rate than the one a track's resampler already converts from
+  returns an error saying the resampler cannot be reused with different
+  sample rates. Such audio used to be recorded at its own rate, which put the
+  track out of time without a word, and a change of rate rebuilt the
+  resampler. Audio at the recording rate still goes through as it is.
+- Cleaning up an `audiobuffer.Processor` stops its recording first, so the
+  audio still buffered is handed to `EventAudioData` and
+  `EventTrackAudioData` and `EventRecordingStopped` fires. A pipeline torn
+  down without an EndFrame or a CancelFrame reaching the processor (a
+  StopFrame, a processor error ending the run) used to lose the last chunk of
+  the recording and never announce the stop.
+- The RNNoise filter at 48 kHz refuses audio that is not a whole number of
+  16-bit samples with `audio.ErrPartialSample`, so the transport reports it and
+  passes audio through. It used to buffer the stray byte, which shifted every
+  later sample by a byte and fed the denoiser noise.
+- A second `Start` of the RNNoise filter without a `Stop` freed the earlier
+  denoiser state only on `Stop` (leaking it) and kept the earlier resamplers,
+  so restarting at 48 kHz after another rate resampled 48 kHz audio as if it
+  were at the old rate. The earlier state and resamplers are now released.
+- An `audiobuffer` recording with more than two channels hands its events
+  no merged audio, which is what `MergeAudioBuffers` returns for it, instead of
+  a mono mix of the tracks.
+- `onset.Detect` rounds its window, hop and minimum run lengths half to even.
+  At a rate where a 10 ms window falls between two sample counts, such as
+  22050 Hz, the window is now 220 samples instead of 221.
 - A pipeline ended by a `StopFrame` shuts down with a streaming STT session
   still open. The session's read now ends when its receive task is canceled;
   the shutdown waited on it for as long as the provider kept the session up.
@@ -361,9 +508,94 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An LLM span names the system instruction of a leading system message whose
   content is a list of parts, joining the text of its text parts with a space.
   It named none.
+- The log-mel feature tables are built once, safely, the first time features
+  are computed. Two end-of-turn analyses (or an analysis and the voice
+  classifier) whose first features overlapped could build them concurrently,
+  and one could read them before they were complete.
+- `turn.SmartTurnV3` keeps its model session for as long as the analyzer
+  lives. Cleaning it up (which a turn strategy does whenever the strategies are
+  updated) closed the session, so the next turn waited for the model to load
+  again, and a prediction still running when the cleanup came could fail on the
+  closed session. The session is now released when the analyzer is garbage
+  collected. The predictions of one smart-turn analyzer run one at a time, in
+  the order they were asked for.
+- A smart-turn `MaxDurationSecs` of zero keeps the whole segment. It dropped
+  all of it, so the model scored 8 seconds of padding.
+- The smart-turn analyzers log their decisions: at debug, a turn the
+  stop-seconds safety net ended, the result of every analysis and the model
+  loading; at the level below debug, each prediction, its probability and how
+  long it took, and a segment skipped for being empty.
+- A voice activity detector rounds the start and stop windows to a whole
+  number of frames half to even. A window exactly half way between two counts
+  rounded up, so with Silero's 32 ms frames a 0.4 s stop window confirmed after
+  13 frames (416 ms) instead of 12 (384 ms), and 0.08 s after 3 instead of 2.
+- The analyses of one voice activity analyzer run one at a time, in the order
+  they were asked for. Two callers sharing an analyzer (two controllers, or two
+  sessions) analyzed at once, reading and writing the same buffered audio,
+  detection state, volume window and model state.
+- Silero logs, as an error, every window it fails to score, and checks each
+  window before running the model on it: the rate must be 8000 or 16000 Hz and
+  the window 256 or 512 samples to match. A failed inference read as silence
+  with nothing in the logs, and an analyzer built `WithSampleRate` at a rate the
+  model does not run at fed the model that rate. Such a window now scores 0.
+- The VAD controller takes a chunk as arrived before analyzing it, and weighs
+  the verdict against the speaking state from before the analysis. The audio
+  idle watch could end the speech while a chunk that arrived just in time was
+  still being analyzed, and the chunk then started it again: a stop and a start
+  the user never made.
+- The VAD controller starts the audio idle clock when it is set up, rather
+  than each time it is started, so starting it again does not reset the clock.
+- A turn strategy failing the frame that runs the user turn's inference is no
+  longer let go by the user aggregator. In the turn controller's hooks it is
+  logged at error as an uncaught failure of that event handler, which goes no
+  further (no `on_user_turn_message_added`, no `on_user_turn_inference_triggered`).
+  At the end of the session it is returned from `ProcessFrame` and reported as
+  an error frame; the controllers are then not stopped, and a `CancelFrame` is
+  not forwarded. In speech-to-speech mode the deferred write logs it as its task
+  failing, and the write at the end of a response returns it from the assistant
+  aggregator.
 
 ### Added
 
+- **`audiobuffer.Config.Storage`** stores each recording while the call
+  runs. The processor hands the storage each recording's start, its audio
+  every `BufferSize` bytes (30 seconds of audio by default when a storage is
+  set), and its stop, and fires `audiobuffer.EventRecordingStored` with the
+  recording's location once it is stored. A storage that fails discards that
+  recording and the processor pushes a non-fatal error upstream; it stays
+  usable. Cleanup waits for the recordings still being stored. A storage
+  serves one processor: setting one up twice fails with
+  `recording.ErrInUse`.
+- **`audio/recording`**: the storage the processor takes. `recording.New`
+  builds the `Base` a storage embeds, driven by a `recording.Backend` (`Start`,
+  `Write`, `Finish`, `Abort`). Its `StartRecording`, `WriteAudio` and
+  `StopRecording` only queue work, and a task of its own stores the
+  recordings in order, never two calls at once. A recording starts on its
+  first audio, so one without audio stores nothing; a failed recording is
+  aborted with the rest of its audio dropped and `recording.EventRecordingError`
+  fires. `Cleanup` waits up to the cleanup timeout
+  (`recording.DefaultCleanupTimeout`, 60 s, or `WithCleanupTimeout`), then
+  aborts what is left. `recording.WAVHeader` builds a 16-bit PCM WAV header.
+- **`provider/aws/s3`**: `s3.New` builds a recording storage that stores each
+  recording as one WAV object in an S3 bucket, uploaded in 5 MiB parts with a
+  multipart upload as the call runs. The part holding the WAV header is
+  uploaded last, once the size is known, and a recording smaller than a part
+  is a single `PutObject`. Keys follow `Config.Key`, with `{start_time}` (UTC,
+  `YYYYMMDDTHHMMSSZ`) and `{recording_id}` (`recordings/{start_time}-{recording_id}.wav`
+  by default); `{{` and `}}` stand for literal braces, and any other field
+  fails the recording when it starts. `Config.EndpointURL` points it at an
+  S3-compatible store.
+  Credentials and region come from the config, then the default AWS chain,
+  and the region falls back to us-east-1. An aborted recording's uploaded
+  parts are removed, and a failure to remove them is logged.
+- `mixer.Config.SoundFiles` loads the background mixer's sounds from WAV files,
+  by name, when the mixer starts. A file that cannot be read or is not mono is
+  logged as an error, one at another rate than the transport's is logged as a
+  warning, and that sound is not loaded. `Config.Sounds` still takes sounds
+  already in memory.
+- `onset.Detect` takes options for its detection parameters: `WithFrameMs`,
+  `WithHopMs`, `WithThresholdDB` and `WithMinVoicedMs`. Their defaults are the
+  exported `Default` constants, the values it used before.
 - `rtc.Connection.OnTrackEnded` registers a handler for a track the client
   sends ending: its reading stopped, or the peer connection closed or
   restarted. It is the counterpart of `OnTrackStarted`.
@@ -409,6 +641,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `examples/turn-management/turn-management-turn-tracking-observer`: logs each
   turn from the worker's turn tracker, its user-to-bot latency and where it
   went, and the startup costs.
+- `turn.BaseSmartTurn` is public: an end-of-turn analyzer of your own embeds it
+  (`turn.NewBaseSmartTurn`) and supplies only the model as a `turn.Predictor`
+  (or a `turn.PredictorFunc`), and inherits the audio buffering, the pre-speech
+  window, the stop-seconds safety net, the segment cap and the metrics. A
+  predictor that returns `turn.ErrSmartTurnTimeout` has the turn reported
+  complete, with no metrics.
+- An end-of-turn analyzer can be fixed to a sample rate of its own, which then
+  overrides the pipeline's: `turn.NewBase(rate)` for an analyzer of your own,
+  `turn.WithSampleRate` for `turn.NewSmartTurnV3`, and `SampleRate` in
+  `turn.SmartTurnConfig` and `turn.HTTPConfig`.
+- `turn.NewSmartTurnV3` takes `turn.WithModelPath`, which loads a compatible
+  ONNX model from a file instead of the built-in smart-turn-v3.2-cpu one;
+  `turn.WithCPUCount`, the number of threads the model runs on (1 by default);
+  and `turn.WithLogData`, which writes every analyzed segment to a WAV file
+  under `smart_turn_audio_log` in the working directory, named for the time and
+  the prediction. The audio log is an option rather than an environment
+  variable, since library packages read none.
+
+### Deprecated
+
+- `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
+  fire once per run of speech: use `EventUserTurnAudio` and
+  `EventBotTurnAudio`, which report each turn whole with its number. Adding a
+  handler to either logs a warning naming the replacement.
 
 ## [1.8.0] - 2026-12-10
 

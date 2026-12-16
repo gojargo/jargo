@@ -37,8 +37,12 @@ func TestReenablingDiscardsWhatTheResamplersHeld(t *testing.T) {
 	f := &filter{filtering: true, up: newResampler(16000, rnnoiseRate), down: newResampler(rnnoiseRate, 16000)}
 
 	// Audio converted before filtering is switched off leaves a tail held.
-	f.up.Process(sine(1000, 16000))
-	f.down.Process(sine(3000, rnnoiseRate))
+	if _, err := f.up.Process(sine(1000, 16000)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.down.Process(sine(3000, rnnoiseRate)); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.ProcessFrame(t.Context(), frames.NewFilterEnableFrame(false)); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +52,15 @@ func TestReenablingDiscardsWhatTheResamplersHeld(t *testing.T) {
 
 	next := sine(320, 16000)
 	fresh := newResampler(16000, rnnoiseRate)
-	if got, want := f.up.Process(next), fresh.Process(next); !bytes.Equal(got, want) {
+	got, err := f.up.Process(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := fresh.Process(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
 		t.Errorf("after re-enabling, the input resampler gave %d bytes unlike a fresh one's %d", len(got), len(want))
 	}
 }

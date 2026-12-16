@@ -369,20 +369,23 @@ func (c *UserTurnController) Locked(fn func()) {
 // and hands the frame to the start then the stop strategies. It holds the mutex
 // throughout, so the strategies' synchronous callbacks run safely without
 // re-locking.
-func (c *UserTurnController) Process(f frames.Frame) {
+//
+// A strategy that fails ends the frame's handling there: its error is
+// returned, for the processor driving the controller to report.
+func (c *UserTurnController) Process(f frames.Frame) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.processLocked(f)
+	return c.processLocked(f)
 }
 
 // ProcessFromHook is Process for a caller already running inside one of the
 // controller's hooks, which hold its mutex. It is how the owner hands the
 // strategies the LLMContextFrame it pushes for the turn's inference, so a stop
 // strategy that waits for the inference waits for that one.
-func (c *UserTurnController) ProcessFromHook(f frames.Frame) { c.processLocked(f) }
+func (c *UserTurnController) ProcessFromHook(f frames.Frame) error { return c.processLocked(f) }
 
 // processLocked is Process with the mutex held.
-func (c *UserTurnController) processLocked(f frames.Frame) {
+func (c *UserTurnController) processLocked(f frames.Frame) error {
 	switch f.(type) {
 	case *frames.UserStartedSpeakingFrame, *frames.ProposedUserStartedSpeakingFrame,
 		*frames.VADUserStartedSpeakingFrame:
@@ -398,43 +401,63 @@ func (c *UserTurnController) processLocked(f frames.Frame) {
 		c.stopTimeoutEvent.Set()
 	}
 
-	c.processStartStrategies(f)
-	c.processStopStrategies(f)
+	if err := c.processStartStrategies(f); err != nil {
+		return err
+	}
+	if err := c.processStopStrategies(f); err != nil {
+		return err
+	}
 
 	// Handled once the stop strategies have seen it, so an inference started
 	// here is the one they then wait for.
 	if _, ok := f.(*frames.UserTurnResponseCancelFrame); ok {
 		c.handleUserTurnResponseCancel()
 	}
+	return nil
 }
 
 // processStartStrategies hands the frame to every start strategy. Every
 // strategy in a StrategyModeAll list needs every frame to decide on, so only a
 // StrategyModeFirst list honors the deprecated Stop. The last strategy's Stop
 // hides the frame from no one.
-func (c *UserTurnController) processStartStrategies(f frames.Frame) {
+//
+// A strategy that fails hides the frame from the ones after it and from the
+// stop strategies, and its error is returned.
+func (c *UserTurnController) processStartStrategies(f frames.Frame) error {
 	first := c.params.startMode() == StrategyModeFirst
 	for i, s := range c.strategies.Start {
-		if s.Process(f) == Stop && first {
+		result, err := s.Process(f)
+		if err != nil {
+			return err
+		}
+		if result == Stop && first {
 			if i < len(c.strategies.Start)-1 {
 				c.warnProcessFrameResult()
 			}
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
-// processStopStrategies is processStartStrategies for the stop strategies.
-func (c *UserTurnController) processStopStrategies(f frames.Frame) {
+// processStopStrategies is processStartStrategies for the stop strategies. A
+// strategy that fails hides the frame from the ones after it, and its error is
+// returned.
+func (c *UserTurnController) processStopStrategies(f frames.Frame) error {
 	first := c.params.stopMode() == StrategyModeFirst
 	for i, s := range c.stopStrategies {
-		if s.Process(f) == Stop && first {
+		result, err := s.Process(f)
+		if err != nil {
+			return err
+		}
+		if result == Stop && first {
 			if i < len(c.stopStrategies)-1 {
 				c.warnProcessFrameResult()
 			}
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
 // warnProcessFrameResult says, once, that a deprecated Stop was honored.
@@ -578,11 +601,18 @@ func (c *UserTurnController) onUserTurnInferenceTriggered(s StopStrategy, specul
 // turn that started it when the turn ends without resolving it, and withdrawing
 // it then is the whole point. Every strategy learns the speculation is gone, as
 // when its service withdraws it.
-func (c *UserTurnController) onUserTurnSpeculationCanceled(StopStrategy) {
+//
+// It handles an event the strategy raised, so a strategy failing the frame is
+// logged as an uncaught failure in the strategy's event handler.
+func (c *UserTurnController) onUserTurnSpeculationCanceled(s StopStrategy) {
 	if c.hooks.SpeculationCanceled != nil {
 		c.hooks.SpeculationCanceled(c.ctx)
 	}
-	c.processLocked(frames.NewUserTurnResponseCancelFrame())
+	if err := c.processLocked(frames.NewUserTurnResponseCancelFrame()); err != nil {
+		slog.Error("uncaught exception in event handler",
+			"event", "on_user_turn_speculation_cancelled", //nolint:misspell // the event's name
+			"source", strategyName(s), "err", err)
+	}
 }
 
 // onUserTurnStopped takes a stop strategy's report that the user is done.

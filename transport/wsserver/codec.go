@@ -171,7 +171,8 @@ func (c *Codec) SampleRate() int { return c.sampleRate }
 // Decode converts one chunk of companded wire audio to PCM at the pipeline
 // rate. It returns no audio when the conversion has nothing to emit yet, and
 // the caller sends no frame for it, exactly as it would for a message carrying
-// no audio. It fails when the audio cannot be converted to the pipeline rate.
+// no audio. It fails when the audio cannot be converted to the pipeline rate,
+// and when linear PCM it has to resample is not a whole number of samples.
 func (c *Codec) Decode(companded []byte, enc Encoding) ([]byte, error) {
 	r, err := c.inputResampler()
 	if err != nil {
@@ -179,18 +180,18 @@ func (c *Codec) Decode(companded []byte, enc Encoding) ([]byte, error) {
 	}
 	switch enc {
 	case EncodingALaw:
-		return audio.ALawToPCM(companded, r), nil
+		return audio.ALawToPCM(companded, r)
 	case EncodingLinear:
-		return audio.ResamplePCM(companded, r), nil
+		return audio.ResamplePCM(companded, r)
 	default:
-		return audio.ULawToPCM(companded, r), nil
+		return audio.ULawToPCM(companded, r)
 	}
 }
 
 // Encode converts one chunk of PCM at frameRate to companded wire audio. It
 // returns no audio when the conversion has nothing to emit yet; see Decode. It
-// fails when the audio cannot be converted to the wire rate, and when
-// companding PCM that is not a whole number of samples.
+// fails when the audio cannot be converted to the wire rate, and for PCM that
+// is not a whole number of samples.
 func (c *Codec) Encode(pcm []byte, frameRate int, enc Encoding) ([]byte, error) {
 	r, err := c.outputResampler(frameRate)
 	if err != nil {
@@ -200,7 +201,7 @@ func (c *Codec) Encode(pcm []byte, frameRate int, enc Encoding) ([]byte, error) 
 	case EncodingALaw:
 		return audio.PCMToALaw(pcm, r)
 	case EncodingLinear:
-		return audio.ResamplePCM(pcm, r), nil
+		return audio.ResamplePCM(pcm, r)
 	default:
 		return audio.PCMToULaw(pcm, r)
 	}

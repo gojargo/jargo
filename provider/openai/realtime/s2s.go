@@ -236,7 +236,9 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		}
 	case frames.InputAudioFrame:
 		if dir == processor.Downstream && !s.audioPaused.Load() {
-			s.sendAudio(ctx, *fr.AudioData())
+			if err := s.sendAudio(ctx, *fr.AudioData()); err != nil {
+				return err
+			}
 		}
 	case *frames.InterruptionFrame:
 		// Before the interruption travels on, so what closes the response in
@@ -734,11 +736,14 @@ func (s *LLMService) resolveRetrieval(itemID string, r retrieval) {
 
 // sendAudio appends a chunk of input PCM to the model's input buffer. The
 // session's input format is PCM at a fixed 24 kHz, so audio at any other rate
-// is resampled first.
-func (s *LLMService) sendAudio(ctx context.Context, audio frames.AudioRawData) {
-	pcm := s.toSessionRate(audio)
+// is resampled first, and audio that cannot be resampled is an error.
+func (s *LLMService) sendAudio(ctx context.Context, audio frames.AudioRawData) error {
+	pcm, err := s.toSessionRate(audio)
+	if err != nil {
+		return err
+	}
 	if len(pcm) == 0 {
-		return
+		return nil
 	}
 	s.sendEvent(ctx, protocol.NewInputAudioBufferAppendEvent(base64.StdEncoding.EncodeToString(pcm)))
 
@@ -746,7 +751,7 @@ func (s *LLMService) sendAudio(ctx context.Context, audio frames.AudioRawData) {
 	// an interruption that clears the input buffer can put back the speech that
 	// started the user's turn. The server's own detection never clears it.
 	if !s.turnDetectionDisabled() {
-		return
+		return nil
 	}
 	channels := max(audio.NumChannels, 1)
 	s.mu.Lock()
@@ -756,6 +761,7 @@ func (s *LLMService) sendAudio(ctx context.Context, audio frames.AudioRawData) {
 	if len(s.preroll) > keep {
 		s.preroll = s.preroll[len(s.preroll)-keep:]
 	}
+	return nil
 }
 
 // turnDetectionDisabled reports whether the server's turn detection is off, so
@@ -808,10 +814,11 @@ func (s *LLMService) handleSpeechControlParams(f *frames.SpeechControlParamsFram
 // SetAudioInputPaused stops, or resumes, user audio reaching the session.
 func (s *LLMService) SetAudioInputPaused(paused bool) { s.audioPaused.Store(paused) }
 
-// toSessionRate converts input audio to the session's rate.
-func (s *LLMService) toSessionRate(audio frames.AudioRawData) []byte {
+// toSessionRate converts input audio to the session's rate. Audio that is not
+// a whole number of frames fails with resample.ErrPartialFrame.
+func (s *LLMService) toSessionRate(audio frames.AudioRawData) ([]byte, error) {
 	if audio.SampleRate == sampleRate || audio.SampleRate <= 0 {
-		return audio.Audio
+		return audio.Audio, nil
 	}
 	channels := max(audio.NumChannels, 1)
 	s.inMu.Lock()
@@ -823,7 +830,7 @@ func (s *LLMService) toSessionRate(audio frames.AudioRawData) []byte {
 		rs, err := resample.New(audio.SampleRate, sampleRate, channels)
 		if err != nil {
 			s.inRS = nil
-			return nil
+			return nil, nil //nolint:nilerr // a rate the resampler cannot take sends nothing
 		}
 		s.inRS, s.inRate, s.inChannels = rs, audio.SampleRate, channels
 	}

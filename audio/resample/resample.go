@@ -28,7 +28,8 @@ package resample
 // audio that arrives whole; use a Resampler for audio that keeps coming.
 //
 // It returns the input unchanged when the rates match, and nil for an empty
-// buffer.
+// buffer. A buffer that is not a whole number of frames is rejected with
+// ErrPartialFrame.
 func Resample(pcm []byte, inRate, outRate, channels int) ([]byte, error) {
 	if channels < 1 {
 		channels = 1

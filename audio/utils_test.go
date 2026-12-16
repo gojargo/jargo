@@ -26,7 +26,6 @@ func TestIsSilence(t *testing.T) {
 		in   []byte
 		want bool
 	}{
-		{"empty buffer", nil, true},
 		{"all zero samples", pcm(0, 0, 0, 0), true},
 		{"at the threshold", pcm(20, -20), true},
 		{"just past the threshold", pcm(0, 21), false},
@@ -34,15 +33,67 @@ func TestIsSilence(t *testing.T) {
 		{"speech level", pcm(0, 1200, -3000), false},
 		{"the most negative sample", pcm(-32768), false},
 		{"one loud sample among quiet ones", pcm(1, -2, 5000, 3), false},
-		{"odd trailing byte is ignored", append(pcm(0, 0), 0xFF), true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := audio.IsSilence(tt.in); got != tt.want {
+			got, err := audio.IsSilence(tt.in)
+			if err != nil {
+				t.Fatalf("IsSilence: %v", err)
+			}
+			if got != tt.want {
 				t.Errorf("IsSilence() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestIsSilenceFullNegativeScaleIsNotSilence checks the most negative sample,
+// which has no positive counterpart, counts as loud wherever it sits.
+func TestIsSilenceFullNegativeScaleIsNotSilence(t *testing.T) {
+	for _, in := range [][]byte{pcm(-32768), pcm(0, -32768, 0), pcm(-20, -32768, 20)} {
+		got, err := audio.IsSilence(in)
+		if err != nil {
+			t.Fatalf("IsSilence(%v): %v", samples(in), err)
+		}
+		if got {
+			t.Errorf("IsSilence(%v) = true, want false", samples(in))
+		}
+	}
+}
+
+// TestIsSilenceThresholdAndOtherSignedSamples checks the threshold is inclusive
+// and applies to both signs, up to full scale.
+func TestIsSilenceThresholdAndOtherSignedSamples(t *testing.T) {
+	for _, tt := range []struct {
+		in   []byte
+		want bool
+	}{
+		{pcm(0, 0), true},
+		{pcm(-20, 20), true},
+		{pcm(-21, 0), false},
+		{pcm(0, 21), false},
+		{pcm(-32767, 0), false},
+		{pcm(0, 32767), false},
+	} {
+		got, err := audio.IsSilence(tt.in)
+		if err != nil {
+			t.Fatalf("IsSilence(%v): %v", samples(tt.in), err)
+		}
+		if got != tt.want {
+			t.Errorf("IsSilence(%v) = %v, want %v", samples(tt.in), got, tt.want)
+		}
+	}
+}
+
+// TestIsSilenceRejectsAnEmptyOrPartialBuffer checks a buffer with no sample to
+// measure, or a partial one, is an error rather than a verdict.
+func TestIsSilenceRejectsAnEmptyOrPartialBuffer(t *testing.T) {
+	if _, err := audio.IsSilence(nil); !errors.Is(err, audio.ErrNoSamples) {
+		t.Errorf("IsSilence(empty): err = %v, want ErrNoSamples", err)
+	}
+	if _, err := audio.IsSilence(append(pcm(0, 0), 0xFF)); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("IsSilence(odd byte): err = %v, want ErrPartialSample", err)
 	}
 }
 
@@ -82,10 +133,26 @@ func TestMixAudio(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := samples(audio.MixAudio(tt.a, tt.b)); !equal(got, tt.want...) {
+			mixed, err := audio.MixAudio(tt.a, tt.b)
+			if err != nil {
+				t.Fatalf("MixAudio: %v", err)
+			}
+			if got := samples(mixed); !equal(got, tt.want...) {
 				t.Errorf("MixAudio() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestMixAudioRejectsAPartialSample checks a stream that is not a whole number
+// of samples, on either side, is an error rather than losing its last byte.
+func TestMixAudioRejectsAPartialSample(t *testing.T) {
+	odd := append(pcm(1), 0x01)
+	if _, err := audio.MixAudio(odd, pcm(1)); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("odd first stream: err = %v, want ErrPartialSample", err)
+	}
+	if _, err := audio.MixAudio(pcm(1), odd); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("odd second stream: err = %v, want ErrPartialSample", err)
 	}
 }
 
@@ -102,10 +169,26 @@ func TestInterleaveStereo(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := samples(audio.InterleaveStereo(tt.left, tt.right)); !equal(got, tt.want...) {
+			stereo, err := audio.InterleaveStereo(tt.left, tt.right)
+			if err != nil {
+				t.Fatalf("InterleaveStereo: %v", err)
+			}
+			if got := samples(stereo); !equal(got, tt.want...) {
 				t.Errorf("InterleaveStereo() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestInterleaveStereoRejectsAPartialSample checks a channel that is not a
+// whole number of samples is an error rather than losing its last byte.
+func TestInterleaveStereoRejectsAPartialSample(t *testing.T) {
+	odd := append(pcm(1, 2), 0x01)
+	if _, err := audio.InterleaveStereo(odd, pcm(1)); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("odd left: err = %v, want ErrPartialSample", err)
+	}
+	if _, err := audio.InterleaveStereo(pcm(1), odd); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("odd right: err = %v, want ErrPartialSample", err)
 	}
 }
 
@@ -263,12 +346,18 @@ func TestScaleAudio(t *testing.T) {
 		{"clipped high", pcm(30000), 2.0, pcm(32767)},
 		{"clipped low", pcm(-30000), 2.0, pcm(-32768)},
 		{"silenced", pcm(1234), 0, pcm(0)},
-		{"a trailing odd byte is dropped", append(pcm(1000), 0x01), 1.0, pcm(1000)},
 	}
 	for _, c := range cases {
-		if got := audio.ScaleAudio(c.in, c.factor); !bytes.Equal(got, c.want) {
+		got, err := audio.ScaleAudio(c.in, c.factor)
+		if err != nil {
+			t.Fatalf("%s: ScaleAudio: %v", c.name, err)
+		}
+		if !bytes.Equal(got, c.want) {
 			t.Errorf("%s: ScaleAudio = %v, want %v", c.name, got, c.want)
 		}
+	}
+	if _, err := audio.ScaleAudio(append(pcm(1000), 0x01), 1.0); !errors.Is(err, audio.ErrPartialSample) {
+		t.Errorf("a trailing odd byte: err = %v, want ErrPartialSample", err)
 	}
 }
 
@@ -281,6 +370,16 @@ func newResampler(t *testing.T, from, to int) *resample.Resampler {
 	}
 	t.Cleanup(r.Close)
 	return r
+}
+
+// process runs pcm through r, failing the test if r rejects it.
+func process(t *testing.T, r *resample.Resampler, pcm []byte) []byte {
+	t.Helper()
+	out, err := r.Process(pcm)
+	if err != nil {
+		t.Fatalf("Process: %v", err)
+	}
+	return out
 }
 
 // The encoders resample the PCM first and then compand it, since companded
@@ -303,7 +402,7 @@ func TestEncodersResampleThenEncode(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		want, err := c.encode(newResampler(t, 8000, 16000).Process(in))
+		want, err := c.encode(process(t, newResampler(t, 8000, 16000), in))
 		if err != nil {
 			t.Fatalf("%s: encode: %v", name, err)
 		}
@@ -319,7 +418,7 @@ func TestEncodersResampleThenEncode(t *testing.T) {
 // The decoders expand the companded bytes first and then resample the PCM.
 func TestDecodersDecodeThenResample(t *testing.T) {
 	for name, c := range map[string]struct {
-		convert func([]byte, *resample.Resampler) []byte
+		convert func([]byte, *resample.Resampler) ([]byte, error)
 		decode  func([]byte) []byte
 		silence byte
 	}{
@@ -327,13 +426,34 @@ func TestDecodersDecodeThenResample(t *testing.T) {
 		"ALawToPCM": {audio.ALawToPCM, g711.DecodeALaw, 0xd5},
 	} {
 		codes := bytes.Repeat([]byte{c.silence}, 800)
-		got := c.convert(codes, newResampler(t, 8000, 16000))
-		want := newResampler(t, 8000, 16000).Process(c.decode(codes))
+		got, err := c.convert(codes, newResampler(t, 8000, 16000))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want := process(t, newResampler(t, 8000, 16000), c.decode(codes))
 		if len(got) == 0 || !bytes.Equal(got, want) {
 			t.Errorf("%s gave %d bytes unlike decoding then resampling (%d)", name, len(got), len(want))
 		}
-		if got, want := c.convert(codes, nil), c.decode(codes); !bytes.Equal(got, want) {
+		got, err = c.convert(codes, nil)
+		if err != nil {
+			t.Fatalf("%s with no resampler: %v", name, err)
+		}
+		if want := c.decode(codes); !bytes.Equal(got, want) {
 			t.Errorf("%s with no resampler gave %d bytes, want the %d decoded", name, len(got), len(want))
 		}
+	}
+}
+
+// ResamplePCM passes audio through with no resampler, and rejects PCM that is
+// not a whole number of samples when it has to resample it.
+func TestResamplePCM(t *testing.T) {
+	in := pcm(1, 2, 3)
+	got, err := audio.ResamplePCM(in, nil)
+	if err != nil || !bytes.Equal(got, in) {
+		t.Errorf("ResamplePCM(no resampler) = %v, %v; want the input", got, err)
+	}
+	_, err = audio.ResamplePCM(append(in, 0), newResampler(t, 8000, 16000))
+	if !errors.Is(err, resample.ErrPartialFrame) {
+		t.Errorf("ResamplePCM(odd byte) error = %v, want resample.ErrPartialFrame", err)
 	}
 }

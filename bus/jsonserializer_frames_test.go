@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gojargo/jargo/audio/turn"
+	"github.com/gojargo/jargo/audio/vad"
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -228,6 +230,24 @@ func TestVADFrameCrosses(t *testing.T) {
 	}
 	if got.StartSecs != 0.2 {
 		t.Errorf("start secs = %v, want 0.2", got.StartSecs)
+	}
+}
+
+// The end-of-turn parameters cross as the kind of parameters they are, with
+// their values, alongside the voice-activity ones.
+func TestSpeechControlParamsCross(t *testing.T) {
+	sent := frames.NewSpeechControlParamsFrame(&vad.Params{StopSecs: 0.8},
+		&turn.SmartTurnParams{StopSecs: 2, PreSpeechMs: 300, MaxDurationSecs: 6})
+	got := crossedFrame[*frames.SpeechControlParamsFrame](t, sent)
+	if got.VADParams == nil || got.VADParams.StopSecs != 0.8 {
+		t.Errorf("VAD params = %+v, want stop secs 0.8", got.VADParams)
+	}
+	params, ok := got.TurnParams.(*turn.SmartTurnParams)
+	if !ok {
+		t.Fatalf("turn params came back as %T, want *turn.SmartTurnParams", got.TurnParams)
+	}
+	if params.StopSecs != 2 || params.PreSpeechMs != 300 || params.MaxDurationSecs != 6 {
+		t.Errorf("turn params = %+v, want 2, 300, 6", params)
 	}
 }
 
