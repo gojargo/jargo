@@ -115,9 +115,9 @@ func New(cfg Config) *Processor {
 	for _, tag := range []frames.TextType{tagDTMF, tagMode, tagIVR} {
 		_ = p.agg.AddPattern(tag, "<"+string(tag)+">", "</"+string(tag)+">", text.MatchRemove)
 	}
-	p.agg.OnPatternMatch(tagDTMF, func(m text.Aggregation) { p.handleDTMF(m.Text) })
-	p.agg.OnPatternMatch(tagMode, func(m text.Aggregation) { p.handleMode(m.Text) })
-	p.agg.OnPatternMatch(tagIVR, func(m text.Aggregation) { p.handleIVR(m.Text) })
+	p.agg.OnPatternMatch(tagDTMF, func(m text.Aggregation) error { p.handleDTMF(m.Text); return nil })
+	p.agg.OnPatternMatch(tagMode, func(m text.Aggregation) error { p.handleMode(m.Text); return nil })
+	p.agg.OnPatternMatch(tagIVR, func(m text.Aggregation) error { p.handleIVR(m.Text); return nil })
 	p.Events().Register(EventConversationDetected, false)
 	p.Events().Register(EventIVRStatusChanged, false)
 	return p
