@@ -27,10 +27,11 @@ var sentenceEndingPunctuation = map[rune]bool{
 	'၊': true, '။': true,
 	// Khmer.
 	'។': true, '៕': true,
-	// Lao and Tibetan.
-	'໌': true, '༎': true, '།': true,
-	// Armenian.
-	'։': true, '՜': true, '՞': true,
+	// Tibetan.
+	'།': true, '༎': true,
+	// Armenian (the full stop; its question and exclamation marks are written
+	// over a vowel inside the word, so they end nothing).
+	'։': true,
 	// Ethiopic (Amharic).
 	'።': true, '፧': true, '፨': true,
 }
