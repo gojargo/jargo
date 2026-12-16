@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -93,8 +94,29 @@ type BaseAggregator struct {
 
 // NewBaseAggregator builds the shared part of an aggregator that groups text by
 // aggregationType, finding sentence boundaries in language; empty uses English.
+// An empty aggregationType is frames.TextTypeSentence. It panics if
+// aggregationType is not one of the built-in text types, a programming error.
 func NewBaseAggregator(aggregationType frames.TextType, language string) *BaseAggregator {
+	if aggregationType == "" {
+		aggregationType = frames.TextTypeSentence
+	}
+	if !isBuiltinTextType(aggregationType) {
+		panic(fmt.Sprintf("text: %q is not a valid TextType", aggregationType))
+	}
 	return &BaseAggregator{aggregationType: aggregationType, language: ResolveSentenceTokenizerLanguage(language)}
+}
+
+// isBuiltinTextType reports whether t is one of the built-in text types.
+func isBuiltinTextType(t frames.TextType) bool {
+	switch t {
+	case frames.TextTypeBackchannel, frames.TextTypeExpressionSound, frames.TextTypeExpressionPause,
+		frames.TextTypeSentence, frames.TextTypeToken, frames.TextTypeWord:
+		return true
+	case frames.AnyTextType:
+		return false
+	default:
+		return false
+	}
 }
 
 // aggregatorBase seals Aggregator: a type is an aggregator by embedding
