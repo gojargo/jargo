@@ -104,7 +104,7 @@ func (w *Websocket) SetWebsocket(conn wsservice.Connection) { w.ws.SetWebsocket(
 // opened is reported, and the next inference tries again.
 func (w *Websocket) Connect(ctx context.Context) {
 	w.ws.Connect()
-	if err := w.handler.ConnectWebsocket(ctx); err != nil {
+	if err := w.handler.ConnectWebsocket(w.gated(ctx)); err != nil {
 		w.llm.PushError(ctx, "error connecting to websocket", err)
 	}
 }
@@ -212,7 +212,14 @@ func (w *Websocket) reportError(ctx context.Context, ef *frames.ErrorFrame, forc
 type wsHandler struct{ w *Websocket }
 
 func (h wsHandler) ConnectWebsocket(ctx context.Context) error {
-	return h.w.handler.ConnectWebsocket(ctx)
+	return h.w.handler.ConnectWebsocket(h.w.gated(ctx))
+}
+
+// gated is ctx carrying the connection's handshake gate: the provider dials
+// with the options it was given, so failed handshakes hold back the next ones
+// wherever it dials from.
+func (w *Websocket) gated(ctx context.Context) context.Context {
+	return wsservice.WithConnectGate(ctx, w.ws, w.reportError)
 }
 
 func (h wsHandler) DisconnectWebsocket(ctx context.Context) error {

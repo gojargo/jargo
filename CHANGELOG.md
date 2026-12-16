@@ -705,6 +705,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The output transport writes and passes on a `HeartbeatFrame` right away,
   like a system frame, instead of queueing it behind the audio still to play,
   so heartbeats measure the pipeline's progress rather than playout.
+- WebSocket services hold back a refused connection instead of retrying it on
+  every request (for example on a 429 at the account's concurrency limit).
+  The second attempt is made at once, so a one-off failure costs nothing;
+  later ones wait out the reconnect backoff, and an attempt made meanwhile
+  fails with `wsservice.ErrConnectDeferred` without contacting the provider.
+  A `Retry-After` is honoured up to 30 s, also before the receive loop
+  reconnects. After four failures in a row the service reports a permanent
+  error, becomes unusable so a `ServiceSwitcher` can move on, and stops
+  connecting until it is made usable again. TTS dials through the base, and
+  STT and LLM services dial under a context carrying the base's gate
+  (`wsservice.WithConnectGate`). Plivo and HeyGen TTS use it in place of
+  their own `Retry-After` handling, and check `ConnectHeldBack` to skip a
+  text's handshake quietly.
 
 ### Added
 

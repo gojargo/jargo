@@ -28,7 +28,6 @@ import (
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -264,9 +263,6 @@ type synthesizer struct {
 	// mu guards everything below. It is never held across a call into the host
 	// or a write.
 	mu sync.Mutex
-	// connectNotBefore is the time before which a refused handshake asked for no
-	// other.
-	connectNotBefore time.Time
 	// openContexts are the contexts open at HeyGen. A message that names any
 	// other context opens it there.
 	openContexts map[string]bool
@@ -373,8 +369,7 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 // ConnectWebsocket opens the connection unless one is open, implementing
 // tts.WebsocketHandler. A failure is reported here and leaves no connection
 // behind, which a redial reads as a failed attempt. A refused handshake reports
-// HeyGen's reason, and the wait it asks for in Retry-After holds off the next
-// handshake.
+// HeyGen's reason.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	if s.Connected() {
 		return nil
@@ -396,8 +391,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 }
 
 // refusal is why a dial failed. A refused handshake's response holds the
-// reason for the refusal, and the wait it asks for in Retry-After is recorded,
-// so no handshake is made before that time.
+// reason for the refusal.
 func (s *synthesizer) refusal(err error) string {
 	reason := err.Error()
 	refused, ok := errors.AsType[*wsutil.HandshakeError](err)
@@ -407,20 +401,7 @@ func (s *synthesizer) refusal(err error) string {
 	if len(refused.Body) > 0 {
 		reason += ": " + errorDetail(refused.Body)
 	}
-	if retryAfter := refused.Header.Get("Retry-After"); isDigits(retryAfter) {
-		if seconds, convErr := strconv.Atoi(retryAfter); convErr == nil {
-			s.mu.Lock()
-			s.connectNotBefore = time.Now().Add(time.Duration(seconds) * time.Second)
-			s.mu.Unlock()
-		}
-	}
 	return reason
-}
-
-// isDigits reports whether v is a whole number of seconds: digits and nothing
-// else.
-func isDigits(v string) bool {
-	return v != "" && strings.Trim(v, "0123456789") == ""
 }
 
 // DisconnectWebsocket closes the connection, implementing
@@ -448,25 +429,6 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 // already.
 func closedConnection(err error) bool {
 	return websocket.CloseStatus(err) != -1 || errors.Is(err, net.ErrClosed)
-}
-
-// PrepareReconnectWebsocket waits as long as the last refused handshake asked
-// before the connection is dialed again, implementing
-// tts.WebsocketReconnectPreparer. Every handshake spends HeyGen's rate limit,
-// so one made before that time is refused and only delays recovery. The
-// contexts of the connection are ended before the wait, so a turn in progress
-// does not hang on audio that will not come.
-func (s *synthesizer) PrepareReconnectWebsocket(ctx context.Context) {
-	s.mu.Lock()
-	delay := time.Until(s.connectNotBefore)
-	s.mu.Unlock()
-	if delay <= 0 {
-		return
-	}
-	s.CloseConnectionContexts()
-	s.svc.ReplaceConnection()
-	slog.Debug("heygen tts: waiting before reconnecting, as HeyGen asked", "delay", delay)
-	_ = tasks.Sleep(ctx, delay)
 }
 
 // CloseConnectionContexts forgets the contexts a replaced or closed connection
@@ -747,14 +709,11 @@ func (s *synthesizer) addWords(id string, words []align.WordTiming, cjk bool) {
 // context it belongs to.
 //
 // A connection that has closed is opened again first, unless the receive loop
-// is reconnecting or a refused handshake asked to wait: a handshake then
+// is reconnecting or failed handshakes hold back another: a handshake then
 // spends the rate limit. Text that cannot be sent ends its context with an
 // error and a stop frame.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	s.mu.Lock()
-	waiting := time.Now().Before(s.connectNotBefore)
-	s.mu.Unlock()
-	if !s.Connected() && !s.ws.ReconnectInProgress() && !waiting {
+	if !s.Connected() && !s.ws.ReconnectInProgress() && !s.ws.ConnectHeldBack() {
 		s.Connect(ctx)
 	}
 	if err := s.sendText(ctx, text, contextID); err != nil {
@@ -788,18 +747,17 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 // Compile-time checks that the synthesizer answers to everything the base asks
 // of a provider whose audio arrives on a receive loop of its own.
 var (
-	_ tts.ContextSynthesizer         = (*synthesizer)(nil)
-	_ tts.AudioFlusher               = (*synthesizer)(nil)
-	_ tts.TurnContextCompleter       = (*synthesizer)(nil)
-	_ tts.AudioContextInterrupter    = (*synthesizer)(nil)
-	_ tts.AudioContextCompleter      = (*synthesizer)(nil)
-	_ tts.Starter                    = (*synthesizer)(nil)
-	_ tts.Describer                  = (*synthesizer)(nil)
-	_ tts.TrailingSpaceRequirer      = (*synthesizer)(nil)
-	_ tts.SettingsUpdater            = (*synthesizer)(nil)
-	_ tts.LanguageNamer              = (*synthesizer)(nil)
-	_ tts.WebsocketService           = (*synthesizer)(nil)
-	_ tts.KeepaliveHandler           = (*synthesizer)(nil)
-	_ tts.WebsocketReconnectPreparer = (*synthesizer)(nil)
-	_ tts.ConnectionContextsCloser   = (*synthesizer)(nil)
+	_ tts.ContextSynthesizer       = (*synthesizer)(nil)
+	_ tts.AudioFlusher             = (*synthesizer)(nil)
+	_ tts.TurnContextCompleter     = (*synthesizer)(nil)
+	_ tts.AudioContextInterrupter  = (*synthesizer)(nil)
+	_ tts.AudioContextCompleter    = (*synthesizer)(nil)
+	_ tts.Starter                  = (*synthesizer)(nil)
+	_ tts.Describer                = (*synthesizer)(nil)
+	_ tts.TrailingSpaceRequirer    = (*synthesizer)(nil)
+	_ tts.SettingsUpdater          = (*synthesizer)(nil)
+	_ tts.LanguageNamer            = (*synthesizer)(nil)
+	_ tts.WebsocketService         = (*synthesizer)(nil)
+	_ tts.KeepaliveHandler         = (*synthesizer)(nil)
+	_ tts.ConnectionContextsCloser = (*synthesizer)(nil)
 )

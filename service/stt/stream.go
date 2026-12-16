@@ -1112,7 +1112,9 @@ func (s *StreamService) drainSession() {
 // ConnectWebsocket opens a transcription session. The read loop calls it for
 // every reconnect, so it replaces whatever session was there before.
 func (s *StreamService) ConnectWebsocket(ctx context.Context) error {
-	sessionCtx, cancel := context.WithCancel(ctx)
+	// The provider dials with the options it was given, so failed handshakes
+	// hold back the next ones wherever it dials from.
+	sessionCtx, cancel := context.WithCancel(wsservice.WithConnectGate(ctx, s.ws, s.reportConnectionError))
 	// Held across the dial: the provider reads its settings to build the
 	// session, and a session opened from settings changing underneath it would
 	// be neither the old configuration nor the new one.

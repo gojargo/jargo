@@ -138,6 +138,10 @@ type Base struct {
 	disconnecting       bool
 	reconnectInProgress bool
 	lastConnect         time.Time
+	// handshakeFailures are the failed handshakes in a row, and
+	// handshakeNotBefore the time before which no other handshake starts.
+	handshakeFailures  int
+	handshakeNotBefore time.Time
 
 	// now and sleep are the clock, replaced in tests so a backoff does not cost
 	// the wall-clock time it asks for.
@@ -406,8 +410,17 @@ func reportError(
 }
 
 // reconnectWebsocket closes what is left of the old connection and opens a new
-// one, then checks it is really there.
+// one, then checks it is really there. It waits first while failed handshakes
+// still hold back a new one, as when a refused handshake's Retry-After asks for
+// longer than the receive loop's own backoff.
 func (b *Base) reconnectWebsocket(ctx context.Context, attempt int) (bool, error) {
+	if wait := b.handshakeWait(); wait > 0 {
+		slog.Debug("waiting before reconnecting websocket", "wait", wait)
+		b.sleep(ctx, wait)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
 	slog.Warn("reconnecting websocket", "attempt", attempt)
 	if err := b.handler.DisconnectWebsocket(ctx); err != nil {
 		return false, err
