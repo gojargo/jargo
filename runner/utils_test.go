@@ -451,3 +451,58 @@ func TestGenerateSessionTokensSuffixesIdentities(t *testing.T) {
 		}
 	}
 }
+
+// The room and server come from -r/--room and -u/--url, read the way
+// argparse's parse_known_args reads them, before the environment.
+func TestConfigureLiveKitWithArgs(t *testing.T) {
+	t.Setenv("LIVEKIT_ROOM_NAME", "env-room")
+	t.Setenv("LIVEKIT_URL", "wss://env.example.com")
+	t.Setenv("LIVEKIT_API_KEY", "key")
+	t.Setenv("LIVEKIT_API_SECRET", "a-secret-long-enough-for-hmac-signing")
+	cases := []struct {
+		args      []string
+		room, url string
+	}{
+		{nil, "env-room", "wss://env.example.com"},
+		{[]string{"-r=foo"}, "foo", "wss://env.example.com"},
+		{[]string{"-rfoo"}, "foo", "wss://env.example.com"},
+		{[]string{"--ro", "foo"}, "foo", "wss://env.example.com"},
+		{[]string{"--room="}, "env-room", "wss://env.example.com"},
+		{[]string{"--u=x", "-r", "a", "-r", "b"}, "b", "x"},
+		{[]string{"--rooms", "x"}, "env-room", "wss://env.example.com"},
+		{[]string{"-x", "-r", "a"}, "a", "wss://env.example.com"},
+		{[]string{"--", "-r", "a"}, "env-room", "wss://env.example.com"},
+		{[]string{"-r", "-1"}, "-1", "wss://env.example.com"},
+	}
+	for _, tc := range cases {
+		url, token, room, err := ConfigureLiveKitWithArgs(tc.args)
+		if err != nil || room != tc.room || url != tc.url || token == "" {
+			t.Errorf("ConfigureLiveKitWithArgs(%q) = %q, %q, %v, want room %q and url %q",
+				tc.args, room, url, err, tc.room, tc.url)
+		}
+	}
+	for _, args := range [][]string{{"-r", "-x"}, {"-r", "--"}, {"-r"}} {
+		if _, _, _, err := ConfigureLiveKitWithArgs(args); err == nil {
+			t.Errorf("ConfigureLiveKitWithArgs(%q) accepted an option with no value", args)
+		}
+	}
+}
+
+// Each missing setting is reported on its own: the room, the server URL, then
+// the credentials.
+func TestConfigureLiveKitReportsEachMissingSetting(t *testing.T) {
+	t.Setenv("LIVEKIT_ROOM_NAME", "")
+	t.Setenv("LIVEKIT_URL", "")
+	t.Setenv("LIVEKIT_API_KEY", "")
+	t.Setenv("LIVEKIT_API_SECRET", "")
+	if _, _, _, err := ConfigureLiveKitWithArgs(nil); !errors.Is(err, ErrLiveKitRoomNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitRoomNotSet", err)
+	}
+	if _, _, _, err := ConfigureLiveKitWithArgs([]string{"-r", "room"}); !errors.Is(err, ErrLiveKitURLNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitURLNotSet", err)
+	}
+	args := []string{"-r", "room", "-u", "wss://lk"}
+	if _, _, _, err := ConfigureLiveKitWithArgs(args); !errors.Is(err, ErrLiveKitKeyNotSet) {
+		t.Fatalf("err = %v, want ErrLiveKitKeyNotSet", err)
+	}
+}
