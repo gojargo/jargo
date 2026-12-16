@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // MatchAction is what an aggregator does with a pattern once both its
@@ -167,7 +168,7 @@ func (a *PatternPairAggregator) Aggregate(text string) []Aggregation {
 			result := a.text[:start]
 			a.text = a.text[start:]
 			out = append(out, Aggregation{
-				Text:    strings.TrimSpace(result),
+				Text:    pytext.Strip(result),
 				Type:    a.plainType(),
 				RawText: result,
 			})
@@ -239,7 +240,7 @@ func (a *PatternPairAggregator) processCompletePatterns(
 			full := processed[loc[0]:loc[1]]
 			content := processed[loc[2]:loc[3]]
 			match := Aggregation{
-				Text:    strings.TrimSpace(content),
+				Text:    pytext.Strip(content),
 				Type:    p.typ,
 				RawText: full,
 			}
@@ -337,7 +338,7 @@ func (a *PatternPairAggregator) Flush() (Aggregation, bool) {
 
 	a.Reset()
 
-	stripped := strings.TrimSpace(result)
+	stripped := pytext.Strip(result)
 	if stripped == "" {
 		return Aggregation{}, false
 	}
@@ -417,7 +418,7 @@ func (a *PatternPairAggregator) Text() Aggregation {
 	if _, p := a.matchStartOfPattern(a.text); p != nil {
 		typ = p.typ
 	}
-	return Aggregation{Text: strings.TrimSpace(a.text), Type: typ}
+	return Aggregation{Text: pytext.Strip(a.text), Type: typ}
 }
 
 var _ Aggregator = (*PatternPairAggregator)(nil)

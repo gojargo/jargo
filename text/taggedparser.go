@@ -2,8 +2,9 @@ package text
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // TaggedChunkKind is the kind of a TaggedChunk.
@@ -79,7 +80,7 @@ func (p *TaggedLLMTextParser) ParseNextChunk(text string) []TaggedChunk {
 
 	if p.state == taggedDetecting {
 		p.buffer += text
-		head := strings.TrimLeftFunc(p.buffer, unicode.IsSpace)
+		head := strings.TrimLeftFunc(p.buffer, pytext.IsSpace)
 		if len(head) < len(p.openTag) && strings.HasPrefix(p.openTag, head) {
 			return out
 		}
@@ -119,7 +120,7 @@ func (p *TaggedLLMTextParser) ParseNextChunk(text string) []TaggedChunk {
 	}
 
 	// After the thought, whitespace is dropped until the text resumes.
-	if text = strings.TrimLeftFunc(text, unicode.IsSpace); text != "" {
+	if text = strings.TrimLeftFunc(text, pytext.IsSpace); text != "" {
 		p.state = taggedContent
 		out = append(out, TaggedChunk{Kind: TaggedText, Text: text})
 	}

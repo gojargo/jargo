@@ -59,7 +59,7 @@ func isUnambiguousEnding(r rune) bool {
 // become "pt"). Empty and "auto" use English. A code the rules do not know is
 // resolved by the rules themselves.
 func ResolveSentenceTokenizerLanguage(language string) string {
-	normalized := strings.ToLower(strings.TrimSpace(language))
+	normalized := strings.ToLower(pytext.Strip(language))
 	normalized, _, _ = strings.Cut(strings.ReplaceAll(normalized, "_", "-"), "-")
 	if normalized == "" || normalized == "auto" {
 		return "en"
@@ -78,8 +78,8 @@ func sentTokenize(language, text string) []string {
 	)
 	for _, span := range sentencex.Segment(language, text) {
 		pending += span
-		if strings.TrimSpace(span) != "" {
-			sentence := strings.TrimRightFunc(pending, unicode.IsSpace)
+		if pytext.Strip(span) != "" {
+			sentence := strings.TrimRightFunc(pending, pytext.IsSpace)
 			sentences = append(sentences, sentence)
 			pending = pending[len(sentence):]
 		}
@@ -169,7 +169,7 @@ var matchEndOfSentence = MatchEndOfSentence
 // a lone sentence counts only when the text ends on sentence-ending
 // punctuation.
 func MatchEndOfSentence(text, language string) int {
-	text = strings.TrimRightFunc(text, unicode.IsSpace)
+	text = strings.TrimRightFunc(text, pytext.IsSpace)
 	if text == "" {
 		return 0
 	}

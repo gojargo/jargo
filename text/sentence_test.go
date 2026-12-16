@@ -144,3 +144,16 @@ func TestMatchEndOfSentenceKeepsEmphasisClosers(t *testing.T) {
 		}
 	}
 }
+
+// Whitespace follows Python's str.isspace, which also counts the separators
+// U+001C to U+001F: they are trimmed before the boundary check and from a
+// concatenation, as str.rstrip and str.strip trim them.
+func TestPythonWhitespaceRules(t *testing.T) {
+	if got := text.MatchEndOfSentence("Hello.\x1f", ""); got != len("Hello.") {
+		t.Errorf("MatchEndOfSentence(%q) = %d, want %d", "Hello.\x1f", got, len("Hello."))
+	}
+	got := text.Concatenate([]text.Part{{Text: "\x1cHello"}, {Text: "world\x1d"}})
+	if got != "Hello world" {
+		t.Errorf("Concatenate = %q, want %q", got, "Hello world")
+	}
+}

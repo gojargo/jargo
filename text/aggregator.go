@@ -262,7 +262,7 @@ func blankPunctuation(text string, end int) string {
 func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	switch a.lookahead {
 	case lookaheadAwaitingCharacter:
-		if unicode.IsSpace(r) || isPunctuation {
+		if pytext.IsSpace(r) || isPunctuation {
 			return false
 		}
 		if a.closesEmphasis(r) {
@@ -282,7 +282,7 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 		return false
 	case lookaheadInWord:
 		// Never retry at a partial word such as "Do" inside "Douglas".
-		if unicode.IsSpace(r) || isPunctuation {
+		if pytext.IsSpace(r) || isPunctuation {
 			a.lookahead = lookaheadIdle
 			return true
 		}
