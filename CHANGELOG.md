@@ -407,6 +407,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The runner's `/start` reads each field for what its value is, so a field of
+  an unexpected type no longer discards the whole request, and the body
+  reaches the bot as sent. LiveKit credential and token failures are a plain
+  500.
+- The runner answers CORS as an allow-all-methods-and-headers policy does:
+  preflights mirror the requested headers, list every method and fail with a
+  400, and simple responses send `Vary: Origin`.
+- The runner's session proxy reads proxied signaling as plain fields,
+  answers any failure with a 400, applies ICE candidates in order up to the
+  first bad one, and answers a method it does not serve with a 405 that lists
+  the ones it does.
+- Runner downloads are served as a file response: the type is guessed from
+  the name (application/octet-stream when unknown, with a UTF-8 charset for
+  text), with an ETag, a quoted `Content-Disposition`, byte ranges (several
+  as multipart) and `If-Range`. A symlink leaving the folder is refused, a
+  directory is a 500, and a method other than GET is a 405.
+- The runner's startup message lists the enabled and the disabled
+  transports.
+- The runner logs the telephony handshake and the transport detection at
+  trace level, and `ParseTelephonyWebSocket` keeps only a successful parse,
+  so a failed one is tried again.
+- `--ice-servers` and `--allowed-origins` take the values that follow them up
+  to the next option. Given again they replace the earlier values. Given with
+  none they hold none, so an empty `--allowed-origins` allows every origin
+  instead of reading the environment. The LiveKit `-r` and `-u` options tell
+  values from options the same way, so `-r -1x` names a room.
+- An ICE server entry with unsupported keys names all of them, sorted, and any
+  truthy `urls` value is accepted.
+- With no ICE servers configured the WebRTC signaling handler gets none at
+  all, not an empty list.
+- A `--runner-body` file that cannot be read, is not UTF-8 or does not parse
+  fails the WebSocket session (closed with an internal error) instead of
+  starting the bot with no body. An empty file is no body.
+
 - A sentence no longer ends at the Lao cancellation mark or at the Armenian
   question and exclamation marks, which are written inside a word.
   `internal/sentencex` follows sentencex 1.0.38, whose Armenian rules no
@@ -631,6 +665,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   parameters every transport shares (a noise filter, video input) on
   whichever transport the session uses, validated with
   `transport.Params.Validate`.
+- `runner.ConfigureLiveKitWithArgs` reads the LiveKit room and server URL from
+  `-r`/`--room` and `-u`/`--url` before the environment, and
+  `runner.ConfigureLiveKit` reads them from the command line. A missing URL
+  or key fails with `runner.ErrLiveKitURLNotSet` or
+  `runner.ErrLiveKitKeyNotSet`, as a missing room fails with
+  `runner.ErrLiveKitRoomNotSet`.
+- The runner accepts `--folder` as a deprecated alias of `--downloads-folder`.
+- `runner.ErrInvalidConfig` reports a configuration the runner checks after
+  parsing (malformed ICE servers, ESP32 without `--host`, which was an
+  `ErrInvalidArgs`). `runner.Main` logs it and returns; an argument it cannot
+  parse exits with status 2.
 
 - **`audiobuffer.Config.Storage`** stores each recording while the call
   runs. The processor hands the storage each recording's start, its audio
