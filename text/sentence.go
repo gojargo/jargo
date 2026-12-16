@@ -47,11 +47,20 @@ var latinSentenceEndingPunctuation = map[rune]bool{
 // IsSentenceEnding reports whether r can end a sentence.
 func IsSentenceEnding(r rune) bool { return sentenceEndingPunctuation[r] }
 
-// isUnambiguousEnding reports whether r ends a sentence without needing the
-// rules' judgement, which is what makes it usable for a script they do not
-// cover.
-func isUnambiguousEnding(r rune) bool {
+// IsUnambiguousSentenceEnding reports whether r is sentence-ending
+// punctuation outside the Latin set (".", "!", "?", ";", "…"): it ends a
+// sentence without needing the rules' judgement, which is what makes it usable
+// for a script they do not cover.
+func IsUnambiguousSentenceEnding(r rune) bool {
 	return sentenceEndingPunctuation[r] && !latinSentenceEndingPunctuation[r]
+}
+
+// ReplaceMatch replaces every old with new inside the section of text that
+// match spans, a start and end byte offset as regexp's FindStringIndex returns
+// them, and leaves the rest of text as it is.
+func ReplaceMatch(text string, match []int, old, new string) string {
+	start, end := match[0], match[1]
+	return text[:start] + strings.ReplaceAll(text[start:end], old, new) + text[end:]
 }
 
 // ResolveSentenceTokenizerLanguage normalizes a language code for the sentence
@@ -209,7 +218,7 @@ func MatchEndOfSentence(text, language string) int {
 		// Punctuation that needs no disambiguation delimits a sentence in a
 		// script the rules do not cover.
 		for i, r := range text {
-			if isUnambiguousEnding(r) {
+			if IsUnambiguousSentenceEnding(r) {
 				return i + utf8.RuneLen(r)
 			}
 		}
@@ -222,7 +231,7 @@ func MatchEndOfSentence(text, language string) int {
 		// ("**Hi!", "** Next"). They are kept here when they close a span this
 		// sentence left open.
 		if markersEnd, closerEnd, ok := emphasisCloser(text, end); ok {
-			if len(openEmphasisRuns(text[:markersEnd])) < len(openEmphasisRuns(text[:end])) {
+			if len(OpenEmphasisRuns(text[:markersEnd])) < len(OpenEmphasisRuns(text[:end])) {
 				end = closerEnd
 			}
 		}
@@ -258,14 +267,14 @@ func emphasisCloser(text string, i int) (markersEnd, end int, ok bool) {
 	return j, k, true
 }
 
-// openEmphasisRuns finds the Markdown emphasis runs (of "*" or of "_") that
+// OpenEmphasisRuns finds the Markdown emphasis runs (of "*" or of "_") that
 // text opens and leaves open, outermost first: ["**", "_"] for "**Note: _this".
 //
 // A run touching the text after it, with no letter or digit before it, opens
 // ("*Hi"). A run touching the text before it, with no letter or digit after
 // it, closes the innermost open runs it matches ("Hi*"). Bullets ("* item"),
 // "2*3" and "my_var" neither open nor close.
-func openEmphasisRuns(text string) []string {
+func OpenEmphasisRuns(text string) []string {
 	var runs []string
 	for i := 0; i < len(text); {
 		if text[i] != '*' && text[i] != '_' {

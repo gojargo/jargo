@@ -1,6 +1,8 @@
 package text_test
 
 import (
+	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/gojargo/jargo/text"
@@ -155,5 +157,48 @@ func TestPythonWhitespaceRules(t *testing.T) {
 	got := text.Concatenate([]text.Part{{Text: "\x1cHello"}, {Text: "world\x1d"}})
 	if got != "Hello world" {
 		t.Errorf("Concatenate = %q, want %q", got, "Hello world")
+	}
+}
+
+// The emphasis runs a text leaves open are reported outermost first; bullets,
+// "2*3" and "my_var" neither open nor close one.
+func TestOpenEmphasisRuns(t *testing.T) {
+	for _, c := range []struct {
+		text string
+		want []string
+	}{
+		{"**Note: _this", []string{"**", "_"}},
+		{"*Hi", []string{"*"}},
+		{"*Hi*", nil},
+		{"* item", nil},
+		{"2*3 and my_var", nil},
+		{"**Bold *and italic!***", nil},
+	} {
+		if got := text.OpenEmphasisRuns(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("OpenEmphasisRuns(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+}
+
+// Only the non-Latin sentence-ending punctuation is unambiguous.
+func TestIsUnambiguousSentenceEnding(t *testing.T) {
+	for _, r := range []rune{'。', '？', '।', '؟', '።', '։'} {
+		if !text.IsUnambiguousSentenceEnding(r) {
+			t.Errorf("IsUnambiguousSentenceEnding(%q) = false, want true", r)
+		}
+	}
+	for _, r := range []rune{'.', '!', '?', ';', '…', 'a', ','} {
+		if text.IsUnambiguousSentenceEnding(r) {
+			t.Errorf("IsUnambiguousSentenceEnding(%q) = true, want false", r)
+		}
+	}
+}
+
+// ReplaceMatch replaces only inside the matched section.
+func TestReplaceMatch(t *testing.T) {
+	s := "a-b [c-d] e-f"
+	loc := regexp.MustCompile(`\[.*?\]`).FindStringIndex(s)
+	if got := text.ReplaceMatch(s, loc, "-", "+"); got != "a-b [c+d] e-f" {
+		t.Errorf("ReplaceMatch = %q, want %q", got, "a-b [c+d] e-f")
 	}
 }

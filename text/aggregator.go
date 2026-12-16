@@ -300,7 +300,7 @@ func (a *SimpleAggregator) closesEmphasis(r rune) bool {
 	}
 	before := a.text[:len(a.text)-utf8.RuneLen(r)]
 	prev, _ := utf8.DecodeLastRuneInString(before)
-	return (before == "" || !pytext.IsSpace(prev)) && len(openEmphasisRuns(before)) > 0
+	return (before == "" || !pytext.IsSpace(prev)) && len(OpenEmphasisRuns(before)) > 0
 }
 
 // isAlnum reports whether r is a letter or a number, the characters a word is
