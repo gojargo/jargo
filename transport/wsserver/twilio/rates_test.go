@@ -165,3 +165,18 @@ func TestRatesAnInterruptionDiscardsTheCutOffAudio(t *testing.T) {
 		t.Errorf("the first message after the interruption peaks at %d, want the cut-off reply's tail discarded", peak)
 	}
 }
+
+// The output hands every frame it writes to the serializer, and only the bot's
+// audio goes to the call.
+func TestRatesInputAudioIsNotSent(t *testing.T) {
+	t.Parallel()
+	s := readySerializer(t, 16000)
+	f := frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1)
+	payloads, err := s.Serialize(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 0 {
+		t.Errorf("input audio produced %d payloads, want none", len(payloads))
+	}
+}

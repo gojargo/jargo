@@ -237,7 +237,6 @@ func TestAudioIsSentAsRawPCMInABinaryMessage(t *testing.T) {
 	for _, f := range []frames.Frame{
 		frames.NewOutputAudioRawFrame(pcm(), wireRate, 1),
 		frames.NewTTSAudioRawFrame(pcm(), wireRate, 1),
-		frames.NewInputAudioRawFrame(pcm(), wireRate, 1),
 	} {
 		payloads, err := s.Serialize(f)
 		if err != nil {

@@ -627,7 +627,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case *frames.InterruptionFrame:
 		s.codec.ResetOut()

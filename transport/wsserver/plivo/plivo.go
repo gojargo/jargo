@@ -155,7 +155,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 		return wsserver.TextMessage(json.Marshal(clearAudio{Event: "clearAudio", StreamID: s.streamID}))
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// An application message the pipeline addressed to the client. RTVI is

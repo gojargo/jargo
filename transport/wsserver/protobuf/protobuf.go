@@ -15,7 +15,6 @@ package protobuf
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
@@ -84,7 +83,8 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 		}
 		out.Frame = &framepb.Frame_Message{Message: &framepb.MessageFrame{Data: string(data)}}
 	default:
-		slog.Warn("protobuf: frame type is not serializable", "type", fmt.Sprintf("%T", f))
+		// The output hands over every frame it writes, so most have nothing to
+		// send.
 		return nil, nil
 	}
 	return wsserver.BinaryMessage(proto.Marshal(out))

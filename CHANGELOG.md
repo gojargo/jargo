@@ -415,6 +415,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   application's own slices.
 - `pipelinetest.DefaultStartTimeout` is 5 s (was 1 s), enough for a slow
   start on a busy machine.
+- The telephony serializers (Twilio, Telnyx, Plivo, Exotel, Vonage, Jambonz,
+  Genesys) send only output audio. The WebSocket output hands them every
+  frame it writes, so input audio that reached the output was sent to the
+  call as well. The protobuf serializer no longer warns about a frame it does
+  not send.
 
 ### Fixed
 

@@ -49,11 +49,12 @@ type Serializer interface {
 	// Serialize converts an outbound frame to the wire messages to send for
 	// it, in order. It returns none when there is nothing to send for this
 	// frame: the serializer does not send it at all, or it is holding the
-	// frame's audio back and will emit it on a later call. Interruption, end
-	// and cancel frames are passed in so the serializer can emit a "clear"
-	// message or hang up the call, and so are application messages, which the
-	// serializer encodes for its own wire after asking
-	// BaseSerializer.ShouldIgnoreFrame whether they belong on it.
+	// frame's audio back and will emit it on a later call. The output hands
+	// over every frame it writes, and the interruption, end and cancel frames
+	// it acts on, so most frames have nothing to send. The interruption, end
+	// and cancel frames let the serializer emit a "clear" message or hang up
+	// the call; application messages are encoded for its own wire after
+	// asking BaseSerializer.ShouldIgnoreFrame whether they belong on it.
 	Serialize(f frames.Frame) ([]Message, error)
 	// Deserialize converts an inbound wire message to a frame, or (nil, nil) for
 	// messages that carry no frame (handshake, marks, stop). A serializer that

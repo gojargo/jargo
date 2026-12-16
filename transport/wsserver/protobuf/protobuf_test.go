@@ -3,6 +3,7 @@ package protobuf_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -305,5 +306,26 @@ func TestAMessageKeepsTheJSONItArrivedIn(t *testing.T) {
 	}
 	if string(mf.Message) != data {
 		t.Errorf("Message = %q, want %q", mf.Message, data)
+	}
+}
+
+// The output hands every frame it writes to the serializer, so a frame it does
+// not send is skipped without a word. Not parallel: it swaps the default
+// logger.
+func TestFramesItDoesNotSerializeAreSkippedQuietly(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s := protobuf.New()
+	for _, f := range []frames.Frame{frames.NewBotStartedSpeakingFrame(), frames.NewLLMTextFrame("hello")} {
+		payloads, err := s.Serialize(f)
+		if err != nil || len(payloads) != 0 {
+			t.Errorf("Serialize(%s) = %d payloads, %v; want none", f.Name(), len(payloads), err)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logged %q, want nothing", logs.String())
 	}
 }

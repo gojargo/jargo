@@ -198,7 +198,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 		return wsserver.TextMessage(json.Marshal(command{Type: "killAudio"}))
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// RTVI is dropped here: it is the protocol a browser client speaks,
