@@ -1515,3 +1515,16 @@ func TestExpandNumbersDigitCutoffDefaultAndZero(t *testing.T) {
 		"12 items": "1 2 items",
 	})
 }
+
+// Word boundaries follow Python's \b, whose word characters are the letters
+// and digits of every script: an all-caps word with an accented capital is not
+// an acronym, and a date touching a letter is not a date. Dates read decimal
+// digits of any script, as Python's \d and int() do.
+func TestUnicodeWordBoundariesAndDigits(t *testing.T) {
+	assertTransform(t, "NormalizeAcronyms", NormalizeAcronyms, map[string]string{
+		"CAFÉ MÜNCHEN API xAPI API. A1PI": "CAFÉ MÜNCHEN A P I xAPI A P I. A1PI",
+	})
+	assertTransform(t, "NormalizeDates", NormalizeDates, map[string]string{
+		"2023-05-10é é2023-05-10 ٢٠٢٣-٠٥-١٠ 05/10/2023": "2023-05-10é é2023-05-10 May 10th, twenty twenty-three May 10th, twenty twenty-three",
+	})
+}

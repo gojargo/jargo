@@ -486,13 +486,6 @@ func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 // Acronyms
 //
 
-// Two or more consecutive uppercase letters standing as a whole word. The
-// trailing \b excludes the uppercase prefix of a CamelCase word ("IPhone") and a
-// trailing lowercase plural ("APIs"), as a (?![a-z]) lookahead would.
-//
-//nolint:gochecknoglobals // compiled once, immutable
-var acronymRE = regexp.MustCompile(`\b[A-Z]{2,}\b`)
-
 // NormalizeAcronyms spaces out the letters of an all-caps acronym so each is
 // pronounced individually, e.g. "API" → "A P I".
 func NormalizeAcronyms(_ context.Context, text string, _ frames.TextType) (string, error) {
@@ -500,10 +493,98 @@ func NormalizeAcronyms(_ context.Context, text string, _ frames.TextType) (strin
 }
 
 // normalizeAcronyms is the rewrite NormalizeAcronyms applies.
+//
+// An acronym is two or more consecutive uppercase ASCII letters standing as a
+// whole word: no word character (a letter of any script, a digit or an
+// underscore) touches either end. That excludes the uppercase prefix of a
+// CamelCase word ("IPhone"), a lowercase plural ("APIs") and a word with an
+// accented capital ("CAFÉ").
 func normalizeAcronyms(text string) string {
-	return acronymRE.ReplaceAllStringFunc(text, func(a string) string {
-		return strings.Join(strings.Split(a, ""), " ")
-	})
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); {
+		if !isASCIIUpper(text[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(text) && isASCIIUpper(text[j]) {
+			j++
+		}
+		if j-i >= 2 && !wordRuneBefore(text, i) && !wordRuneAt(text, j) {
+			b.WriteString(text[last:i])
+			b.WriteString(strings.Join(strings.Split(text[i:j], ""), " "))
+			last = j
+		}
+		i = j
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func isASCIIUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
+
+// wordRuneBefore reports whether the rune just before byte offset i is a word
+// character to Python's \w.
+func wordRuneBefore(text string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:i])
+	return pytext.IsWord(r)
+}
+
+// boundedMatches finds the matches of anchored, a pattern starting with ^,
+// whose first and last characters are word characters, the way Python finds
+// the same pattern wrapped in \b...\b: each position whose left boundary holds
+// is tried in turn, and a match counts only if its right boundary holds too.
+// A match is a submatch index slice, as FindAllStringSubmatchIndex returns.
+func boundedMatches(anchored *regexp.Regexp, text string) [][]int {
+	var out [][]int
+	for p := 0; p < len(text); {
+		if !wordRuneBefore(text, p) {
+			if loc := anchored.FindStringSubmatchIndex(text[p:]); loc != nil && loc[1] > 0 && !wordRuneAt(text, p+loc[1]) {
+				for k := range loc {
+					if loc[k] >= 0 {
+						loc[k] += p
+					}
+				}
+				out = append(out, loc)
+				p = loc[1]
+				continue
+			}
+		}
+		_, size := utf8.DecodeRuneInString(text[p:])
+		p += size
+	}
+	return out
+}
+
+// replaceMatches rewrites each match in locs, submatch index slices in order,
+// with repl, which is passed the full match and its groups as
+// replaceAllSubmatch passes them.
+func replaceMatches(text string, locs [][]int, repl func(groups []string) string) string {
+	if locs == nil {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range locs {
+		groups := make([]string, len(loc)/2)
+		for k := range groups {
+			if loc[2*k] >= 0 {
+				groups[k] = text[loc[2*k]:loc[2*k+1]]
+			}
+		}
+		b.WriteString(text[last:loc[0]])
+		b.WriteString(repl(groups))
+		last = loc[1]
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 //
@@ -512,8 +593,10 @@ func normalizeAcronyms(text string) string {
 
 //nolint:gochecknoglobals // compiled once, immutable
 var (
-	isoDateRE  = regexp.MustCompile(`\b(\d{4})-(\d{2})-(\d{2})\b`)
-	usDateRE   = regexp.MustCompile(`\b(\d{1,2})[/\-](\d{1,2})[/\-](\d{4})\b`)
+	// The dates are wrapped in Python's \b, which boundedMatches checks, and
+	// read Unicode decimal digits, as Python's \d does.
+	isoDateRE  = regexp.MustCompile(`^(\p{Nd}{4})-(\p{Nd}{2})-(\p{Nd}{2})`)
+	usDateRE   = regexp.MustCompile(`^(\p{Nd}{1,2})[/\-](\p{Nd}{1,2})[/\-](\p{Nd}{4})`)
 	monthNames = []string{
 		"January", "February", "March", "April", "May", "June", "July",
 		"August", "September", "October", "November", "December",
@@ -531,11 +614,11 @@ func NormalizeDates(_ context.Context, text string, _ frames.TextType) (string, 
 
 // normalizeDates is the rewrite NormalizeDates applies.
 func normalizeDates(text string) string {
-	text = replaceAllSubmatch(isoDateRE, text, func(g []string) string {
-		return spokenDate(atoi(g[1]), atoi(g[2]), atoi(g[3]), g[0])
+	text = replaceMatches(text, boundedMatches(isoDateRE, text), func(g []string) string {
+		return spokenDate(pyAtoi(g[1]), pyAtoi(g[2]), pyAtoi(g[3]), g[0])
 	})
-	text = replaceAllSubmatch(usDateRE, text, func(g []string) string {
-		return spokenDate(atoi(g[3]), atoi(g[1]), atoi(g[2]), g[0])
+	text = replaceMatches(text, boundedMatches(usDateRE, text), func(g []string) string {
+		return spokenDate(pyAtoi(g[3]), pyAtoi(g[1]), pyAtoi(g[2]), g[0])
 	})
 	return text
 }
@@ -1197,7 +1280,7 @@ func wordRuneAt(text string, i int) bool {
 		return false
 	}
 	r, _ := utf8.DecodeRuneInString(text[i:])
-	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
+	return pytext.IsWord(r)
 }
 
 // dotDigitAt reports whether a "." followed by a digit starts at byte offset i.
@@ -1899,7 +1982,9 @@ func ReplaceText(rules [][2]string) (Transform, error) {
 	}), nil
 }
 
-func atoi(s string) int {
-	n, _ := strconv.Atoi(s)
+// pyAtoi reads a short run of decimal digits in any script, as Python's int()
+// does.
+func pyAtoi(s string) int {
+	n, _ := strconv.Atoi(pytext.ASCIIDigits(s))
 	return n
 }

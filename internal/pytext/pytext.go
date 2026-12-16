@@ -6,6 +6,7 @@ package pytext
 
 import (
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"unicode"
@@ -47,4 +48,63 @@ func Round(x float64, digits int) float64 {
 		return x
 	}
 	return r
+}
+
+// SpaceClass is Python's \s in a str pattern, the characters str.isspace
+// counts, as a Go regexp character class.
+const SpaceClass = `[\t\n\v\f\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`
+
+// DigitClass is Python's \d in a str pattern, a Unicode decimal digit, as a Go
+// regexp character class.
+const DigitClass = `\p{Nd}`
+
+// IsWord reports whether r is a word character to Python's \w in a str
+// pattern: a letter, a number or an underscore.
+func IsWord(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+// IsDecimal reports whether r is a decimal digit to Python: \d in a str
+// pattern, str.isdecimal, and what int() reads. It is any Unicode decimal
+// digit, not only 0 to 9.
+func IsDecimal(r rune) bool { return unicode.Is(unicode.Nd, r) }
+
+// DecimalValue is the value of the decimal digit r (IsDecimal), 0 to 9.
+// Unicode encodes each script's decimal digits as a contiguous run from 0 to
+// 9, so the value is the offset from the run's zero.
+func DecimalValue(r rune) int {
+	start := r
+	for start > 0 && IsDecimal(start-1) {
+		start--
+	}
+	return int(r-start) % 10
+}
+
+// Int reads s, a run of decimal digits in any script, as Python's int() does,
+// whatever its size. It reports false if s is empty or holds anything else.
+func Int(s string) (*big.Int, bool) {
+	if s == "" {
+		return nil, false
+	}
+	var ascii strings.Builder
+	for _, r := range s {
+		if !IsDecimal(r) {
+			return nil, false
+		}
+		ascii.WriteByte(byte('0' + DecimalValue(r)))
+	}
+	n, ok := new(big.Int).SetString(ascii.String(), 10)
+	return n, ok
+}
+
+// ASCIIDigits writes the decimal digits of s, in any script, as 0 to 9 and
+// leaves every other character as it is, so strconv reads what int() and
+// float() would.
+func ASCIIDigits(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r > unicode.MaxASCII && IsDecimal(r) {
+			return rune('0' + DecimalValue(r))
+		}
+		return r
+	}, s)
 }
