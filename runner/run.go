@@ -61,6 +61,8 @@ const (
 	transportWebSocket = "websocket"
 	transportDaily     = "daily"
 	transportMoQ       = "moq"
+	transportSIP       = "sip"
+	labelTelephony     = "telephony"
 )
 
 // telephonyTransports are the providers whose calls arrive on /ws.
@@ -77,11 +79,50 @@ func isTelephony(t string) bool {
 	return slices.Contains(telephonyTransports, t)
 }
 
-// transportRoutesEnabled reports whether a transport can run here. Daily and
-// MoQ have no transport in jargo; any other name is left to the caller, which
-// rejects it as unknown.
-func transportRoutesEnabled(t string) bool {
-	return t != transportDaily && t != transportMoQ
+// transportRoutesEnabled reports whether a transport can run here. Daily, MoQ
+// and SIP have no transport in jargo; any other name is left to the caller,
+// which rejects it as unknown. It is a variable so tests can switch
+// transports off.
+//
+//nolint:gochecknoglobals // swapped by tests
+var transportRoutesEnabled = func(t string) bool {
+	return t != transportDaily && t != transportMoQ && t != transportSIP
+}
+
+// transportDisabledHints say why a transport is disabled.
+//
+//nolint:gochecknoglobals // a fixed table
+var transportDisabledHints = map[string]string{
+	transportDaily:     "no Daily transport in jargo",
+	transportLiveKit:   "no LiveKit transport in jargo",
+	transportWebRTC:    "no WebRTC transport in jargo",
+	labelTelephony:     "no telephony transport in jargo",
+	transportWebSocket: "no WebSocket transport in jargo",
+	transportMoQ:       "no MoQ transport in jargo",
+	transportSIP:       "no SIP transport in jargo",
+}
+
+// transportStatusLists are the transports the startup banner lists as
+// enabled, and those it lists as disabled with why.
+func transportStatusLists() (enabled, disabled []string) {
+	for _, label := range []string{
+		transportDaily, transportLiveKit, transportWebRTC, labelTelephony, transportWebSocket, transportMoQ, transportSIP,
+	} {
+		if transportRoutesEnabled(label) {
+			enabled = append(enabled, label)
+		} else {
+			disabled = append(disabled, label+" ("+transportDisabledHints[label]+")")
+		}
+	}
+	return enabled, disabled
+}
+
+// formatTransportStatus joins a banner's transport list, or says none.
+func formatTransportStatus(labels []string) string {
+	if len(labels) == 0 {
+		return "none"
+	}
+	return strings.Join(labels, ", ")
 }
 
 // The runner's defaults, and what it was started with.
@@ -1402,14 +1443,20 @@ func printSecurityStatus(out io.Writer, args *Args) {
 
 // printStartupMessage prints where to reach the runner for the transport it
 // serves.
+//
+//nolint:cyclop // one branch per transport
 func printStartupMessage(out io.Writer, args *Args) {
 	p := func(format string, a ...any) { _, _ = fmt.Fprintf(out, format+"\n", a...) }
 	p("")
 	switch {
 	case args.Transport == "":
+		enabled, disabled := transportStatusLists()
 		p("🚀 Bot ready!")
 		p("   → Open: %s", runnerURL(args))
-		p("   → Enabled transports: webrtc, livekit, telephony, websocket")
+		p("   → Enabled transports: %s", formatTransportStatus(enabled))
+		if len(disabled) > 0 {
+			p("   → Disabled transports: %s", formatTransportStatus(disabled))
+		}
 		printSecurityStatus(out, args)
 	case args.Transport == transportWebRTC:
 		switch {
@@ -1420,13 +1467,21 @@ func printStartupMessage(out io.Writer, args *Args) {
 		default:
 			p("🚀 Bot ready! (WebRTC)")
 		}
-		p("   → Open: %s", runnerURL(args))
+		printOpenOrDisabled(out, args, transportWebRTC, "WebRTC")
+	case args.Transport == transportDaily:
+		p("🚀 Bot ready! (Daily)")
+		printOpenOrDisabled(out, args, transportDaily, "Daily")
+	case args.Transport == transportSIP:
+		p("🚀 Bot ready! (SIP)")
+		printOpenOrDisabled(out, args, transportSIP, "SIP")
 	case args.Transport == transportLiveKit:
 		p("🚀 Bot ready! (LiveKit)")
-		p("   → Open: %s", runnerURL(args))
+		printOpenOrDisabled(out, args, transportLiveKit, "LiveKit")
 	case isTelephony(args.Transport):
 		p("🚀 Bot ready! (%s)", strings.ToUpper(args.Transport[:1])+args.Transport[1:])
-		p("   → Open: %s", runnerURL(args))
+		if !printOpenOrDisabled(out, args, args.Transport, "Telephony") {
+			break
+		}
 		if args.Proxy != "" {
 			p("   → XML webhook: http://%s:%d/", args.Host, args.Port)
 		}
@@ -1434,15 +1489,35 @@ func printStartupMessage(out io.Writer, args *Args) {
 		printSecurityStatus(out, args)
 	case args.Transport == transportWebSocket:
 		p("🚀 Bot ready! (WebSocket)")
-		p("   → Open: %s", runnerURL(args))
+		if !printOpenOrDisabled(out, args, transportWebSocket, "WebSocket") {
+			break
+		}
 		scheme := "ws"
 		if args.Host != defaultHost {
 			scheme = "wss"
 		}
 		p("   → WebSocket:   %s://%s:%d/ws-client", scheme, args.Host, args.Port)
 		printSecurityStatus(out, args)
+	case args.Transport == transportMoQ:
+		p("🚀 Bot ready! (MoQ)")
+		printOpenOrDisabled(out, args, transportMoQ, "MoQ")
 	}
 	p("")
+}
+
+// printOpenOrDisabled prints where to open the runner when transport can run
+// here, or that it is disabled and why, and reports which.
+func printOpenOrDisabled(out io.Writer, args *Args, transport, name string) bool {
+	if transportRoutesEnabled(transport) {
+		_, _ = fmt.Fprintf(out, "   → Open: %s\n", runnerURL(args))
+		return true
+	}
+	hint := transportDisabledHints[transport]
+	if isTelephony(transport) {
+		hint = transportDisabledHints[labelTelephony]
+	}
+	_, _ = fmt.Fprintf(out, "   → %s disabled (%s)\n", name, hint)
+	return false
 }
 
 // --- command line ---
@@ -1601,8 +1676,8 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 	a := &f.args
 	fs.StringVar(&a.Host, "host", defaultHost, "Host address")
 	fs.IntVar(&a.Port, "port", 7860, "Port number")
-	transportUsage := "Restrict the server to a single transport (webrtc, websocket, livekit, twilio, telnyx, " +
-		"plivo, exotel) and set it as the default for /start. Omit to support all transports. " +
+	transportUsage := "Restrict the server to a single transport (daily, livekit, moq, sip, webrtc, websocket, " +
+		"twilio, telnyx, plivo, exotel) and set it as the default for /start. Omit to support all transports. " +
 		"`-t eval` is deprecated and ignored: an eval harness connects to the server's /ws route."
 	fs.StringVar(&a.Transport, "transport", "", transportUsage)
 	fs.StringVar(&a.Transport, "t", "", transportUsage)
@@ -1642,6 +1717,7 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 var supportedTransports = map[string]bool{ //nolint:gochecknoglobals // a fixed set
 	transportWebRTC: true, transportWebSocket: true, transportLiveKit: true,
 	transportTwilio: true, transportTelnyx: true, transportPlivo: true, transportExotel: true,
+	transportDaily: true, transportMoQ: true, transportSIP: true,
 }
 
 // ErrInvalidArgs reports command-line arguments the runner cannot start with.
@@ -1658,8 +1734,8 @@ func (f *rawFlags) resolve() (*Args, error) {
 		a.Transport = ""
 	}
 	if a.Transport != "" && !supportedTransports[a.Transport] {
-		return nil, fmt.Errorf("%w: transport %q is not supported; choose one of webrtc, websocket, livekit, "+
-			"twilio, telnyx, plivo, exotel", ErrInvalidArgs, a.Transport)
+		return nil, fmt.Errorf("%w: transport %q is not supported; choose one of daily, livekit, moq, sip, "+
+			"webrtc, websocket, twilio, telnyx, plivo, exotel", ErrInvalidArgs, a.Transport)
 	}
 	if a.WSAuth != wsAuthNone && a.WSAuth != wsAuthToken {
 		return nil, fmt.Errorf("%w: --ws-auth must be none or token, got %q", ErrInvalidArgs, a.WSAuth)

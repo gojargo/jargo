@@ -758,14 +758,101 @@ func TestParseICEServers(t *testing.T) {
 
 // --- startup output ---
 
-func TestStartupMessage(t *testing.T) {
-	var all bytes.Buffer
-	printStartupMessage(&all, &Args{Host: "localhost", Port: 7860})
-	if !strings.Contains(all.String(), "Open: http://localhost:7860") ||
-		!strings.Contains(all.String(), "Enabled transports:") {
-		t.Fatalf("all transports:\n%s", all.String())
-	}
+// withRoutesEnabled switches transports on and off for one test.
+func withRoutesEnabled(t *testing.T, enabled func(string) bool) {
+	t.Helper()
+	saved := transportRoutesEnabled
+	transportRoutesEnabled = enabled
+	t.Cleanup(func() { transportRoutesEnabled = saved })
+}
 
+func startupMessage(args *Args) string {
+	var out bytes.Buffer
+	printStartupMessage(&out, args)
+	return out.String()
+}
+
+func TestStartupMessageAllTransportsShowsOpenURLAndTransportStatus(t *testing.T) {
+	withRoutesEnabled(t, func(transport string) bool { return transport == "telephony" || transport == "websocket" })
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, WSAuth: "none"})
+	want := "\n" +
+		"🚀 Bot ready!\n" +
+		"   → Open: http://localhost:7860\n" +
+		"   → Enabled transports: telephony, websocket\n" +
+		"   → Disabled transports: daily (no Daily transport in jargo), " +
+		"livekit (no LiveKit transport in jargo), " +
+		"webrtc (no WebRTC transport in jargo), " +
+		"moq (no MoQ transport in jargo), " +
+		"sip (no SIP transport in jargo)\n" +
+		"   → Allowed origins: all (no restriction)\n" +
+		"\n"
+	if got != want {
+		t.Fatalf("startup message:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestStartupMessageAllTransportsOmitsDisabledStatusWhenAllEnabled(t *testing.T) {
+	withRoutesEnabled(t, func(string) bool { return true })
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, WSAuth: "none"})
+	want := "\n" +
+		"🚀 Bot ready!\n" +
+		"   → Open: http://localhost:7860\n" +
+		"   → Enabled transports: daily, livekit, webrtc, telephony, websocket, moq, sip\n" +
+		"   → Allowed origins: all (no restriction)\n" +
+		"\n"
+	if got != want {
+		t.Fatalf("startup message:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+// Out of tests, the transports jargo has no transport for are listed as
+// disabled.
+func TestStartupMessageListsTheTransportsJargoLacks(t *testing.T) {
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, WSAuth: "none"})
+	if !strings.Contains(got, "   → Enabled transports: livekit, webrtc, telephony, websocket\n") ||
+		!strings.Contains(got, "   → Disabled transports: daily (no Daily transport in jargo), "+
+			"moq (no MoQ transport in jargo), sip (no SIP transport in jargo)\n") {
+		t.Fatalf("startup message:\n%s", got)
+	}
+}
+
+func TestStartupMessageWebRTCUsesRootOpenURL(t *testing.T) {
+	withRoutesEnabled(t, func(string) bool { return true })
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, Transport: "webrtc"})
+	if !strings.Contains(got, "   → Open: http://localhost:7860\n") || strings.Contains(got, "/client") {
+		t.Fatalf("startup message:\n%s", got)
+	}
+}
+
+func TestStartupMessageDailyUsesRootOpenURL(t *testing.T) {
+	withRoutesEnabled(t, func(string) bool { return true })
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, Transport: "daily"})
+	if !strings.Contains(got, "   → Open: http://localhost:7860\n") || strings.Contains(got, "/daily in your browser") {
+		t.Fatalf("startup message:\n%s", got)
+	}
+}
+
+// A transport that cannot run here is announced as disabled.
+func TestStartupMessageDisabledTransports(t *testing.T) {
+	for transport, want := range map[string]string{
+		"sip":   "   → SIP disabled (no SIP transport in jargo)\n",
+		"daily": "   → Daily disabled (no Daily transport in jargo)\n",
+		"moq":   "   → MoQ disabled (no MoQ transport in jargo)\n",
+	} {
+		got := startupMessage(&Args{Host: "localhost", Port: 7860, Transport: transport})
+		if !strings.Contains(got, want) || strings.Contains(got, "Open:") {
+			t.Errorf("-t %s startup message:\n%s", transport, got)
+		}
+	}
+	withRoutesEnabled(t, func(string) bool { return false })
+	got := startupMessage(&Args{Host: "localhost", Port: 7860, Transport: "twilio"})
+	if !strings.Contains(got, "   → Telephony disabled (no telephony transport in jargo)\n") ||
+		strings.Contains(got, "/ws") {
+		t.Errorf("-t twilio startup message:\n%s", got)
+	}
+}
+
+func TestStartupMessage(t *testing.T) {
 	var tel bytes.Buffer
 	printStartupMessage(&tel, &Args{Host: "localhost", Port: 7860, Transport: "twilio", Proxy: "p.example.com"})
 	for _, want := range []string{
@@ -790,7 +877,7 @@ func TestResolveFlags(t *testing.T) {
 		t.Fatalf("args = %+v", args)
 	}
 	for _, bad := range []rawFlags{
-		{args: Args{Host: "localhost", WSAuth: "none", Transport: "daily"}},
+		{args: Args{Host: "localhost", WSAuth: "none", Transport: "carrier-pigeon"}},
 		{args: Args{Host: "localhost", WSAuth: "maybe"}},
 		{args: Args{Host: "localhost", WSAuth: "none", ESP32: true}},
 	} {
