@@ -58,12 +58,11 @@ var (
 	mdCodeRef    = regexp.MustCompile(`\x{E001}(\d+)\x{E002}`)
 	mdEscape     = regexp.MustCompile("\\\\([!-/:-@\\[-`{-~])")
 	mdRule       = regexp.MustCompile(`(?m)^[ \t]*(?:-(?:[ \t]*-){2,}|\*(?:[ \t]*\*){2,}|_(?:[ \t]*_){2,})[ \t]*$\n?`)
-	mdBullet     = regexp.MustCompile(`(?m)^([ \t]*)[-+*][ \t]+(\S)`)
+	mdBullet     = regexp.MustCompile(`(?m)^([ \t]*)[-+*][ \t]+(` + pytext.NonSpaceClass + `)`)
 	mdBoldItalic = regexp.MustCompile(`\*{3}(.+?)\*{3}`)
 	mdBoldItalU  = regexp.MustCompile(`_{3}(.+?)_{3}`)
 	mdBold       = regexp.MustCompile(`\*{2}(.+?)\*{2}`)
 	mdBoldU      = regexp.MustCompile(`_{2}(.+?)_{2}`)
-	mdItalicU    = regexp.MustCompile(`\b_(.+?)_\b`)
 	// The heading text is captured lazily so a closing run of hashes is left
 	// out of it; the line break after the heading, a "\r" included, is kept.
 	mdHeader = regexp.MustCompile(`(?m)^#{1,6}(?:[ \t]+(.*?))??(?:[ \t]+#+)?[ \t]*(\r?)$`)
@@ -143,7 +142,7 @@ func stripMarkdown(text string, stripURLs bool) string {
 	text = mdBold.ReplaceAllString(text, "$1")
 	text = mdBoldU.ReplaceAllString(text, "$1")
 	text = stripItalic(text)
-	text = mdItalicU.ReplaceAllString(text, "$1")
+	text = stripUnderscoreItalic(text)
 	text = strings.ReplaceAll(text, mdStar, "*")
 	return replaceAllSubmatch(mdCodeRef, text, func(g []string) string {
 		if i, err := strconv.Atoi(g[1]); err == nil && i < len(codes) {
@@ -254,6 +253,40 @@ func stripItalic(text string) string {
 	return b.String()
 }
 
+// stripUnderscoreItalic unwraps _text_ standing as a word, as Python's
+// \b_(.+?)_\b does: the underscore is a word character, so no word character
+// (a letter of any script, a digit or an underscore) may come before the
+// opening one or after the closing one. The text is one line, and the closing
+// underscore is the nearest one that qualifies, so "snake_case" is left alone.
+func stripUnderscoreItalic(text string) string {
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(text); i++ {
+		if text[i] != '_' || wordRuneBefore(text, i) {
+			continue
+		}
+		end := -1
+		for k := i + 2; k < len(text) && text[k-1] != '\n'; k++ {
+			if text[k] == '_' && !wordRuneAt(text, k+1) {
+				end = k
+				break
+			}
+		}
+		if end < 0 {
+			continue
+		}
+		b.WriteString(text[last:i])
+		b.WriteString(text[i+1 : end])
+		last = end + 1
+		i = end
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
 // stripStrikethrough removes ~~struck~~ text whose markers hug it, along with
 // one space or tab before it so the words around it still join. The text is
 // one line, and the closing marker is the nearest one that qualifies.
@@ -281,14 +314,14 @@ func stripStrikethrough(text string) string {
 // with a non-space right before the marker. It returns where the nearest such
 // marker starts, or -1 when there is none.
 func hugged(rs []rune, from int, marker string) int {
-	if from >= len(rs) || unicode.IsSpace(rs[from]) {
+	if from >= len(rs) || pytext.IsSpace(rs[from]) {
 		return -1
 	}
 	for j := from + 1; j < len(rs); j++ {
 		if rs[j] == '\n' {
 			return -1
 		}
-		if hasPrefixAt(rs, j, marker) && !unicode.IsSpace(rs[j-1]) {
+		if hasPrefixAt(rs, j, marker) && !pytext.IsSpace(rs[j-1]) {
 			return j
 		}
 	}

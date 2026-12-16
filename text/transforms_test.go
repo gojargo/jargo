@@ -1528,3 +1528,20 @@ func TestUnicodeWordBoundariesAndDigits(t *testing.T) {
 		"2023-05-10é é2023-05-10 ٢٠٢٣-٠٥-١٠ 05/10/2023": "2023-05-10é é2023-05-10 May 10th, twenty twenty-three May 10th, twenty twenty-three",
 	})
 }
+
+// Underscore italics stand as a word to Python's \b, whose word characters are
+// the letters and digits of every script, and a list bullet needs a character
+// that is not whitespace to Python after it.
+func TestStripMarkdownPythonBoundariesAndSpaces(t *testing.T) {
+	assertStripMarkdown(t, StripMarkdown, map[string]string{
+		"_italic_é and é_a_ b and x _a_ y": "italic_é and é_a b and x a y",
+		"-  x":                         "-  x",
+		"- \u000bx":                         "- \u000bx",
+		"_a_b_ c":                           "a_b c",
+		"snake_case_var":                    "snake_case_var",
+		"_ital_\u001f":                      "ital\u001f",
+		"*a\u001f*":                         "*a\u001f*",
+		"_a\nb_":                            "_a\nb_",
+		"2٣*٤":                              "2٣*٤",
+	})
+}

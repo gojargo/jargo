@@ -52,7 +52,14 @@ func Round(x float64, digits int) float64 {
 
 // SpaceClass is Python's \s in a str pattern, the characters str.isspace
 // counts, as a Go regexp character class.
-const SpaceClass = `[\t\n\v\f\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`
+const SpaceClass = `[` + spaceChars + `]`
+
+// NonSpaceClass is Python's \S in a str pattern, as a Go regexp character
+// class: any character SpaceClass does not match.
+const NonSpaceClass = `[^` + spaceChars + `]`
+
+// spaceChars are the characters of SpaceClass, without the brackets.
+const spaceChars = `\t\n\v\f\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
 
 // DigitClass is Python's \d in a str pattern, a Unicode decimal digit, as a Go
 // regexp character class.
