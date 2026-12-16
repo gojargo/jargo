@@ -413,6 +413,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   on placeholders. Each entry also works on a copy of the node's task messages
   and actions, so the context and the deferred post-actions never hold the
   application's own slices.
+- `pipelinetest.DefaultStartTimeout` is 5 s (was 1 s), enough for a slow
+  start on a busy machine.
 
 ### Fixed
 

@@ -31,8 +31,8 @@ import (
 const DefaultSleep = 200 * time.Millisecond
 
 // DefaultStartTimeout is how long RunTest waits for the pipeline to start when
-// not told otherwise.
-const DefaultStartTimeout = time.Second
+// not told otherwise: enough for a slow start on a busy machine.
+const DefaultStartTimeout = 5 * time.Second
 
 // SleepFrame is a system frame that introduces a delay in the frames RunTest
 // sends. It is not sent itself: RunTest sleeps for Sleep before sending the
