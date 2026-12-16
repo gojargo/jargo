@@ -1799,7 +1799,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 
 	level := slog.LevelDebug
 	if args.Verbose > 0 {
-		level = slog.LevelDebug - 4
+		level = levelTrace
 	}
 	slog.SetDefault(slog.New(newLogHandler(os.Stderr, &slog.HandlerOptions{Level: level}, isTerminal(os.Stderr))))
 

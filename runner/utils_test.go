@@ -506,3 +506,18 @@ func TestConfigureLiveKitReportsEachMissingSetting(t *testing.T) {
 		t.Fatalf("err = %v, want ErrLiveKitKeyNotSet", err)
 	}
 }
+
+// A parse that fails is not kept: a later call reads from the socket again.
+func TestParseFailureIsNotCached(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := telephonySocket(t)
+	if _, _, err := ParseTelephonyWebSocket(ctx, args); !errors.Is(err, ErrHandshakeClosed) {
+		t.Fatalf("err = %v, want ErrHandshakeClosed", err)
+	}
+	args.WebSocket = telephonySocket(t, `{"event":"start","start":{"streamSid":"MZ1","callSid":"CA1"}}`).WebSocket
+	typ, data, err := ParseTelephonyWebSocket(ctx, args)
+	if err != nil || typ != "twilio" || data.CallID != "CA1" {
+		t.Fatalf("retry = %s %+v %v, want the Twilio call", typ, data, err)
+	}
+}
