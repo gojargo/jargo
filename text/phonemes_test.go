@@ -1,6 +1,7 @@
 package text_test
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -158,6 +159,34 @@ func TestPronunciationCaseInsensitiveMatchesKeepTheirIPA(t *testing.T) {
 		if got, want := tr.Apply(word), "<"+ipa+">"+word+"</"+ipa+">"; got != want {
 			t.Errorf("Apply(%q) = %q, want %q", word, got, want)
 		}
+	}
+}
+
+// Words are stripped and lowercased as Python's str.strip and str.lower do: a
+// key with "İ" lowercases to "i̇", so it matches the decomposed spelling and not
+// the capital, and the separators U+001C to U+001F are whitespace.
+func TestPronunciationWordsFollowPythonStripAndLower(t *testing.T) {
+	tag := func(word, ipa string) (string, bool) { return "<" + ipa + ">" + word + "</" + ipa + ">", true }
+	tr := text.NewPronunciationTransform(map[string]string{"İstanbul": "x", "\x1cword\x1f": "z"}, tag, "")
+	in := "İstanbul and i\u0307stanbul, word"
+	want := "İstanbul and <x>i\u0307stanbul</x>, <z>word</z>"
+	if got := tr.Apply(in); got != want {
+		t.Errorf("Apply(%q) = %q, want %q", in, got, want)
+	}
+}
+
+// A transform built from a pattern replaces each match with what the
+// replacement returns for it, and a nil pattern replaces nothing.
+func TestPronunciationTransformFromPattern(t *testing.T) {
+	tr := text.NewPronunciationTransformFromPattern(
+		regexp.MustCompile(`(?i)\bnew (york|delhi)\b`),
+		func(m []string) string { return "<" + strings.ToLower(m[1]) + ">" + m[0] + "</>" },
+	)
+	if got, want := tr.Apply("New York and new Delhi"), "<york>New York</> and <delhi>new Delhi</>"; got != want {
+		t.Errorf("Apply = %q, want %q", got, want)
+	}
+	if got := text.NewPronunciationTransformFromPattern(nil, nil).Apply("New York"); got != "New York" {
+		t.Errorf("Apply with no pattern = %q, want it unchanged", got)
 	}
 }
 

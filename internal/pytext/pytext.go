@@ -115,3 +115,11 @@ func ASCIIDigits(s string) string {
 		return r
 	}, s)
 }
+
+// Lower is Python's str.lower, but for the final-sigma rule: "İ" lowercases to
+// "i" and a combining dot above ("i̇"), where Go writes a plain "i". Python
+// writes a capital sigma ending a word as "ς" and Lower writes "σ"; the two
+// are the same letter when compared ignoring case.
+func Lower(s string) string {
+	return strings.ToLower(strings.ReplaceAll(s, "İ", "i\u0307"))
+}

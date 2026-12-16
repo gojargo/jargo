@@ -3,6 +3,7 @@ package text
 import (
 	"cmp"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -22,8 +23,31 @@ type PronunciationFormatter func(word, ipa string) (string, bool)
 //
 // Build one through the service's PronunciationTransformIPA, which supplies the
 // service's own formatter, or register one built here through
-// tts.PronunciationTransformer.
+// tts.PronunciationTransformer. NewPronunciationTransform matches words from a
+// map; NewPronunciationTransformFromPattern takes any pattern and replacement,
+// for matching of an application's own (a pattern over multi-word names, say)
+// that is still skipped while the service cannot read the markup.
 type PronunciationTransform struct {
+	apply func(text string) string
+}
+
+// NewPronunciationTransformFromPattern returns a transform that replaces every
+// match of pattern with what replace returns for it. replace is given the
+// match and its submatches, as regexp's FindStringSubmatch returns them. A nil
+// pattern replaces nothing.
+func NewPronunciationTransformFromPattern(
+	pattern *regexp.Regexp, replace func(match []string) string,
+) *PronunciationTransform {
+	if pattern == nil {
+		return &PronunciationTransform{apply: func(text string) string { return text }}
+	}
+	return &PronunciationTransform{apply: func(text string) string {
+		return replaceAllSubmatch(pattern, text, replace)
+	}}
+}
+
+// pronunciationWords matches the words of a NewPronunciationTransform.
+type pronunciationWords struct {
 	// words are the words to replace, lowercased and longest first.
 	words []string
 	// phonemes maps each word, lowercased, to its IPA.
@@ -55,10 +79,10 @@ func NewPronunciationTransform(
 	}
 	slices.Sort(keys)
 
-	t := &PronunciationTransform{phonemes: map[string]string{}, format: format}
+	t := &pronunciationWords{phonemes: map[string]string{}, format: format}
 	var unusable []string
 	for _, key := range keys {
-		word := strings.TrimSpace(key)
+		word := pytext.Strip(key)
 		if word == "" {
 			continue
 		}
@@ -67,7 +91,7 @@ func NewPronunciationTransform(
 			unusable = append(unusable, word)
 			continue
 		}
-		t.phonemes[strings.ToLower(word)] = ipa
+		t.phonemes[pytext.Lower(word)] = ipa
 	}
 	if len(unusable) > 0 {
 		slog.Warn(serviceName+" cannot use these IPA pronunciations, so they will be spoken as written: "+
@@ -83,11 +107,16 @@ func NewPronunciationTransform(
 		}
 		return cmp.Compare(a, b)
 	})
-	return t
+	return &PronunciationTransform{apply: t.apply}
 }
 
 // Apply replaces every matched word in text.
 func (t *PronunciationTransform) Apply(text string) string {
+	return t.apply(text)
+}
+
+// apply replaces every matched word in text.
+func (t *pronunciationWords) apply(text string) string {
 	if len(t.words) == 0 {
 		return text
 	}
@@ -118,7 +147,7 @@ func (t *PronunciationTransform) Apply(text string) string {
 
 // matchAt finds the longest word that starts rest whole, and reports the text it
 // matched and the word it matched as.
-func (t *PronunciationTransform) matchAt(rest string) (matched, word string, ok bool) {
+func (t *pronunciationWords) matchAt(rest string) (matched, word string, ok bool) {
 	for _, w := range t.words {
 		n := utf8.RuneCountInString(w)
 		end := 0

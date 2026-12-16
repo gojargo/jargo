@@ -68,7 +68,7 @@ func ReplaceMatch(text string, match []int, from, to string) string {
 // become "pt"). Empty and "auto" use English. A code the rules do not know is
 // resolved by the rules themselves.
 func ResolveSentenceTokenizerLanguage(language string) string {
-	normalized := strings.ToLower(pytext.Strip(language))
+	normalized := pytext.Lower(pytext.Strip(language))
 	normalized, _, _ = strings.Cut(strings.ReplaceAll(normalized, "_", "-"), "-")
 	if normalized == "" || normalized == "auto" {
 		return "en"

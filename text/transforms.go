@@ -1411,7 +1411,7 @@ func scaleWordsEnds(text string, q int) []int {
 // case-insensitive match let through ("thouſand"). Lowercasing "İ" gives "i̇",
 // as Python's str.lower does.
 func spokenCurrencyScale(scale string) string {
-	words := pytext.Fields(strings.ToLower(strings.ReplaceAll(scale, "İ", "i\u0307")))
+	words := pytext.Fields(pytext.Lower(scale))
 	for i, w := range words {
 		if spoken, ok := currencyScales[w]; ok {
 			words[i] = spoken
@@ -1928,21 +1928,14 @@ var errNoSpokenUnit = errors.New("text: unit has no spoken form")
 // lowercase form, which a look-alike letter matched ignoring case ("ſec")
 // does not have.
 func spokenUnit(number, unit string) (string, error) {
-	forms, ok := unitMap[unitLower(unit)]
+	forms, ok := unitMap[pytext.Lower(unit)]
 	if !ok {
-		return "", fmt.Errorf("%w: %q", errNoSpokenUnit, unitLower(unit))
+		return "", fmt.Errorf("%w: %q", errNoSpokenUnit, pytext.Lower(unit))
 	}
 	if number == "1" {
 		return number + " " + forms.singular, nil
 	}
 	return number + " " + forms.plural, nil
-}
-
-// unitLower is Python's str.lower for a unit matched ignoring case. Of the
-// letters that match a unit's letters, only "İ" lowercases differently in
-// Go, to "i" where Python writes "i̇".
-func unitLower(s string) string {
-	return strings.ToLower(strings.ReplaceAll(s, "İ", "i\u0307"))
 }
 
 // matchRate matches a rate at text[i]: a number, any unit, a slash and a time
@@ -1974,9 +1967,9 @@ func matchRate(text string, i int) (int, string, bool, error) {
 				if err != nil {
 					return 0, "", false, err
 				}
-				perSpoken, ok := perUnitMap[unitLower(text[k:k+m])]
+				perSpoken, ok := perUnitMap[pytext.Lower(text[k:k+m])]
 				if !ok {
-					return 0, "", false, fmt.Errorf("%w: %q", errNoSpokenUnit, unitLower(text[k:k+m]))
+					return 0, "", false, fmt.Errorf("%w: %q", errNoSpokenUnit, pytext.Lower(text[k:k+m]))
 				}
 				return k + m, spoken + " per " + perSpoken, true, nil
 			}
