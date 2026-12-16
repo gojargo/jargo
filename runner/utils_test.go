@@ -386,13 +386,16 @@ func TestCreateTransportEvalConnectWithoutEvalParamsFails(t *testing.T) {
 	}
 }
 
+// Params that configure some transports must configure the one a session
+// arrives on.
 func TestCreateTransportNeedsParams(t *testing.T) {
+	configured := TransportParams{LiveKit: transport.DefaultParams}
 	args := telephonySocket(t, `{"start":{"streamId":"s","callId":"c"}}`)
-	_, err := CreateTransport(context.Background(), args, TransportParams{})
+	_, err := CreateTransport(context.Background(), args, configured)
 	if err == nil || !strings.Contains(err.Error(), "TransportParams.Plivo") {
 		t.Fatalf("err = %v, want it to name the missing params", err)
 	}
-	if _, err := CreateTransport(context.Background(), &WebRTCRunnerArguments{}, TransportParams{}); err == nil {
+	if _, err := CreateTransport(context.Background(), &WebRTCRunnerArguments{}, configured); err == nil {
 		t.Fatal("WebRTC without params accepted")
 	}
 }

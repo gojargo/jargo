@@ -5,12 +5,11 @@
 //
 // A bot is a Bot function. The runner calls it once for each session, with the
 // arguments for the transport the session arrived on, and CreateTransport turns
-// those arguments into a transport:
+// those arguments into a transport, with audio in and out on every transport
+// unless TransportParams configures them:
 //
 //	func bot(ctx context.Context, args runner.Arguments) error {
-//		t, err := runner.CreateTransport(ctx, args, runner.TransportParams{
-//			WebRTC: func() transport.Params { return transport.DefaultParams() },
-//		})
+//		t, err := runner.CreateTransport(ctx, args, runner.TransportParams{})
 //		if err != nil {
 //			return err
 //		}

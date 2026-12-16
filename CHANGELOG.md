@@ -623,6 +623,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   transform from any regexp and replacement, skipped like the built-in one
   while the TTS service cannot read pronunciation markup.
 - `text.ErrNumberTooLarge`.
+- `runner.CreateTransport` gives every transport audio in and out when its
+  `TransportParams` configures no transport, and a plain WebSocket client the
+  protobuf serializer. A `TransportParams` that configures some transports
+  still fails with `ErrMissingTransportParams` on the others.
+- `runner.CreateTransport` takes `runner.TransportOverride`s, which set the
+  parameters every transport shares (a noise filter, video input) on
+  whichever transport the session uses, validated with
+  `transport.Params.Validate`.
 
 - **`audiobuffer.Config.Storage`** stores each recording while the call
   runs. The processor hands the storage each recording's start, its audio
