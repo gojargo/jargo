@@ -467,3 +467,18 @@ func TestUnknownNestedTypeIsLeftOut(t *testing.T) {
 		t.Errorf("message = %+v, want it delivered without the unknown value", back)
 	}
 }
+
+// Image frames keep their dimensions across the bus.
+func TestImageFrameDimensionsCross(t *testing.T) {
+	image := []byte{0, 1, 2, 3, 4, 5}
+	in := crossedFrame[*frames.InputImageRawFrame](t, frames.NewInputImageRawFrame(image, 2, 1, "RGB"))
+	out := crossedFrame[*frames.OutputImageRawFrame](t, frames.NewOutputImageRawFrame(image, 2, 1, "RGB"))
+	for _, got := range []frames.ImageRawData{in.ImageRawData, out.ImageRawData} {
+		if !bytes.Equal(got.Image, image) {
+			t.Errorf("image = %v, want %v", got.Image, image)
+		}
+		if got.Width != 2 || got.Height != 1 {
+			t.Errorf("size = %dx%d, want 2x1", got.Width, got.Height)
+		}
+	}
+}

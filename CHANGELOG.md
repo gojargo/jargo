@@ -685,6 +685,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `eval.LoadFile` reports a scenario file that is not valid YAML as a
   `*eval.ScenarioError` saying "not valid YAML", like any other malformed
   scenario, rather than a plain parse error.
+- Every frame can cross a bus that leaves the process. 21 frame types were
+  missing from `bus.Types`, among them `InputImageRawFrame`,
+  `OutputImageRawFrame`, `UserImageRawFrame`, `URLImageRawFrame`,
+  `SpriteFrame`, `UserTurnIdleFrame`, `UserTurnResponseCancelFrame` and the
+  background work frames, so a bridged worker refused them on arrival.
 
 ### Added
 
