@@ -36,8 +36,8 @@ const (
 var ErrReservedTextType = errors.New("text type is reserved")
 
 // PatternHandler is called with each completed match of the pattern it was
-// registered for.
-type PatternHandler func(match Aggregation)
+// registered for. An error it returns is logged, and aggregation carries on.
+type PatternHandler func(match Aggregation) error
 
 // pattern is one registered delimiter pair and what to do with what it matches.
 type pattern struct {
@@ -87,18 +87,19 @@ func NewPatternPairAggregator(
 // AddPattern registers a delimiter pair to recognize, under a type naming what
 // it delimits ("code", "speaker", "reasoning"). The type is what a handler is
 // registered against and what the resulting unit is labeled with, so it cannot
-// be one of the built-in text types.
+// be sentence, word or token, the ways text is grouped by default. An empty
+// action is MatchRemove. Adding a type again replaces its pattern, which keeps
+// its place in the order patterns are matched in.
 func (a *PatternPairAggregator) AddPattern(
 	typ frames.TextType, start, end string, action MatchAction,
 ) error {
-	switch typ {
-	case frames.TextTypeSentence, frames.TextTypeWord, frames.TextTypeToken,
-		frames.AnyTextType:
+	if typ == frames.TextTypeSentence || typ == frames.TextTypeWord || typ == frames.TextTypeToken {
 		return fmt.Errorf("%w: %q", ErrReservedTextType, typ)
-	case frames.TextTypeBackchannel, frames.TextTypeExpressionSound, frames.TextTypeExpressionPause:
-		// Not a way of grouping text by default, so a pattern may name it.
 	}
-	a.patterns = append(a.patterns, &pattern{
+	if action == "" {
+		action = MatchRemove
+	}
+	p := &pattern{
 		typ:    typ,
 		start:  start,
 		end:    end,
@@ -107,7 +108,14 @@ func (a *PatternPairAggregator) AddPattern(
 		// the last one in the buffer. The dot spans newlines: a code block is
 		// several lines and is still one match.
 		re: regexp.MustCompile("(?s)" + regexp.QuoteMeta(start) + "(.*?)" + regexp.QuoteMeta(end)),
-	})
+	}
+	for i, existing := range a.patterns {
+		if existing.typ == typ {
+			a.patterns[i] = p
+			return nil
+		}
+	}
+	a.patterns = append(a.patterns, p)
 	return nil
 }
 
@@ -248,7 +256,9 @@ func (a *PatternPairAggregator) processCompletePatterns(
 			already := loc[1] <= reported
 			if !already {
 				if h := a.handlers[p.typ]; h != nil {
-					h(match)
+					if err := h(match); err != nil {
+						slog.Error("error in pattern handler", "type", p.typ, "error", err)
+					}
 				}
 			}
 

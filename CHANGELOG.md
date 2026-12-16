@@ -12,6 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** a `text.PatternHandler` returns an error. The aggregator logs
+  it and carries on aggregating, so a failing handler no longer has to panic
+  or swallow its error; return `nil` where the handler returned nothing.
+- `text.PatternPairAggregator.AddPattern` replaces the pattern of a type added
+  again, keeping its place in the matching order, where it used to add a
+  second pattern whose handler ran twice. An empty `MatchAction` means
+  `MatchRemove`, and `frames.AnyTextType` may name a pattern: only sentence,
+  word and token are reserved.
 - **Breaking:** the `audiobuffer.Processor` reports through events on
   `Events()` instead of `audiobuffer.Config` callbacks, so any number of
   handlers can subscribe, and each runs as a task of its own with the

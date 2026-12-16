@@ -119,16 +119,19 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	// The handler for voice switching. It runs as the processor handles the
 	// text, so the switch goes out ahead of the text that follows the tag.
-	llmTextAggregator.OnPatternMatch("voice", func(match text.Aggregation) {
+	llmTextAggregator.OnPatternMatch("voice", func(match text.Aggregation) error {
 		voiceName := strings.ToLower(strings.TrimSpace(match.Text))
 		voiceID, ok := voiceIDs[voiceName]
 		if !ok {
 			slog.Warn("Unknown voice", "voice", voiceName)
-			return
+			return nil
 		}
 		delta := &cartesia.TTSSettings{Voice: settings.Set(voiceID)}
-		_ = llmTextProcessor.PushFrame(context.Background(), frames.NewTTSUpdateSettingsFrame(delta), processor.Downstream)
+		if err := llmTextProcessor.PushFrame(context.Background(), frames.NewTTSUpdateSettingsFrame(delta), processor.Downstream); err != nil {
+			return err
+		}
 		slog.Info("Switched voice", "voice", voiceName)
+		return nil
 	})
 
 	// The TTS starts with the narrator voice.

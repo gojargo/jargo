@@ -1,6 +1,7 @@
 package text_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -13,7 +14,10 @@ type recorder struct {
 	calls []text.Aggregation
 }
 
-func (r *recorder) handle(m text.Aggregation) { r.calls = append(r.calls, m) }
+func (r *recorder) handle(m text.Aggregation) error {
+	r.calls = append(r.calls, m)
+	return nil
+}
 
 func (r *recorder) only(t *testing.T) text.Aggregation {
 	t.Helper()
@@ -661,4 +665,58 @@ func TestPatternPairSameDelimiterDropsAnUnclosedFence(t *testing.T) {
 	assertFenceSteps(t, runFence(a, "Type ``` to start a block."), []fenceStep{{"sentence", "Type"}})
 	assertFenceSteps(t, runFence(a, "How else can I help?"),
 		[]fenceStep{{"flush", "How else can I help?"}})
+}
+
+// Adding a type again replaces its pattern, as assigning a dictionary key does:
+// the old delimiters stop matching and the handler runs once per match.
+func TestPatternPairReAddingATypeReplacesItsPattern(t *testing.T) {
+	a := text.NewPatternPairAggregator(frames.TextTypeSentence, "")
+	h := &recorder{}
+	if err := a.AddPattern("note", "<n>", "</n>", text.MatchRemove); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.AddPattern("note", "[n]", "[/n]", text.MatchRemove); err != nil {
+		t.Fatal(err)
+	}
+	a.OnPatternMatch("note", h.handle)
+	a.Aggregate("Hi [n]one[/n] and <n>two</n>.")
+	if m := h.only(t); m.Text != "one" {
+		t.Fatalf("match = %+v, want the replacement's match", m)
+	}
+	if rest, _ := a.Flush(); rest.Text != "Hi  and <n>two</n>." {
+		t.Fatalf("flush = %q, want the old delimiters left as text", rest.Text)
+	}
+}
+
+// Only sentence, word and token are reserved, and an empty action removes the
+// match, which is the default action.
+func TestPatternPairDefaultsToRemove(t *testing.T) {
+	a := text.NewPatternPairAggregator(frames.TextTypeSentence, "")
+	if err := a.AddPattern(frames.AnyTextType, "<x>", "</x>", ""); err != nil {
+		t.Fatalf("AddPattern(%q) = %v, want nil", frames.AnyTextType, err)
+	}
+	a.Aggregate("Hello <x>gone</x>world.")
+	if rest, _ := a.Flush(); rest.Text != "Hello world." {
+		t.Fatalf("flush = %q, want the match removed", rest.Text)
+	}
+}
+
+// A handler that fails is logged, and the aggregation carries on.
+func TestPatternPairHandlerErrorDoesNotStopAggregation(t *testing.T) {
+	a := text.NewPatternPairAggregator(frames.TextTypeSentence, "")
+	if err := a.AddPattern("note", "<n>", "</n>", text.MatchRemove); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	a.OnPatternMatch("note", func(text.Aggregation) error {
+		calls++
+		return errors.New("boom")
+	})
+	got := a.Aggregate("One <n>a</n>done. Two <n>b</n>done. Three")
+	if calls != 2 {
+		t.Fatalf("handler called %d times, want 2", calls)
+	}
+	if len(got) != 2 || got[0].Text != "One done." || got[1].Text != "Two done." {
+		t.Fatalf("aggregations = %+v, want both sentences", got)
+	}
 }
