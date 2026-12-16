@@ -1234,3 +1234,15 @@ func TestStartupErrorKinds(t *testing.T) {
 		}
 	}
 }
+
+// The deprecated --folder still sets the downloads folder.
+func TestDeprecatedFolderOption(t *testing.T) {
+	fs := flag.NewFlagSet("runner", flag.ContinueOnError)
+	raw := addFlags(fs)
+	if err := fs.Parse([]string{"--folder", "/srv/files"}); err != nil {
+		t.Fatal(err)
+	}
+	if raw.args.DownloadsFolder != "/srv/files" {
+		t.Fatalf("downloads folder = %q", raw.args.DownloadsFolder)
+	}
+}
