@@ -49,7 +49,7 @@ func loadMapping(path string) (map[string]any, error) {
 
 // loadNode parses a YAML file and resolves the !include tags in it. An included
 // file's own includes resolve against its directory, and a file that includes
-// itself is an error.
+// itself is an error. A file that is not valid YAML is a *ScenarioError.
 func loadNode(path string) (*yaml.Node, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // scenario path is operator-supplied
 	if err != nil {
@@ -57,7 +57,7 @@ func loadNode(path string) (*yaml.Node, error) {
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, fmt.Errorf("eval: parse %s: %w", path, err)
+		return nil, invalidf("%s: not valid YAML: %v", path, err)
 	}
 	if err := yamlutil.ResolveIncludes(&doc, filepath.Dir(path)); err != nil {
 		return nil, fmt.Errorf("eval: %s: %w", path, err)

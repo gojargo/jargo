@@ -682,6 +682,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   response carrying the panic as its `"error"`, so the requester learns the
   job failed instead of waiting until it gives up. The panic is still
   reported by the task.
+- `eval.LoadFile` reports a scenario file that is not valid YAML as a
+  `*eval.ScenarioError` saying "not valid YAML", like any other malformed
+  scenario, rather than a plain parse error.
 
 ### Added
 
