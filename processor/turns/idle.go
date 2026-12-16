@@ -32,6 +32,11 @@ type IdleConfig struct {
 	// WaitingCallback fires when the user has waited quietly on background work
 	// (the on_user_waiting event). A nil callback disables waiting detection.
 	WaitingCallback IdleCallback
+	// OnClientConnected also starts the wait for the user when a client
+	// connects, for a conversation that opens on the user's turn, such as a
+	// call with no greeting. A bot that speaks first cancels it, as any bot
+	// speech does.
+	OnClientConnected bool
 }
 
 // UserIdleController detects a conversation that has gone quiet: the user idle,
@@ -58,7 +63,9 @@ type IdleConfig struct {
 // when someone starts speaking again (UserStartedSpeakingFrame or
 // BotStartedSpeakingFrame). Each fires once per start; the bot speaking again,
 // the usual answer to either event, starts it over. A callback that answers with
-// nothing starts it over by hand, with WaitForUser. Background work starting
+// nothing starts it over by hand, with WaitForUser. With
+// IdleConfig.OnClientConnected, a ClientConnectedFrame starts it too, for a
+// conversation that opens on the user's turn. Background work starting
 // while the conversation is already quiet starts the waiting timer, and the last
 // of it finishing hands over to the idle one.
 //
@@ -172,6 +179,11 @@ func (c *UserIdleController) Process(f frames.Frame) {
 	switch f.(type) {
 	case *frames.UserIdleTimeoutUpdateFrame, *frames.UserWaitingTimeoutUpdateFrame:
 		c.processTimeoutUpdate(f)
+	case *frames.ClientConnectedFrame:
+		if c.cfg.OnClientConnected && c.quiet() {
+			c.quietSince = time.Now()
+			c.startAfterBotTurn()
+		}
 	case *frames.BotStoppedSpeakingFrame, *frames.BotStartedSpeakingFrame,
 		*frames.UserStartedSpeakingFrame, *frames.UserStoppedSpeakingFrame,
 		*frames.LLMMarkerResponseFrame:

@@ -790,6 +790,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   under `smart_turn_audio_log` in the working directory, named for the time and
   the prediction. The audio log is an option rather than an environment
   variable, since library packages read none.
+- `turns.Config.IdleOnClientConnected` (and `turns.IdleConfig.OnClientConnected`)
+  also starts the wait for the user when a client connects, so a user who
+  stays quiet from the start of a conversation that opens on their turn, such
+  as a call with no greeting, is reported idle. A bot that speaks first
+  cancels it. Off by default.
 
 ### Deprecated
 

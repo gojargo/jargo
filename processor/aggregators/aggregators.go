@@ -565,6 +565,7 @@ func newUser(
 	u.idle = turns.NewUserIdleController(turns.IdleConfig{
 		Timeout: cfg.IdleTimeout, Callback: onIdle,
 		WaitingTimeout: cfg.WaitingTimeout, WaitingCallback: onWaiting,
+		OnClientConnected: cfg.IdleOnClientConnected,
 	})
 	u.turn.SetHooks(turns.ControllerHooks{
 		Started:             u.onTurnStarted,

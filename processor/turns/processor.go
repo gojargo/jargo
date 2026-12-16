@@ -102,6 +102,7 @@ func NewUserTurnProcessor(cfg Config) *UserTurnProcessor {
 	p.idle = NewUserIdleController(IdleConfig{
 		Timeout: cfg.IdleTimeout, Callback: onIdle,
 		WaitingTimeout: cfg.WaitingTimeout, WaitingCallback: onWaiting,
+		OnClientConnected: cfg.IdleOnClientConnected,
 	})
 	p.turn.SetHooks(ControllerHooks{
 		Started:             p.onTurnStarted,
