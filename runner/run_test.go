@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -1280,5 +1281,45 @@ func TestRunnerBodyFailureFailsTheSession(t *testing.T) {
 	tr.dialWS(t, "/ws", nil)
 	if body := tr.waitSession(t).Base().Body; body != nil {
 		t.Fatalf("body from an empty file = %s, want none", body)
+	}
+}
+
+// captureRequestHandler records the configuration each WebRTC signaling
+// handler is built with.
+func captureRequestHandler(t *testing.T) *[]rtc.RequestHandlerConfig {
+	t.Helper()
+	var configs []rtc.RequestHandlerConfig
+	saved := newRequestHandler
+	newRequestHandler = func(cfg rtc.RequestHandlerConfig) *rtc.RequestHandler {
+		configs = append(configs, cfg)
+		return saved(cfg)
+	}
+	t.Cleanup(func() { newRequestHandler = saved })
+	return &configs
+}
+
+// The bot's peer connection gathers host candidates only when nothing is
+// configured.
+func TestSetupWebRTCRoutesGivesHandlerNoICEServersWhenUnconfigured(t *testing.T) {
+	configs := captureRequestHandler(t)
+	newTestRunner(t, &Args{})
+	if len(*configs) != 1 || (*configs)[0].ICEServers != nil {
+		t.Fatalf("handler configs = %+v, want one with no ICE servers", *configs)
+	}
+}
+
+// Configured STUN and TURN servers reach the bot's peer connection.
+func TestSetupWebRTCRoutesPassesConfiguredICEServersToHandler(t *testing.T) {
+	configs := captureRequestHandler(t)
+	newTestRunner(t, &Args{ICEServers: []map[string]any{
+		{"urls": "stun:stun.l.google.com:19302"},
+		{"urls": "turn:turn.example.com:3478", "username": "user", "credential": "secret"},
+	}})
+	want := []webrtc.ICEServer{
+		{URLs: []string{"stun:stun.l.google.com:19302"}},
+		{URLs: []string{"turn:turn.example.com:3478"}, Username: "user", Credential: "secret"},
+	}
+	if len(*configs) != 1 || !reflect.DeepEqual((*configs)[0].ICEServers, want) {
+		t.Fatalf("handler ICE servers = %+v, want %+v", *configs, want)
 	}
 }

@@ -206,9 +206,10 @@ type Args struct {
 	AllowedOrigins []string
 }
 
-// iceServers converts the configured ICE servers for the WebRTC stack.
+// iceServers converts the configured ICE servers for the WebRTC stack, or is
+// nil when none are configured.
 func (a *Args) iceServers() []webrtc.ICEServer {
-	servers := make([]webrtc.ICEServer, 0, len(a.ICEServers))
+	var servers []webrtc.ICEServer
 	for _, s := range a.ICEServers {
 		var server webrtc.ICEServer
 		switch urls := s[keyURLs].(type) {
@@ -496,6 +497,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+// newRequestHandler builds the WebRTC signaling handler. It is a variable so
+// tests can see what it is built with.
+//
+//nolint:gochecknoglobals // swapped by tests
+var newRequestHandler = rtc.NewRequestHandler
+
 // routes builds the server's router on top of mux.
 func (s *server) routes(mux *http.ServeMux) http.Handler {
 	s.setupFrontendRoutes(mux)
@@ -678,7 +685,7 @@ func (s *server) setupWebRTCRoutes(mux *http.ServeMux) {
 	// The configured ICE servers are what the bot's own peer connection gathers
 	// server-reflexive and relay candidates from; without them it offers host
 	// candidates only.
-	s.rtcHandler = rtc.NewRequestHandler(rtc.RequestHandlerConfig{
+	s.rtcHandler = newRequestHandler(rtc.RequestHandlerConfig{
 		ICEServers: s.args.iceServers(),
 		ESP32Mode:  s.args.ESP32,
 		Host:       s.args.Host,
