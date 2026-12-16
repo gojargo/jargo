@@ -103,8 +103,6 @@ func runBot(conn *rtc.Connection) {
 		Params: pipeline.Params{
 			AudioInSampleRate:  inSampleRate,
 			AudioOutSampleRate: opus.SampleRate,
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
 		},
 	})
 

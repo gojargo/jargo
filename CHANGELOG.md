@@ -404,6 +404,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after it and every stop strategy do not see the frame, and the processor
   running the strategies reports the error. A start strategy of your own
   returns a nil error.
+- **Breaking:** the flow manager fills `{{ key }}` placeholders only in a node
+  with the new `flows.NodeConfig.RenderPlaceholders` set. A `flows.Flow` sets
+  it on every node it builds, so configured flows render as before; a node
+  built in code is sent as written, so text a handler builds from caller or
+  LLM input is never read as a placeholder (which could leak flow state into
+  the prompt). Set `RenderPlaceholders: true` on a hand-built node that relies
+  on placeholders. Each entry also works on a copy of the node's task messages
+  and actions, so the context and the deferred post-actions never hold the
+  application's own slices.
+- `pipelinetest.DefaultStartTimeout` is 5 s (was 1 s), enough for a slow
+  start on a busy machine.
+- The telephony serializers (Twilio, Telnyx, Plivo, Exotel, Vonage, Jambonz,
+  Genesys) send only output audio. The WebSocket output hands them every
+  frame it writes, so input audio that reached the output was sent to the
+  call as well. The protobuf serializer no longer warns about a frame it does
+  not send.
+- **Breaking:** `wsserver.Serializer.Deserialize` and
+  `wsserver.MessageDeserializer.DeserializeMessage` return the frames a
+  message carries, `[]frames.Frame`, in order and empty when it carries none,
+  instead of a single frame, so one message can become several frames. The
+  WebSocket server and client push each one in order. `wsserver.OneFrame`
+  wraps a call that yields at most one frame:
+  `return wsserver.OneFrame(s.deserializeMedia(message))`.
+- **Breaking:** `pipeline.Params.EnableMetrics` and `EnableUsageMetrics` are
+  now `*bool` and default to on, so pipelines report time-to-first-byte,
+  processing and usage metrics (LLM tokens, TTS characters) without opting
+  in, and `MetricsFrame`s flow through them. Pass `new(false)` for the
+  previous behaviour, and read the resolved values with
+  `Params.MetricsEnabled` and `Params.UsageMetricsEnabled`.
+  `pipelinetest.RunTest` keeps both off when it is given no pipeline params,
+  and the examples no longer turn them on.
+- The WebRTC camera receiver now holds 512 packets while it assembles a
+  frame, as the screen share's already did, so a large camera keyframe is no
+  longer dropped.
 
 ### Fixed
 
@@ -648,6 +682,59 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not forwarded. In speech-to-speech mode the deferred write logs it as its task
   failing, and the write at the end of a response returns it from the assistant
   aggregator.
+- `aggregators.Gated` lets `EndFrame` and `StopFrame` through a closed gate,
+  so the processors behind it hear the pipeline end or stop. Frames still held
+  when the pipeline ends are dropped; a stop keeps them for the gate's next
+  opening.
+- The assistant aggregator no longer drops the LLM run a tool result or an
+  appended message held for the bot to stop speaking when the assistant turn
+  closes first, as it does when the TTS holds the reply's end behind its
+  audio, or when a `TTSSpeakFrame` turn is committed. Only an upstream context
+  push, a response starting, or an interruption settles a held or owed run;
+  the downstream push that records a finished turn leaves it in place. An
+  interruption now also drops an owed run, since the user's new turn brings
+  its own.
+- A failed node transition no longer drops the deferred post-actions of the
+  node the flow stays on: they are set aside while the new node is set up and
+  scheduled again if setup fails before the new node takes over (unless a
+  pre-action moved the flow on meanwhile).
+- `pipeline.EventIdleTimeout` no longer fires again while a handler from an
+  earlier firing is still running, so a slow handler (one that says goodbye
+  before ending the call, say) is not run several times over.
+- A worker's job handler that panics now answers the job with a `JobError`
+  response carrying the panic as its `"error"`, so the requester learns the
+  job failed instead of waiting until it gives up. The panic is still
+  reported by the task.
+- `eval.LoadFile` reports a scenario file that is not valid YAML as a
+  `*eval.ScenarioError` saying "not valid YAML", like any other malformed
+  scenario, rather than a plain parse error.
+- Every frame can cross a bus that leaves the process. 21 frame types were
+  missing from `bus.Types`, among them `InputImageRawFrame`,
+  `OutputImageRawFrame`, `UserImageRawFrame`, `URLImageRawFrame`,
+  `SpriteFrame`, `UserTurnIdleFrame`, `UserTurnResponseCancelFrame` and the
+  background work frames, so a bridged worker refused them on arrival.
+- The output transport writes and passes on a `HeartbeatFrame` right away,
+  like a system frame, instead of queueing it behind the audio still to play,
+  so heartbeats measure the pipeline's progress rather than playout.
+- WebSocket services hold back a refused connection instead of retrying it on
+  every request (for example on a 429 at the account's concurrency limit).
+  The second attempt is made at once, so a one-off failure costs nothing;
+  later ones wait out the reconnect backoff, and an attempt made meanwhile
+  fails with `wsservice.ErrConnectDeferred` without contacting the provider.
+  A `Retry-After` is honoured up to 30 s, also before the receive loop
+  reconnects. After four failures in a row the service reports a permanent
+  error, becomes unusable so a `ServiceSwitcher` can move on, and stops
+  connecting until it is made usable again. TTS dials through the base, and
+  STT and LLM services dial under a context carrying the base's gate
+  (`wsservice.WithConnectGate`). Plivo and HeyGen TTS use it in place of
+  their own `Retry-After` handling, and check `ConnectHeldBack` to skip a
+  text's handshake quietly.
+- Word tracking no longer takes a comparison for markup. A `<` opens a tag
+  only when a letter, `/`, `!` or `?` follows it, or when it starts a single
+  digit- or `#`-led word such as `<500.0>`, `<400ms>` or `<#0.5#>`. In
+  "Is 3 < 5 and 7 > 2?" or "a <= b" the signs are text, so the spoken words
+  and the LLM text they map to no longer skip past them. The rule is decided
+  in one place for every helper in `text/align`.
 
 ### Added
 
@@ -778,6 +865,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   under `smart_turn_audio_log` in the working directory, named for the time and
   the prediction. The audio log is an option rather than an environment
   variable, since library packages read none.
+- `turns.Config.IdleOnClientConnected` (and `turns.IdleConfig.OnClientConnected`)
+  also starts the wait for the user when a client connects, so a user who
+  stays quiet from the start of a conversation that opens on their turn, such
+  as a call with no greeting, is reported idle. A bot that speaks first
+  cancels it. Off by default.
+- `event.Registry.SkipIfRunning` has a call of an asynchronous event skipped
+  while a handler from an earlier call is still running.
+- `pipeline.WithRetryOnFailover` for `NewLLMSwitcher`: when the active LLM
+  fails a request before it produced text, audio or a tool call, the request
+  is sent again to the LLM the switcher fails over to, once the failed LLM is
+  done with it. An interruption, another switch or a speculative inference
+  drops the retry.
+- `transport.Params.AudioOutSkipPacing` sends audio as soon as it is
+  produced instead of at the speed it plays, for peers that buffer audio and
+  need to be kept ahead of realtime. The WebSocket server and client
+  transports support it. It can't be combined with a mixer: `Validate`
+  rejects it.
+- `bus.BridgeConfig`'s `Bus` and `WorkerName` are now optional. Without them,
+  the bridge uses the bus and name of the worker running its pipeline, so it
+  can be built before the worker is added to a runner.
 
 ### Deprecated
 

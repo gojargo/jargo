@@ -43,7 +43,9 @@ func TestTheUserAggregatorSetsUpAndCleansUpItsMuteStrategies(t *testing.T) {
 		mute := &lifecycleMute{}
 		pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithMuteStrategies(mute))
 
-		task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		done := make(chan error, 1)
 		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 		task.StopWhenDone()

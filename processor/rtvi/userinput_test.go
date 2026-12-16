@@ -42,6 +42,7 @@ func sendTextPushes(t *testing.T, msg *frames.InputTransportMessageFrame, want i
 	rec := &pushedBy{source: proc}
 	off := false
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+		Params:     pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		EnableRTVI: &off,
 		Observers:  []processor.Observer{rec},
 	})

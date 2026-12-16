@@ -134,8 +134,8 @@ func alnumOnly(text string) string {
 func hasAlnum(text string) bool { return alnumOnly(text) != "" }
 
 // advanceByChars returns the rune position in runes after advancing past n
-// characters from startPos. Tags (<...>) are crossed without counting against
-// the budget, so the returned span includes any tag met on the way. Everything
+// characters from startPos. Tags (as markupEnd defines them) are crossed
+// without counting against the budget, so the returned span includes any tag met on the way. Everything
 // else counts, punctuation and spaces included.
 //
 // It keeps a cursor in step with one walking the same content written without
@@ -146,12 +146,8 @@ func advanceByChars(runes []rune, startPos, n int) int {
 	pos := startPos
 	count := 0
 	for pos < len(runes) && count < n {
-		if runes[pos] == '<' {
-			if end := indexRune(runes, '>', pos); end != -1 {
-				pos = end + 1
-			} else {
-				pos++
-			}
+		if end := markupEnd(runes, pos, false); end != -1 {
+			pos = end
 			continue
 		}
 		count++
@@ -161,8 +157,8 @@ func advanceByChars(runes []rune, startPos, n int) int {
 }
 
 // advanceByAlnums returns the rune position in runes after advancing past n
-// alphanumeric characters from startPos. Tags (<...>) are skipped entirely and
-// do not count against the budget, so the returned span includes the full tag.
+// alphanumeric characters from startPos. Tags (as markupEnd defines them) are
+// skipped entirely and do not count against the budget, so the returned span includes the full tag.
 // After the n alnum characters, it advances further past any immediately
 // following punctuation or tags (the "," in "questions," or the "</card>." in
 // "4111</card>."), stopping before the next space or alnum char.
@@ -170,14 +166,11 @@ func advanceByAlnums(runes []rune, startPos, n int) int {
 	pos := startPos
 	count := 0
 	for pos < len(runes) && count < n {
+		if end := markupEnd(runes, pos, false); end != -1 {
+			pos = end
+			continue
+		}
 		switch {
-		case runes[pos] == '<':
-			end := indexRune(runes, '>', pos)
-			if end != -1 {
-				pos = end + 1
-			} else {
-				pos++
-			}
 		case isAlnum(runes[pos]):
 			count++
 			pos++
@@ -186,14 +179,18 @@ func advanceByAlnums(runes []rune, startPos, n int) int {
 		}
 	}
 	for pos < len(runes) {
-		if runes[pos] == '<' {
+		end := markupEnd(runes, pos, false)
+		if end == -1 && markupEnd(runes, pos, true) != -1 {
+			// A tag not closed yet is left for the next word.
+			break
+		}
+		if end != -1 {
 			// A tag goes with the word it touches, so with none consumed it is
 			// left for the next word.
-			end := indexRune(runes, '>', pos)
-			if end == -1 || count == 0 {
+			if count == 0 {
 				break
 			}
-			pos = end + 1
+			pos = end
 			continue
 		}
 		if isAlnum(runes[pos]) || unicode.IsSpace(runes[pos]) {
@@ -202,14 +199,4 @@ func advanceByAlnums(runes []rune, startPos, n int) int {
 		pos++
 	}
 	return pos
-}
-
-// indexRune returns the index of the first r in runes at or after from, or -1.
-func indexRune(runes []rune, r rune, from int) int {
-	for i := from; i < len(runes); i++ {
-		if runes[i] == r {
-			return i
-		}
-	}
-	return -1
 }

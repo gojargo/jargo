@@ -627,7 +627,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 	switch fr := f.(type) {
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case *frames.InterruptionFrame:
 		s.codec.ResetOut()
@@ -682,9 +682,9 @@ func (s *Serializer) media(a *frames.AudioRawData) ([]wsserver.Message, error) {
 // Audio becomes mono input audio at the pipeline's rate, from the external
 // channel alone when the session is stereo. It is dropped while the session is
 // closed or paused.
-func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+func (s *Serializer) DeserializeMessage(m wsserver.Message) ([]frames.Frame, error) {
 	if m.Binary {
-		return s.deserializeAudio(m.Data)
+		return wsserver.OneFrame(s.deserializeAudio(m.Data))
 	}
 	return s.Deserialize(m.Data)
 }
@@ -700,17 +700,17 @@ func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error
 // logged. Each raises its event. A message that is not JSON is logged and
 // yields no frame. It fails with ErrMalformedMessage on a message whose fields
 // are not the shape Genesys sends.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	parsed, err := decode(data)
 	if err != nil {
 		slog.Error("genesys: failed to parse AudioHook message", "err", err)
-		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
+		return nil, nil //nolint:nilerr // not a message, no frame
 	}
 	message, ok := parsed.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%w: not a JSON object: %s", ErrMalformedMessage, data)
 	}
-	return s.handleControlMessage(message)
+	return wsserver.OneFrame(s.handleControlMessage(message))
 }
 
 // deserializeAudio converts a binary message, which is the call's audio, to an

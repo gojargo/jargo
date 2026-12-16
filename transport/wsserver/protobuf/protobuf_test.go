@@ -3,10 +3,12 @@ package protobuf_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/protobuf"
@@ -29,7 +31,7 @@ func roundtrip(t *testing.T, s *protobuf.Serializer, f frames.Frame) frames.Fram
 	if !msg.Binary {
 		t.Errorf("Serialize(%T) produced a text message; the encoding is binary", f)
 	}
-	got, err := s.Deserialize(msg.Data)
+	got, err := wstest.OnlyFrame(s.Deserialize(msg.Data))
 	if err != nil {
 		t.Fatalf("Deserialize(%T): %v", f, err)
 	}
@@ -192,7 +194,7 @@ func TestUnsentFramesProduceNothing(t *testing.T) {
 // client speaking a format this one does not know would send.
 func TestAnEmptyPayloadDecodesToNothing(t *testing.T) {
 	t.Parallel()
-	if f, err := protobuf.New().Deserialize([]byte{}); f != nil || err != nil {
+	if f, err := wstest.OnlyFrame(protobuf.New().Deserialize([]byte{})); f != nil || err != nil {
 		t.Errorf("Deserialize(empty) = %v, %v; want nothing", f, err)
 	}
 }
@@ -205,7 +207,7 @@ func TestMalformedMessageDoesNotPreventNextFrame(t *testing.T) {
 	t.Parallel()
 	s := protobuf.New()
 	for _, data := range [][]byte{{0x80}, {0x0a, 0x05, 'x'}, {0x00}} {
-		if f, err := s.Deserialize(data); f != nil || err != nil {
+		if f, err := wstest.OnlyFrame(s.Deserialize(data)); f != nil || err != nil {
 			t.Errorf("Deserialize(%x) = %v, %v; want nothing", data, f, err)
 		}
 
@@ -223,7 +225,7 @@ func decode(t *testing.T, in *framepb.Frame) frames.Frame {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	f, err := protobuf.New().Deserialize(data)
+	f, err := wstest.OnlyFrame(protobuf.New().Deserialize(data))
 	if err != nil {
 		t.Fatalf("Deserialize: %v", err)
 	}
@@ -289,7 +291,7 @@ func TestAMessageWhoseDataIsNotJSONDecodesToNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Marshal: %v", err)
 		}
-		if f, err := s.Deserialize(wire); f != nil || err != nil {
+		if f, err := wstest.OnlyFrame(s.Deserialize(wire)); f != nil || err != nil {
 			t.Errorf("Deserialize(%q) = %v, %v; want nothing", data, f, err)
 		}
 	}
@@ -305,5 +307,26 @@ func TestAMessageKeepsTheJSONItArrivedIn(t *testing.T) {
 	}
 	if string(mf.Message) != data {
 		t.Errorf("Message = %q, want %q", mf.Message, data)
+	}
+}
+
+// The output hands every frame it writes to the serializer, so a frame it does
+// not send is skipped without a word. Not parallel: it swaps the default
+// logger.
+func TestFramesItDoesNotSerializeAreSkippedQuietly(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	s := protobuf.New()
+	for _, f := range []frames.Frame{frames.NewBotStartedSpeakingFrame(), frames.NewLLMTextFrame("hello")} {
+		payloads, err := s.Serialize(f)
+		if err != nil || len(payloads) != 0 {
+			t.Errorf("Serialize(%s) = %d payloads, %v; want none", f.Name(), len(payloads), err)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Errorf("logged %q, want nothing", logs.String())
 	}
 }

@@ -68,7 +68,8 @@ func runScriptedWith(
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics:           true,
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
 			ReportOnlyInitialTTFB:   onlyInitialTTFB,
 			SendInitialEmptyMetrics: &noInitial,
 		},

@@ -301,6 +301,12 @@ type NodeConfig struct {
 	// Parent is, for a node of a subflow, the name of the node that runs the
 	// subflow. A Flow sets it.
 	Parent string
+	// RenderPlaceholders fills the {{ key }} placeholders in the node's prompts
+	// from the flow manager's state each time the node is entered. It is off by
+	// default; a Flow sets it on every node it builds. Leave it off for a node
+	// whose prompt text includes caller or LLM input, which would otherwise be
+	// read as placeholders.
+	RenderPlaceholders bool
 }
 
 // NodeEntered is where a flow has just arrived, as passed to the handlers of

@@ -253,7 +253,11 @@ func TestDisconnectReportsTheMetricsInFlight(t *testing.T) {
 	started := make(chan struct{})
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: new(false)},
+		Params: pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: new(false),
+		},
 	})
 	events.On(&worker.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) {
 		close(started)

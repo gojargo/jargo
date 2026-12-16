@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -60,7 +61,7 @@ func TestDeserializeDecodesWithTheOutboundEncoding(t *testing.T) {
 
 	alaw := encodeALaw(t, silence())
 	payload := base64.StdEncoding.EncodeToString(alaw)
-	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+	f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
 	}
@@ -82,12 +83,12 @@ func TestDeserializeStartCarriesNoFrameAndChangesNothing(t *testing.T) {
 
 	start := `{"event":"start","stream_id":"stream-2",` +
 		`"start":{"call_control_id":"cc-2","media_format":{"encoding":"PCMA"}}}`
-	if f, err := s.Deserialize([]byte(start)); f != nil || err != nil {
+	if f, err := wstest.OnlyFrame(s.Deserialize([]byte(start))); f != nil || err != nil {
 		t.Fatalf("deserialize start = %v, %v; want nil, nil", f, err)
 	}
 
 	payload := base64.StdEncoding.EncodeToString([]byte{0x80})
-	f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+	f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 	if err != nil {
 		t.Fatalf("deserialize media: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestUnsupportedEncodingFails(t *testing.T) {
 			t.Errorf("%q: Serialize(audio) = %v, want ErrUnsupportedEncoding", enc, err)
 		}
 		payload := base64.StdEncoding.EncodeToString(make([]byte, 160))
-		_, err = s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+		_, err = wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 		if !errors.Is(err, ErrUnsupportedEncoding) {
 			t.Errorf("%q: Deserialize(media) = %v, want ErrUnsupportedEncoding", enc, err)
 		}
@@ -119,7 +120,7 @@ func TestUnsupportedEncodingFails(t *testing.T) {
 
 func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := pcmu(t).Deserialize([]byte("not json"))
+	f, err := wstest.OnlyFrame(pcmu(t).Deserialize([]byte("not json")))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -127,7 +128,7 @@ func TestMalformedJSONIsIgnoredNotRaised(t *testing.T) {
 
 func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := pcmu(t).Deserialize([]byte(`{"event":"media","media":{}}`))
+	f, err := wstest.OnlyFrame(pcmu(t).Deserialize([]byte(`{"event":"media","media":{}}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -135,7 +136,7 @@ func TestMediaEventMissingPayloadIsIgnoredNotRaised(t *testing.T) {
 
 func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
 	t.Parallel()
-	f, err := pcmu(t).Deserialize([]byte(`{"foo":"bar"}`))
+	f, err := wstest.OnlyFrame(pcmu(t).Deserialize([]byte(`{"foo":"bar"}`)))
 	if f != nil || err != nil {
 		t.Fatalf("Deserialize = %v, %v; want nil, nil", f, err)
 	}
@@ -143,7 +144,7 @@ func TestMessageMissingEventKeyIsIgnoredNotRaised(t *testing.T) {
 
 func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
 	t.Parallel()
-	_, err := pcmu(t).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`))
+	_, err := wstest.OnlyFrame(pcmu(t).Deserialize([]byte(`{"event":"media","media":{"payload":"%%%"}}`)))
 	if !errors.Is(err, ErrMalformedMessage) {
 		t.Fatalf("Deserialize = %v, want ErrMalformedMessage", err)
 	}
@@ -152,7 +153,7 @@ func TestDeserializeFailsOnAPayloadThatIsNotBase64(t *testing.T) {
 func TestDeserializeFailsOnAMessageOfAnotherShape(t *testing.T) {
 	t.Parallel()
 	for _, msg := range []string{`[1]`, `"media"`, `{"event":"media","media":"x"}`, `{"event":"dtmf","dtmf":null}`} {
-		if f, err := pcmu(t).Deserialize([]byte(msg)); !errors.Is(err, ErrMalformedMessage) {
+		if f, err := wstest.OnlyFrame(pcmu(t).Deserialize([]byte(msg))); !errors.Is(err, ErrMalformedMessage) {
 			t.Errorf("Deserialize(%s) = %v, %v; want ErrMalformedMessage", msg, f, err)
 		}
 	}
@@ -278,7 +279,7 @@ func TestConvertsBetweenWireAndPipelineRates(t *testing.T) {
 			payload := base64.StdEncoding.EncodeToString(make([]byte, wireSamples))
 			got := 0
 			for range chunks {
-				f, err := s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`))
+				f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)))
 				if err != nil {
 					t.Fatalf("deserialize media: %v", err)
 				}

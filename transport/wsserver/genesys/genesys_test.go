@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -49,7 +50,7 @@ func binaryMsg(data []byte) wsserver.Message { return wsserver.Message{Data: dat
 
 func deserialize(t *testing.T, s *Serializer, m wsserver.Message) frames.Frame {
 	t.Helper()
-	f, err := s.DeserializeMessage(m)
+	f, err := wstest.OnlyFrame(s.DeserializeMessage(m))
 	if err != nil {
 		t.Fatalf("DeserializeMessage: %v", err)
 	}
@@ -886,7 +887,9 @@ func TestAMessageThatIsNotJSONIsLoggedAndYieldsNoFrame(t *testing.T) {
 
 	var f frames.Frame
 	var err error
-	logs := logged(t, func() { f, err = s.DeserializeMessage(wsserver.Message{Data: []byte("{not json")}) })
+	logs := logged(t, func() {
+		f, err = wstest.OnlyFrame(s.DeserializeMessage(wsserver.Message{Data: []byte("{not json")}))
+	})
 
 	if f != nil || err != nil {
 		t.Errorf("DeserializeMessage = %v, %v; want nil, nil", f, err)
@@ -900,7 +903,9 @@ func TestAMessageThatIsNotAnObjectFails(t *testing.T) {
 	t.Parallel()
 	s := newSerializer(t, Config{})
 
-	if _, err := s.DeserializeMessage(wsserver.Message{Data: []byte(`[1,2]`)}); !errors.Is(err, ErrMalformedMessage) {
+	if _, err := wstest.OnlyFrame(
+		s.DeserializeMessage(wsserver.Message{Data: []byte(`[1,2]`)}),
+	); !errors.Is(err, ErrMalformedMessage) {
 		t.Errorf("err = %v, want ErrMalformedMessage", err)
 	}
 }

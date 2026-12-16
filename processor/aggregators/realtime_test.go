@@ -90,7 +90,9 @@ func runRealtimePair(t *testing.T, opts ...aggregators.Option) (
 	convo := frames.NewLLMContext("system")
 	pair := aggregators.New(convo, opts...)
 	task := pipeline.NewWorker(
-		pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
+		pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, convo, runDone
@@ -263,7 +265,9 @@ func TestExplicitRealtimeModeTranscriptOpensNoTurn(t *testing.T) {
 			default:
 			}
 		})
-		task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.User(), pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		defer func() {
@@ -290,6 +294,7 @@ func runRealtimeAppend(
 	convo = frames.NewLLMContext("")
 	pair := aggregators.New(convo, speechTimeoutTurns(), aggregators.WithRealtimeServiceMode(true))
 	task := pipeline.NewWorker(pipeline.New(build(pair)...), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 	})

@@ -49,6 +49,7 @@ func runParallel(t *testing.T, pp *pipeline.ParallelPipeline, in []frames.Frame)
 	var mu sync.Mutex
 	var got []frames.Frame
 	task := pipeline.NewWorker(pipeline.New(pp), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -184,7 +185,9 @@ func TestParallelLifecycleEndToEnd(t *testing.T) {
 			t.Fatalf("NewParallel: %v", err)
 		}
 
-		task := pipeline.NewWorker(pipeline.New(pp), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pp), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		done := make(chan error, 1)
 		go func() { done <- task.Run(context.Background(), workers.Params{}) }()
 		task.QueueFrame(frames.NewTextFrame("x"))
@@ -303,6 +306,7 @@ func TestParallelBranchGeneratedLifecycleFrameEscapes(t *testing.T) {
 		sawEnd := make(chan struct{})
 		var once sync.Once
 		task := pipeline.NewWorker(pipeline.New(pp), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -436,6 +440,7 @@ func TestParallelHoldsSystemFramesWhileSynchronizing(t *testing.T) {
 		task := pipeline.NewWorker(
 			pipeline.New(newInterruptAfterEnd(150*time.Millisecond), pp),
 			pipeline.WorkerConfig{
+				Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				ReachedDownstreamFilter: pipeline.AnyFrame,
 			},
 		)

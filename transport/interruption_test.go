@@ -122,6 +122,7 @@ func runLogged(t *testing.T, out processor.Processor) (*pipeline.Worker, *frameL
 	t.Helper()
 	log := &frameLog{}
 	task := pipeline.NewWorker(pipeline.New(out), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

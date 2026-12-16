@@ -43,8 +43,9 @@ const (
 // exists and can be offered, each action handler the config names is one. Tool
 // return values are checked at call time against the configured-flow contract:
 // a tool returns TransitionInYAML in its next-node slot and the config decides
-// the next node. {{ key }} placeholders in prompts are left in place; the
-// FlowManager fills them from its state when it enters the node.
+// the next node. {{ key }} placeholders in prompts are left in place and each
+// node is built with RenderPlaceholders set, so the FlowManager fills them from
+// its state when it enters the node.
 //
 // A config's subflows are flattened before anything is built: a subflow's nodes
 // are copied in once for each node that runs it, under the name
@@ -150,6 +151,7 @@ func (f *Flow) buildNode(name string, node *FlowConfigNode) *NodeConfig {
 		RespondImmediately: &respond,
 		RoleMessage:        node.RoleMessage,
 		Metadata:           node.Metadata,
+		RenderPlaceholders: true,
 	}
 	for _, m := range node.TaskMessages {
 		config.TaskMessages = append(config.TaskMessages, frames.Message{Role: frames.Role(m.Role), Text: m.Content})

@@ -23,7 +23,7 @@ func TestContinuousServicesReportTheirTiming(t *testing.T) {
 	started := make(chan struct{})
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableMetrics: true},
+		Params:                  pipeline.Params{EnableUsageMetrics: new(false), EnableMetrics: new(true)},
 	})
 	event.On(&task.Registry, pipeline.EventPipelineStarted, func(context.Context, *frames.StartFrame) { close(started) })
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

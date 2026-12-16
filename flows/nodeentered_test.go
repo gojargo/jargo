@@ -538,9 +538,10 @@ func TestPlaceholdersAreFilledFromStateOnEntry(t *testing.T) {
 	fm, enq := renderManager(t)
 	fm.State().Set("caller", "Ada")
 	greet := &NodeConfig{
-		Name:         "greet",
-		RoleMessage:  "You work for {{ restaurant }}.",
-		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet the {{ caller }}."}},
+		Name:               "greet",
+		RoleMessage:        "You work for {{ restaurant }}.",
+		TaskMessages:       []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet the {{ caller }}."}},
+		RenderPlaceholders: true,
 	}
 	mustInitialize(t, fm, greet)
 
@@ -556,7 +557,7 @@ func TestPlaceholdersAreFilledFromStateOnEntry(t *testing.T) {
 	}
 }
 
-func TestRenderNodeWalksIntoMaps(t *testing.T) {
+func TestPrepareNodeWalksIntoMaps(t *testing.T) {
 	fm, _ := renderManager(t)
 	fm.State().Set("order", map[string]any{"size": "large", "type": "cheese"})
 	ran := false
@@ -573,10 +574,11 @@ func TestRenderNodeWalksIntoMaps(t *testing.T) {
 			{Type: "tts_say", Text: "One {{order.type}} pizza."},
 			{Type: "function", Handler: check},
 		},
+		RenderPlaceholders: true,
 	}
-	rendered, err := fm.renderNode("n", n)
+	rendered, err := fm.prepareNode("n", n)
 	if err != nil {
-		t.Fatalf("renderNode: %v", err)
+		t.Fatalf("prepareNode: %v", err)
 	}
 	if rendered.RoleMessage != "You work for Luigi's." {
 		t.Errorf("role message = %q", rendered.RoleMessage)
@@ -596,10 +598,10 @@ func TestBackslashEscapesAPlaceholder(t *testing.T) {
 	fm, _ := renderManager(t)
 	n := &NodeConfig{TaskMessages: []frames.Message{
 		{Role: frames.RoleDeveloper, Text: `Write \{{ caller }} for {{ caller }}.`},
-	}}
-	rendered, err := fm.renderNode("n", n)
+	}, RenderPlaceholders: true}
+	rendered, err := fm.prepareNode("n", n)
 	if err != nil {
-		t.Fatalf("renderNode: %v", err)
+		t.Fatalf("prepareNode: %v", err)
 	}
 	if got := rendered.TaskMessages[0].Text; got != "Write {{ caller }} for friend." {
 		t.Errorf("task message = %q", got)
@@ -610,8 +612,9 @@ func TestMissingStateKeyFailsOnEntry(t *testing.T) {
 	fm, _ := renderManager(t)
 	fm.State().Delete("caller")
 	greet := &NodeConfig{
-		Name:         "greet",
-		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet the {{ caller }}."}},
+		Name:               "greet",
+		TaskMessages:       []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet the {{ caller }}."}},
+		RenderPlaceholders: true,
 	}
 	err := fm.Initialize(context.Background(), greet)
 	if !errors.Is(err, ErrFlow) {

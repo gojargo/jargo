@@ -383,7 +383,7 @@ func TestCancelDoesNotSendEndOfAudio(t *testing.T) {
 // The audio a transcript covers is reported as usage ahead of the transcript,
 // so the span the transcript closes carries it, and is not reported again.
 func TestEndpointTranscriptReportsUsageBeforeTheTranscript(t *testing.T) {
-	r := runSonioxSTT(t, Config{}, pipeline.Params{EnableUsageMetrics: true})
+	r := runSonioxSTT(t, Config{}, pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(true)})
 	r.task.QueueFrame(frames.NewInputAudioRawFrame(make([]byte, 16000), 16000, 1))
 	select {
 	case <-r.got.audio:

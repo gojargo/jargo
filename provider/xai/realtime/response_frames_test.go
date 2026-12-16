@@ -179,7 +179,10 @@ func TestResponseIsTimedFromTheEndOfTheUsersTurn(t *testing.T) {
 	var ttfb, processing bool
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{AudioInSampleRate: 24000, AudioOutSampleRate: 24000, EnableMetrics: true},
+		Params: pipeline.Params{
+			EnableUsageMetrics: new(false),
+			AudioInSampleRate:  24000, AudioOutSampleRate: 24000, EnableMetrics: new(true),
+		},
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		m, ok := f.(*frames.MetricsFrame)

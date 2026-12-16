@@ -37,7 +37,8 @@ func TTFBReported(t *testing.T, svc processor.Processor) bool {
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics:           true,
+			EnableMetrics:           new(true),
+			EnableUsageMetrics:      new(false),
 			SendInitialEmptyMetrics: &noInitial,
 		},
 	})

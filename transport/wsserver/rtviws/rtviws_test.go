@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/rtviws"
@@ -19,7 +20,7 @@ func TestDeserializeWrapsRTVIMessage(t *testing.T) {
 		Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1",
 	})
 
-	f, err := rtviws.New().Deserialize(raw)
+	f, err := wstest.OnlyFrame(rtviws.New().Deserialize(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestDeserializeCopiesInput(t *testing.T) {
 	raw, _ := json.Marshal(rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady})
 	buf := append([]byte(nil), raw...)
 
-	f, _ := rtviws.New().Deserialize(buf)
+	f, _ := wstest.OnlyFrame(rtviws.New().Deserialize(buf))
 	msg, ok := f.(*frames.InputTransportMessageFrame)
 	if !ok {
 		t.Fatalf("expected *InputTransportMessageFrame, got %T", f)
@@ -60,7 +61,7 @@ func TestDeserializeHandsRawAudioToTheRTVIProcessor(t *testing.T) {
 	pcm := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
 	raw, _ := json.Marshal(rtviws.RawAudio(pcm, 16000, 1))
 
-	f, err := rtviws.New().Deserialize(raw)
+	f, err := wstest.OnlyFrame(rtviws.New().Deserialize(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestDeserializeIgnoresNonRTVI(t *testing.T) {
 	}
 	for name, data := range cases {
 		t.Run(name, func(t *testing.T) {
-			f, err := rtviws.New().Deserialize(data)
+			f, err := wstest.OnlyFrame(rtviws.New().Deserialize(data))
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

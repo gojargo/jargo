@@ -51,8 +51,12 @@ func TestTextIsPassedOnThenGeneratedFrom(t *testing.T) {
 	p := newPainter(false)
 	noInitial := false
 	down, _ := pipelinetest.RunTest(t, p, pipelinetest.Options{
-		PipelineParams: &pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &noInitial},
-		FramesToSend:   []frames.Frame{frames.NewTextFrame("a cup of coffee")},
+		PipelineParams: &pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &noInitial,
+		},
+		FramesToSend: []frames.Frame{frames.NewTextFrame("a cup of coffee")},
 		ExpectedDownFrames: []frames.Frame{
 			&frames.TextFrame{}, &frames.URLImageRawFrame{}, &frames.MetricsFrame{},
 		},

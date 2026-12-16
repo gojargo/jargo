@@ -33,7 +33,11 @@ func usageReports(t *testing.T, body string) []frames.LLMTokenUsage {
 	done := make(chan struct{})
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableUsageMetrics: true, SendInitialEmptyMetrics: &noInitial},
+		Params: pipeline.Params{
+			EnableMetrics:           new(false),
+			EnableUsageMetrics:      new(true),
+			SendInitialEmptyMetrics: &noInitial,
+		},
 	})
 	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		switch f := f.(type) {

@@ -87,8 +87,6 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
 		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
 			// The LLM writes expression tags into its responses, and the TTS
 			// performs them.
 			EnableExpressiveConversation: true,

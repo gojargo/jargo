@@ -57,7 +57,11 @@ func TestAnImageWithAQuestionIsAnalyzed(t *testing.T) {
 	v := newViewer(false)
 	noInitial := false
 	down, _ := pipelinetest.RunTest(t, v, pipelinetest.Options{
-		PipelineParams:     &pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &noInitial},
+		PipelineParams: &pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &noInitial,
+		},
 		FramesToSend:       []frames.Frame{image("What is in the cup?")},
 		ExpectedDownFrames: []frames.Frame{&frames.TextFrame{}, &frames.MetricsFrame{}},
 	})

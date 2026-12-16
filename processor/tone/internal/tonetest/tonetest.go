@@ -18,26 +18,26 @@ import (
 // order (a time.Duration sleeps that long instead), lets it finish, and returns
 // the frames that came out of it downstream and upstream, without the StartFrame
 // and EndFrame.
-func Run(t *testing.T, p processor.Processor, params pipeline.Params, send ...any) (down, up []frames.Frame) {
+func Run(t *testing.T, p processor.Processor, params *pipeline.Params, send ...any) (down, up []frames.Frame) {
 	t.Helper()
 	return run(t, p, params, processor.Downstream, send)
 }
 
 // RunUpstream is Run sending each frame upstream, from the end of the pipeline,
 // as a processor after p would.
-func RunUpstream(t *testing.T, p processor.Processor, params pipeline.Params, send ...any) (down, up []frames.Frame) {
+func RunUpstream(t *testing.T, p processor.Processor, params *pipeline.Params, send ...any) (down, up []frames.Frame) {
 	t.Helper()
 	return run(t, p, params, processor.Upstream, send)
 }
 
 func run(
-	t *testing.T, p processor.Processor, params pipeline.Params, dir processor.Direction, send []any,
+	t *testing.T, p processor.Processor, params *pipeline.Params, dir processor.Direction, send []any,
 ) (down, up []frames.Frame) {
 	t.Helper()
 	var mu sync.Mutex
 	noRTVI := false
 	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
-		Params:                  params,
+		Params:                  paramsOrNoMetrics(params),
 		EnableRTVI:              &noRTVI,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
@@ -86,4 +86,14 @@ func Of[T frames.Frame](fs []frames.Frame) []T {
 		}
 	}
 	return out
+}
+
+// paramsOrNoMetrics is params, or with none given the defaults with metrics and
+// usage metrics off, as pipelinetest does: metrics frames would land among the
+// frames a test checks.
+func paramsOrNoMetrics(params *pipeline.Params) pipeline.Params {
+	if params == nil {
+		return pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}
+	}
+	return *params
 }

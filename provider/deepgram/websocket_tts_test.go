@@ -304,7 +304,7 @@ func TestWebsocketTTSDoesNotReportProcessingMetrics(t *testing.T) {
 	noInitial := false
 
 	down, _ := runAuraPipeline(t, svc,
-		pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &noInitial},
+		pipeline.Params{EnableUsageMetrics: new(false), EnableMetrics: new(true), SendInitialEmptyMetrics: &noInitial},
 		frames.NewLLMFullResponseStartFrame(),
 		frames.NewLLMTextFrame("One. Two."),
 		frames.NewLLMFullResponseEndFrame(),

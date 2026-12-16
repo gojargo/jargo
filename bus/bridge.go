@@ -2,6 +2,8 @@ package bus
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 
@@ -42,10 +44,12 @@ func isPassthroughFrame(f frames.Frame) bool {
 
 // BridgeConfig configures a BridgeProcessor.
 type BridgeConfig struct {
-	// Bus is the bus to exchange frames over. Required.
+	// Bus is the bus to exchange frames over. Nil takes the bus of the worker
+	// running the bridge's pipeline, at setup.
 	Bus *Bus
 	// WorkerName is the owning worker's name, carried as the source of
-	// everything this bridge sends.
+	// everything this bridge sends. Empty takes the name of the worker running
+	// the bridge's pipeline, at setup.
 	WorkerName string
 	// TargetWorker, when set, is the only worker this bridge accepts frames
 	// from.
@@ -66,6 +70,10 @@ type BridgeConfig struct {
 // A frame reaching it is taken off the local pipeline and sent to the bus; a
 // frame arriving from the bus is pushed on locally. Lifecycle frames, urgent
 // transport messages and any excluded types pass straight through instead.
+//
+// Without a Bus or WorkerName, the bridge uses those of the worker running its
+// pipeline, from setup on, so it can be built before the worker is added to a
+// runner.
 type BridgeProcessor struct {
 	*processor.Base
 	cfg BridgeConfig
@@ -78,10 +86,40 @@ func NewBridgeProcessor(cfg BridgeConfig) *BridgeProcessor {
 	return p
 }
 
-// Setup subscribes the bridge to the bus.
+// Static failures of a bridge with no bus or worker name.
+//
+//nolint:gochecknoglobals // sentinel errors
+var (
+	// errBridgeNotSetUp is a frame reaching a bridge that has no bus or worker
+	// name yet.
+	errBridgeNotSetUp = errors.New("received a frame before it was set up")
+	// errBridgeNoBus is a bridge set up with no bus, under a worker with none.
+	errBridgeNoBus = errors.New("no bus: give BridgeConfig.Bus or add the worker to a runner")
+)
+
+// workerOnBus is the part of the worker running its pipeline that a bridge
+// with no bus or worker name of its own reads. A pipeline worker satisfies it.
+type workerOnBus interface {
+	Bus() *Bus
+	Name() string
+}
+
+// Setup subscribes the bridge to the bus, taking the bus and the worker name
+// it was not given from the worker running its pipeline.
 func (p *BridgeProcessor) Setup(ctx context.Context, s processor.Setup) error {
 	if err := p.Base.Setup(ctx, s); err != nil {
 		return err
+	}
+	if w, ok := s.PipelineWorker.(workerOnBus); ok {
+		if p.cfg.Bus == nil {
+			p.cfg.Bus = w.Bus()
+		}
+		if p.cfg.WorkerName == "" {
+			p.cfg.WorkerName = w.Name()
+		}
+	}
+	if p.cfg.Bus == nil {
+		return fmt.Errorf("%s: %w", p.Name(), errBridgeNoBus)
 	}
 	p.cfg.Bus.Subscribe(p)
 	return nil
@@ -89,7 +127,9 @@ func (p *BridgeProcessor) Setup(ctx context.Context, s processor.Setup) error {
 
 // Cleanup unsubscribes the bridge from the bus.
 func (p *BridgeProcessor) Cleanup(ctx context.Context) error {
-	p.cfg.Bus.Unsubscribe(p)
+	if p.cfg.Bus != nil {
+		p.cfg.Bus.Unsubscribe(p)
+	}
 	return p.Base.Cleanup(ctx)
 }
 
@@ -104,6 +144,10 @@ func (p *BridgeProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir 
 		return p.PushFrame(ctx, f, dir)
 	}
 
+	// Both are set by Setup at the latest.
+	if p.cfg.Bus == nil || p.cfg.WorkerName == "" {
+		return fmt.Errorf("%s %w", p.Name(), errBridgeNotSetUp)
+	}
 	m := &FrameMessage{Frame: f, Direction: dir, Bridge: p.cfg.Bridge}
 	m.From = p.cfg.WorkerName
 	p.cfg.Bus.Send(ctx, m)

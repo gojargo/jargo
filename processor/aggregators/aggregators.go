@@ -565,6 +565,7 @@ func newUser(
 	u.idle = turns.NewUserIdleController(turns.IdleConfig{
 		Timeout: cfg.IdleTimeout, Callback: onIdle,
 		WaitingTimeout: cfg.WaitingTimeout, WaitingCallback: onWaiting,
+		OnClientConnected: cfg.IdleOnClientConnected,
 	})
 	u.turn.SetHooks(turns.ControllerHooks{
 		Started:             u.onTurnStarted,
@@ -1467,7 +1468,8 @@ type AssistantAggregator struct {
 	userSpeaking bool
 	botSpeaking  bool
 	// pushOnBotStopped records a deferred re-run, so several results arriving
-	// while the bot speaks are answered by a single inference once it stops.
+	// while the bot speaks are answered by a single inference once it stops. A
+	// response that starts meanwhile settles it, as it does an owed push.
 	pushOnBotStopped bool
 	// contextPushOwed records that a tool result or an appended message asked to
 	// run inference and the push has not happened yet: it was held for results or
@@ -1634,10 +1636,11 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 	case *frames.LLMServiceMetadataFrame:
 		a.noteRealtimeService(fr)
 	case frames.AnyLLMFullResponseStartFrame:
-		// A new response is the run an owed push was waiting for: it reads the
-		// conversation as it stands, so nothing is owed after it.
+		// A new response is the run an owed or deferred push was waiting for: it
+		// reads the conversation as it stands, so nothing is owed after it.
 		a.mu.Lock()
 		a.contextPushOwed = false
+		a.pushOnBotStopped = false
 		a.mu.Unlock()
 		// A realtime service delivers the user's transcript late, sometimes only
 		// once it has begun answering, so the answer starting is what stands in
@@ -2523,13 +2526,17 @@ func isResultOrAppend(f frames.Frame) bool {
 }
 
 // pushContextFrame pushes the current context in dir: upstream it runs
-// generation, downstream it announces the conversation as it now stands. Either
-// way it clears any deferred or owed push, since this one covers it.
+// generation, downstream it announces the conversation as it now stands. Only
+// an upstream push runs the LLM, so only that one clears a deferred or owed
+// push. A downstream one, such as the record of a finished assistant turn,
+// leaves a held or owed run in place.
 func (a *AssistantAggregator) pushContextFrame(ctx context.Context, dir processor.Direction) error {
-	a.mu.Lock()
-	a.pushOnBotStopped = false
-	a.contextPushOwed = false
-	a.mu.Unlock()
+	if dir == processor.Upstream {
+		a.mu.Lock()
+		a.pushOnBotStopped = false
+		a.contextPushOwed = false
+		a.mu.Unlock()
+	}
 	return a.PushFrame(ctx, frames.NewLLMContextFrame(a.context), dir)
 }
 
@@ -2667,13 +2674,10 @@ func (a *AssistantAggregator) commit(ctx context.Context, interrupted bool) erro
 func (a *AssistantAggregator) pushAggregation(ctx context.Context) (string, error) {
 	said := a.addAggregationToContext()
 	if said == "" {
-		// Nothing was written and nothing is pushed, so a run a tool result
-		// deferred or owes is kept for whatever releases it.
 		return "", nil
 	}
 
-	// This covers whatever a tool result deferred or owes, so that run is
-	// dropped rather than repeated behind it.
+	// A run a tool result deferred or owes is kept for whatever releases it.
 	if err := a.pushContextFrame(ctx, processor.Downstream); err != nil {
 		return said, err
 	}
@@ -2848,8 +2852,10 @@ func (a *AssistantAggregator) handleInterruptions(ctx context.Context) error {
 	a.mu.Lock()
 	// The output transport sends a BotStoppedSpeakingFrame right after the
 	// interruption, and it is handled before the turn closes. Drop the context
-	// push waiting for it: it belongs to the canceled response.
+	// push waiting for it: it belongs to the canceled response. An owed push
+	// goes with it: the user's new turn brings a run of its own.
 	a.pushOnBotStopped = false
+	a.contextPushOwed = false
 	open := a.turnStartedAt != ""
 	if open {
 		a.turnInterrupted = true
@@ -2888,14 +2894,13 @@ func (a *AssistantAggregator) handleAssistantTurnInterrupted(ctx context.Context
 	return err
 }
 
-// reset drops what the turn has gathered and not written, the thought being
-// collected, and any run a tool result or an appended message deferred or owes.
+// reset drops what the turn has gathered and not written, and the thought being
+// collected. A run a tool result or an appended message deferred or owes is
+// kept: a response starting, an upstream push or an interruption settles it.
 func (a *AssistantAggregator) reset() {
 	a.mu.Lock()
 	a.aggregation = nil
 	a.resetThought()
-	a.pushOnBotStopped = false
-	a.contextPushOwed = false
 	a.mu.Unlock()
 }
 

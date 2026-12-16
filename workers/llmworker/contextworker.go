@@ -29,7 +29,7 @@ type ContextConfig struct {
 	// AggregatorOptions configure the aggregator pair the worker builds.
 	AggregatorOptions []aggregators.Option
 	// Params are the pipeline's parameters, used as given; nil takes
-	// WorkerConfig.Params with metrics and usage metrics on. See Config.Params.
+	// WorkerConfig.Params. See Config.Params.
 	Params *pipeline.Params
 	// WorkerConfig is the rest of the pipeline worker's configuration.
 	WorkerConfig pipeline.WorkerConfig

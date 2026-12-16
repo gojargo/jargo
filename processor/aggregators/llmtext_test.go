@@ -236,6 +236,7 @@ func runLLMText(
 		errors     []*frames.ErrorFrame
 	)
 	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
 	})
@@ -474,6 +475,7 @@ func TestLLMTextSpeechToSpeechReplyEndsWithItsLastSentence(t *testing.T) {
 		proc := rtvi.NewProcessor()
 		out := newMessageOutput()
 		task := pipeline.NewWorker(pipeline.New(proc, aggregators.NewLLMText("LLMText"), out), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{rtvi.NewObserver(proc)},
 		})
 		runDone := make(chan error, 1)

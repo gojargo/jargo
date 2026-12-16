@@ -160,7 +160,8 @@ func TestTaskSendsInitialEmptyMetrics(t *testing.T) {
 		task := pipeline.NewWorker(p, pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableMetrics: true,
+				EnableUsageMetrics: new(false),
+				EnableMetrics:      new(true),
 			},
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -222,8 +223,12 @@ func TestTaskSendsInitialEmptyMetrics(t *testing.T) {
 func TestTaskSkipsInitialEmptyMetrics(t *testing.T) {
 	off := false
 	cases := map[string]pipeline.WorkerConfig{
-		"metrics disabled":        {},
-		"initial metrics refused": {Params: pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &off}},
+		"metrics disabled": {Params: pipeline.Params{EnableUsageMetrics: new(false), EnableMetrics: new(false)}},
+		"initial metrics refused": {Params: pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &off,
+		}},
 	}
 
 	for name, params := range cases {

@@ -142,7 +142,9 @@ func TestHeldMarkerJoinsTheReplyButNotTheTranscript(t *testing.T) {
 				mu.Unlock()
 			})
 
-		task := pipeline.NewWorker(pipeline.New(assistant), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(assistant), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 		defer func() {

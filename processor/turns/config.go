@@ -39,6 +39,11 @@ type Config struct {
 	// OnWaiting fires, beside the on_user_waiting event, when the user has
 	// waited quietly on background work.
 	OnWaiting IdleCallback
+	// IdleOnClientConnected also starts the wait for the user when a client
+	// connects, so a user who stays quiet from the start of a conversation that
+	// opens on their turn, such as a call with no greeting, is reported idle. A
+	// bot that speaks first cancels it.
+	IdleOnClientConnected bool
 	// MuteStrategies suppress user input while engaged (e.g. while the bot
 	// speaks or a tool call runs). They are OR-reduced; empty means never mute.
 	MuteStrategies []MuteStrategy

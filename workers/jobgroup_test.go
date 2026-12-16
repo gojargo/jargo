@@ -1214,3 +1214,33 @@ func TestJobGroupClosedWhenItsRequestIsCanceledWhileSending(t *testing.T) {
 		t.Errorf("%d groups left open, want none", len(got))
 	}
 }
+
+var errHandlerBug = errors.New("handler bug")
+
+// A job handler that fails answers the requester with a JobError carrying the
+// failure, rather than leaving it waiting.
+func TestJobHandlerPanicPropagatesError(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+
+	parent := newStubWorker("parent")
+	env.setup(parent)
+	env.setup(newHandlerWorker("worker", func(w *handlerWorker) {
+		w.HandleJob("work", workers.JobOptions{}, func(context.Context, *bus.JobRequestMessage) {
+			panic(errHandlerBug) //nolint:forbidigo // the failure under test
+		})
+	}))
+
+	ctx, cancel := context.WithTimeout(env.ctx, 2*time.Second)
+	defer cancel()
+	job, err := parent.Job(ctx, "worker", jobcontext.Request{Name: "work"}, nil)
+	if !errors.Is(err, jobcontext.ErrJob) {
+		t.Fatalf("error = %v, want an ErrJob", err)
+	}
+	if !strings.Contains(err.Error(), "worker 'worker' errored") {
+		t.Errorf("error = %q, want it to say the worker errored", err)
+	}
+	if got, want := job.Response(), (map[string]any{"error": "handler bug"}); !reflect.DeepEqual(got, want) {
+		t.Errorf("response = %v, want %v", got, want)
+	}
+}

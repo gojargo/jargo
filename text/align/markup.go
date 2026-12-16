@@ -1,34 +1,135 @@
 package align
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 )
 
-// Two notions of "what is markup" live in this file, and they differ on a single
-// point: a '<' with no later '>'.
+// What counts as a tag is decided in one place, markupEnd, by the character
+// right after the '<': a tag opens with a letter, '/', '!' or '?' (<break/>,
+// </spell>, <!-- -->), or is a single digit- or '#'-led word such as Rime's
+// <500.0>, <400ms> or MiniMax's <#0.5#>. Any other '<' is content, so
+// comparisons like "3 < 5 and 7 > 2" or "a <= b" are left alone.
+//
+// Two views of markup are built on that rule, and they differ on a single
+// point: a '<' that could open a tag but has no '>' yet.
 //
 //   - stripMarkup treats it as an open tag and swallows the rest of the string.
 //     That is correct for a fragment that may have been cut mid-tag, such as a
 //     single token from a word-timestamp stream.
 //   - stripCompleteMarkup treats it as content. That is correct for a complete
-//     text, where a lone '<' is real ("5 < 10", "<3").
+//     text, where an unclosed '<' is real ("<3").
 //
-// Every markup decision in the word-timestamp path routes through one of the
-// two, so the callers cannot disagree about which characters are a tag.
+// Every markup decision in the word-timestamp path routes through these, so
+// the callers cannot disagree about which characters are a tag.
 
-// markupRE matches a well-formed markup tag. It is the definition of markup for
-// a static text, shared by stripCompleteMarkup and splitMarkupRuns so the two
-// cannot disagree about which characters a segment split may treat as a tag.
+// llmMarkupMask fills a span the caller has marked as markup, for text no one
+// reads. A run of it counts as a tag in markupEnd, and so is crossed for free
+// by advanceByChars and advanceByAlnums.
+const llmMarkupMask = '\x00'
+
+// markupEnd returns the rune position just past the tag that starts at pos in
+// runes, or -1 when no tag starts there. It is the single definition of a tag
+// in the word-timestamp path (see above); a run of llmMarkupMask also counts as
+// one.
 //
-//nolint:gochecknoglobals // compiled once, read-only
-var markupRE = regexp.MustCompile(`<[^>]+>`)
+// fragment says whether runes may end mid-tag. If so, a '<' that could still
+// open a tag but has no '>' runs to the end of runes.
+func markupEnd(runes []rune, pos int, fragment bool) int {
+	if pos >= len(runes) {
+		return -1
+	}
+	if runes[pos] == llmMarkupMask {
+		end := pos
+		for end < len(runes) && runes[end] == llmMarkupMask {
+			end++
+		}
+		return end
+	}
+	return tagEnd(runes, pos, fragment)
+}
 
-// stripCompleteMarkup removes well-formed <...> tags from a complete text. A
-// lone '<' with no later '>' is left in place as real content.
+// tagEnd is markupEnd for a tag written with '<', which is all a complete text
+// holds.
+func tagEnd(runes []rune, pos int, fragment bool) int {
+	if pos >= len(runes) || runes[pos] != '<' {
+		return -1
+	}
+	if pos+1 == len(runes) {
+		// A '<' at the end of a fragment could still open a tag.
+		if fragment {
+			return len(runes)
+		}
+		return -1
+	}
+	// A digit- or '#'-led tag is a single word: a space ends it as no tag.
+	var oneWord bool
+	switch first := runes[pos+1]; {
+	case first < unicode.MaxASCII && unicode.IsLetter(first), first == '/', first == '!', first == '?':
+	case unicode.IsDigit(first), first == '#':
+		oneWord = true
+	default:
+		return -1
+	}
+	for i := pos + 2; i < len(runes); i++ {
+		switch {
+		case runes[i] == '>':
+			return i + 1
+		case oneWord && unicode.IsSpace(runes[i]):
+			return -1
+		}
+	}
+	if fragment {
+		return len(runes)
+	}
+	return -1
+}
+
+// hasMarkup reports whether text holds a tag, or a '<' that could still open
+// one.
+func hasMarkup(text string) bool {
+	runes := []rune(text)
+	for i := range runes {
+		if markupEnd(runes, i, true) != -1 {
+			return true
+		}
+	}
+	return false
+}
+
+// completeTagSpans returns the [start, end) rune spans of every complete tag in
+// runes, as tagEnd defines them.
+func completeTagSpans(runes []rune) [][2]int {
+	var spans [][2]int
+	for i := 0; i < len(runes); {
+		if end := tagEnd(runes, i, false); end != -1 {
+			spans = append(spans, [2]int{i, end})
+			i = end
+			continue
+		}
+		i++
+	}
+	return spans
+}
+
+// stripCompleteMarkup removes well-formed <...> tags from a complete text.
+// Unlike stripMarkup, a '<' with no later '>' is left in place as real content
+// rather than swallowing the rest of text, since a static text cannot be cut
+// mid-tag.
 func stripCompleteMarkup(text string) string {
-	return markupRE.ReplaceAllString(text, "")
+	runes := []rune(text)
+	spans := completeTagSpans(runes)
+	if spans == nil {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, sp := range spans {
+		b.WriteString(string(runes[last:sp[0]]))
+		last = sp[1]
+	}
+	b.WriteString(string(runes[last:]))
+	return b.String()
 }
 
 // LLMMarkup finds the tags only an LLM's text carries, beyond <...> markup, such
@@ -74,29 +175,27 @@ func stripLLMMarkup(text string, llmMarkup LLMMarkup) string {
 	return b.String()
 }
 
-// iterCleanChars returns the rune indices of runes that lie outside markup.
-// Markup is anything between '<' and '>'; an unclosed '<' swallows the rest of
-// the string, matching how a streamed word-timestamp token can arrive mid-tag.
+// iterCleanChars returns the rune indices of runes that lie outside markup. It
+// is the fragment-tolerant view of markup shared by stripMarkup and
+// rawLenForCleanChars, so the two cannot disagree. A tag still open at the end
+// of runes swallows the rest of it, matching how a streamed word-timestamp
+// token can arrive mid-tag.
 func iterCleanChars(runes []rune) []int {
 	out := make([]int, 0, len(runes))
-	inTag := false
-	for i, r := range runes {
-		switch {
-		case inTag:
-			if r == '>' {
-				inTag = false
-			}
-		case r == '<':
-			inTag = true
-		default:
-			out = append(out, i)
+	for pos := 0; pos < len(runes); {
+		if end := markupEnd(runes, pos, true); end != -1 {
+			pos = end
+			continue
 		}
+		out = append(out, pos)
+		pos++
 	}
 	return out
 }
 
-// stripMarkup removes markup from a possibly-truncated word-timestamp fragment.
-// An unclosed '<' swallows the rest of text.
+// stripMarkup removes markup from a possibly-truncated word-timestamp fragment:
+// every tag markupEnd recognizes, keeping the text outside them. A tag still
+// open at the end swallows the rest of text.
 func stripMarkup(text string) string {
 	runes := []rune(text)
 	idx := iterCleanChars(runes)
@@ -129,8 +228,8 @@ func rawLenForCleanChars(text string, n int) int {
 }
 
 // splitMarkupRuns splits text into alternating runs of tagged and untagged
-// words. A word counts as tagged when it overlaps a complete <...> pair; a lone
-// '<' is content, not the start of a tag. Consecutive words with the same
+// words. A word counts as tagged when it overlaps a complete tag; a lone '<' is
+// content, not the start of a tag (see stripCompleteMarkup). Consecutive words with the same
 // classification form one run, so whitespace inside a tag such as
 // <phoneme alphabet="ipa"> never splits the words it spans across runs.
 //
@@ -179,29 +278,11 @@ func splitMarkupRuns(text string) []string {
 	return runs
 }
 
-// markupRuneSpans returns the [start, end) rune spans of every well-formed tag
-// in text. It reads them off markupRE, the same expression stripCompleteMarkup
-// uses, so a segment split can never treat as a tag something the strip would
-// leave in place.
+// markupRuneSpans returns the [start, end) rune spans of every complete tag in
+// text, the same tags stripCompleteMarkup removes, so a segment split can never
+// treat as a tag something the strip would leave in place.
 func markupRuneSpans(text string) [][2]int {
-	byteSpans := markupRE.FindAllStringIndex(text, -1)
-	if byteSpans == nil {
-		return nil
-	}
-	// Walk the string once, recording the rune index each byte offset falls on.
-	runeAt := make(map[int]int, len(byteSpans)*2)
-	n := 0
-	for b := range text {
-		runeAt[b] = n
-		n++
-	}
-	runeAt[len(text)] = n
-
-	spans := make([][2]int, 0, len(byteSpans))
-	for _, bs := range byteSpans {
-		spans = append(spans, [2]int{runeAt[bs[0]], runeAt[bs[1]]})
-	}
-	return spans
+	return completeTagSpans([]rune(text))
 }
 
 // tokenizeWS splits text on runs of whitespace, keeping the separators, so

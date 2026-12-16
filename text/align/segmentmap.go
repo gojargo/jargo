@@ -140,9 +140,9 @@ type TextSegmentMap struct {
 	ttsRunes  []rune
 	origRunes []rune
 	llmRunes  []rune
-	// llmScan is the LLM text as its cursors read it: the extra tags blanked to
-	// <...> of the same length, so positions in it are positions in the LLM
-	// text. A tag takes the space after it, as the service's markup for it
+	// llmScan is the LLM text as its cursors read it: the extra tags masked out
+	// with llmMarkupMask, which the cursors cross as markup, at the same length,
+	// so positions in it are positions in the LLM text. A tag takes the space after it, as the service's markup for it
 	// does, so the cursor never counts a space the spoken words didn't cross.
 	llmScan  []rune
 	segments []textSegment
@@ -190,7 +190,8 @@ func NewTextSegmentMapWithMarkup(ttsText, originalText, llmText string, llmMarku
 }
 
 // blankLLMMarkup is the LLM text with each tag llmMarkup finds, and the spaces
-// and tabs after it, blanked to <...> of the same length in runes.
+// and tabs after it, masked out with llmMarkupMask, which the cursors cross as
+// markup, at the same length in runes.
 func blankLLMMarkup(llmText string, llmMarkup LLMMarkup) []rune {
 	scan := []rune(llmText)
 	if llmMarkup == nil {
@@ -200,9 +201,8 @@ func blankLLMMarkup(llmText string, llmMarkup LLMMarkup) []rune {
 		start := utf8.RuneCountInString(llmText[:span[0]])
 		end := start + utf8.RuneCountInString(llmText[span[0]:span[1]])
 		for i := start; i < end; i++ {
-			scan[i] = ' '
+			scan[i] = llmMarkupMask
 		}
-		scan[start], scan[end-1] = '<', '>'
 	}
 	return scan
 }
@@ -346,15 +346,15 @@ func literalHop(candidates []cand, remainingWord string, requireWordBoundary boo
 // leadingNonAlnumLen counts the runes at the start of text that are not letters
 // or digits. For ", I can" it returns 2, the comma and the space.
 //
-// With stopAtMarkup, counting also stops at a '<', so the count never reaches
-// inside a tag. Without it, "<break/>hello" would count past the '<', and a
+// With stopAtMarkup, counting also stops where a tag starts, so the count
+// never reaches inside one. Without it, "<break/>hello" would count past the '<', and a
 // synthesizer that reports the tag's name "break" as a word would look like it
 // had spoken it.
 func leadingNonAlnumLen(text string, stopAtMarkup bool) int {
 	runes := []rune(text)
 	i := 0
 	for i < len(runes) && !isAlnum(runes[i]) {
-		if stopAtMarkup && runes[i] == '<' {
+		if stopAtMarkup && markupEnd(runes, i, true) != -1 {
 			break
 		}
 		i++
@@ -469,7 +469,7 @@ const lookaheadWords = 3
 // word start inside one would read as something spoken. That also keeps the
 // match from anchoring inside a rewritten span whose words carry tags.
 func lookaheadHop(segmentRemaining, remainingWord string) *hop {
-	if strings.ContainsRune(segmentRemaining, '<') {
+	if hasMarkup(segmentRemaining) {
 		return nil
 	}
 

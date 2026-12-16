@@ -1,6 +1,10 @@
 package bus_test
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -109,6 +113,44 @@ func TestBuiltInNamesAreBare(t *testing.T) {
 	for _, name := range bus.Types.Names() {
 		if strings.Contains(name, ".") || strings.Contains(name, "/") {
 			t.Errorf("registered name %q is qualified, want the bare type name", name)
+		}
+	}
+}
+
+// TestEveryFrameIsRegistered checks each frame type the frames package declares
+// is registered, so a bridged worker can be handed any of them. The embeddable
+// bases are left out: they are parts of frames, not frames.
+func TestEveryFrameIsRegistered(t *testing.T) {
+	files, err := filepath.Glob("../frames/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				ts := spec.(*ast.TypeSpec) //nolint:forcetypeassert // a type declaration holds type specs
+				name := ts.Name.Name
+				if _, isStruct := ts.Type.(*ast.StructType); !isStruct || !ts.Name.IsExported() ||
+					!strings.HasSuffix(name, "Frame") || strings.HasPrefix(name, "Base") ||
+					name == "UninterruptibleFrame" {
+					continue
+				}
+				if _, ok := bus.Types.New(name); !ok {
+					t.Errorf("%s is not registered, so it cannot cross a bus", name)
+				}
+			}
 		}
 	}
 }

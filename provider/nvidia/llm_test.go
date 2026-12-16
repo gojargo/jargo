@@ -53,7 +53,11 @@ func nvidiaFrames(t *testing.T, cfg chat.LLMConfig, body string) ([]frames.Frame
 	done := make(chan struct{})
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &noInitial},
+		Params: pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &noInitial,
+		},
 	})
 	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		mu.Lock()

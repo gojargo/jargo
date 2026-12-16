@@ -30,6 +30,7 @@ func outputHarness(
 	// The pipeline ends in a stand-in for the transport's output end: the bot's
 	// output is reported from there, with the timing of what the caller hears.
 	task := pipeline.NewWorker(pipeline.New(proc, newPlayback()), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Observers:               []processor.Observer{rtvi.NewObserverWithParams(proc, params)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

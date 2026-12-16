@@ -214,7 +214,7 @@ type recordingSerializer struct {
 	record func(string)
 }
 
-func (s *recordingSerializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *recordingSerializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var message struct {
 		Type string `json:"type"`
 	}

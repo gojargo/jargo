@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsclient/rtviclient"
 )
@@ -24,7 +25,7 @@ func server(t *testing.T, msgType string, data map[string]any) []byte {
 // deserialize decodes one message with a fresh serializer.
 func deserialize(t *testing.T, data []byte) frames.Frame {
 	t.Helper()
-	f, err := rtviclient.New().Deserialize(data)
+	f, err := wstest.OnlyFrame(rtviclient.New().Deserialize(data))
 	if err != nil {
 		t.Fatalf("Deserialize(%s): %v", data, err)
 	}

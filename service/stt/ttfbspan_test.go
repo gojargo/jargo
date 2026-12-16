@@ -41,7 +41,11 @@ func startSegmentRun(t *testing.T) *segmentRun {
 		rec: rec,
 		task: pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 			EnableTracing: true,
-			Params:        pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &no},
+			Params: pipeline.Params{
+				EnableUsageMetrics:      new(false),
+				EnableMetrics:           new(true),
+				SendInitialEmptyMetrics: &no,
+			},
 		}),
 		results: stream.results,
 		runDone: make(chan error, 1),

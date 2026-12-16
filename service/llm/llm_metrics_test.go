@@ -43,7 +43,8 @@ func TestBasePushesTokenUsageWhenEnabled(t *testing.T) {
 		task := pipeline.NewWorker(pipeline.New(gen), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			Params: pipeline.Params{
-				EnableUsageMetrics: true,
+				EnableMetrics:      new(false),
+				EnableUsageMetrics: new(true),
 			},
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -99,6 +100,7 @@ func TestBaseSkipsTokenUsageWhenDisabled(t *testing.T) {
 		done := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(gen), pipeline.WorkerConfig{
 			ReachedDownstreamFilter: pipeline.AnyFrame,
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 			mu.Lock()

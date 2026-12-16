@@ -95,6 +95,7 @@ func run(t *testing.T, p *ivr.Processor, steps []step) *recorded {
 	// No RTVI: its messages to the client would sit among the frames checked.
 	noRTVI := false
 	w := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		EnableRTVI:              &noRTVI,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
@@ -281,7 +282,9 @@ func TestNavigatorHandsTheConversationOver(t *testing.T) {
 	event.On(nav.Processor().Events(), ivr.EventConversationDetected, func(_ context.Context, h []frames.Message) {
 		got <- h
 	})
-	w := pipeline.NewWorker(nav.Pipeline, pipeline.WorkerConfig{})
+	w := pipeline.NewWorker(nav.Pipeline, pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	done := make(chan error, 1)
 	go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 

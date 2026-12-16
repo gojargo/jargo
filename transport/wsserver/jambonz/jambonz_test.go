@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
@@ -101,7 +102,7 @@ func connected(t *testing.T, cfg Config) *Serializer {
 
 func deserialize(t *testing.T, s *Serializer, m wsserver.Message) frames.Frame {
 	t.Helper()
-	f, err := s.DeserializeMessage(m)
+	f, err := wstest.OnlyFrame(s.DeserializeMessage(m))
 	if err != nil {
 		t.Fatalf("DeserializeMessage(%q): %v", m.Data, err)
 	}

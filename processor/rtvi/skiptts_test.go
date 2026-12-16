@@ -78,7 +78,7 @@ func TestSendTextAudioResponse(t *testing.T) {
 
 		task := pipeline.NewWorker(pipeline.New(
 			proc, agg.User(), llm.New("TestLLM", replyGen{}), tts.New("TestTTS", synth), agg.Assistant(),
-		), pipeline.WorkerConfig{})
+		), pipeline.WorkerConfig{Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}})
 
 		done := make(chan error, 1)
 		go func() { done <- task.Run(t.Context(), workers.Params{}) }()

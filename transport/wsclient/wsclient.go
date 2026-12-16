@@ -420,29 +420,33 @@ func (in *InputTransport) CancelReading(ctx context.Context, _ *frames.CancelFra
 }
 
 // onMessage deserializes a message received on the connection and pushes its
-// frame. A message the serializer fails to deserialize fails the call, which
-// ends the reading.
+// frames in order. A message the serializer fails to deserialize fails the
+// call, which ends the reading.
 func (in *InputTransport) onMessage(ctx context.Context, _ *websocket.Conn, message wsserver.Message) error {
 	if in.params.Serializer == nil {
 		return nil
 	}
-	f, err := wsserver.DeserializeMessage(in.params.Serializer, message)
+	fs, err := wsserver.DeserializeMessage(in.params.Serializer, message)
 	if err != nil {
 		return err
 	}
-	if f == nil {
-		return nil
+	for _, f := range fs {
+		in.pushReceived(ctx, f)
 	}
+	return nil
+}
+
+// pushReceived pushes a frame a message from the server carried.
+func (in *InputTransport) pushReceived(ctx context.Context, f frames.Frame) {
 	if af, ok := f.(frames.InputAudioFrame); ok && in.params.AudioInEnabled {
 		in.self.PushAudioFrame(ctx, af)
-		return nil
+		return
 	}
 	if mf, ok := f.(*frames.InputTransportMessageFrame); ok {
 		in.self.PushMessageFrame(ctx, mf)
-		return nil
+		return
 	}
 	_ = in.PushFrame(ctx, f, processor.Downstream)
-	return nil
 }
 
 // PushMessageFrame hands a message from the server to the pipeline, in both
@@ -591,8 +595,11 @@ func (out *OutputTransport) SendFrame(ctx context.Context, f frames.Frame) (bool
 }
 
 // writeAudioSleep simulates audio playback timing, waiting until the next
-// chunk is due while the rest of the session runs.
+// chunk is due while the rest of the session runs, unless pacing is skipped.
 func (out *OutputTransport) writeAudioSleep(ctx context.Context) {
+	if out.params.AudioOutSkipPacing {
+		return
+	}
 	out.paceMu.Lock()
 	interval, next := out.sendInterval, out.nextSendTime
 	out.paceMu.Unlock()

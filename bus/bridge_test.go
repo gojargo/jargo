@@ -128,6 +128,58 @@ func TestBridgeSendsFramesAcrossTheBus(t *testing.T) {
 	}
 }
 
+// workerSpy stands in for the worker running a bridge's pipeline, with the bus
+// it is attached to and its name.
+type workerSpy struct {
+	processor.PipelineWorker
+	bus  *bus.Bus
+	name string
+}
+
+func (w workerSpy) Bus() *bus.Bus { return w.bus }
+func (w workerSpy) Name() string  { return w.name }
+
+// A bridge built with no bus or worker name takes the worker's at setup, so it
+// can be built before the worker is added to a runner.
+func TestBridgeTakesTheWorkersBusAndNameAtSetup(t *testing.T) {
+	b := newBusSpy()
+	p := bus.NewBridgeProcessor(bus.BridgeConfig{})
+	out := newSink()
+	p.Link(out)
+	setup := processor.Setup{PipelineWorker: workerSpy{bus: b.Bus, name: "worker_a"}}
+	for _, x := range []processor.Processor{p, out} {
+		if err := x.Setup(t.Context(), setup); err != nil {
+			t.Fatalf("Setup: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, x := range []processor.Processor{p, out} {
+			_ = x.Cleanup(context.Background())
+		}
+	})
+
+	if err := p.ProcessFrame(t.Context(), frames.NewLLMTextFrame("hello"), processor.Downstream); err != nil {
+		t.Fatalf("ProcessFrame: %v", err)
+	}
+	if len(b.sent) != 1 {
+		t.Fatalf("%d messages crossed the bus, want 1", len(b.sent))
+	}
+	if fm, ok := b.sent[0].(*bus.FrameMessage); !ok || fm.Source() != "worker_a" {
+		t.Errorf("the bus carried %v, want a frame message from worker_a", b.sent[0])
+	}
+}
+
+// A bridge with no bus of its own, under a worker with none either, cannot be
+// set up.
+func TestBridgeWithNoBusAnywhereFailsSetup(t *testing.T) {
+	p := bus.NewBridgeProcessor(bus.BridgeConfig{WorkerName: "worker_a"})
+	setup := processor.Setup{PipelineWorker: workerSpy{name: "worker_a"}}
+	if err := p.Setup(t.Context(), setup); err == nil {
+		t.Error("Setup succeeded with no bus")
+	}
+	_ = p.Cleanup(context.Background())
+}
+
 // A pipeline's lifecycle is its own: those frames never cross, or a worker
 // would shut down with another.
 func TestBridgeKeepsLifecycleFramesLocal(t *testing.T) {

@@ -323,12 +323,18 @@ func ms(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 // order (a time.Duration sleeps that long instead), lets it finish, and returns
 // the frames that came out of it downstream and upstream, without the
 // StartFrame and EndFrame.
-func run(t *testing.T, p processor.Processor, params pipeline.Params, send ...any) (down, up []frames.Frame) {
+func run(t *testing.T, p processor.Processor, params *pipeline.Params, send ...any) (down, up []frames.Frame) {
 	t.Helper()
 	var mu sync.Mutex
 	noRTVI := false
+	// With no params, metrics are off, as pipelinetest has them: metrics frames
+	// would land among the frames a test checks.
+	cfgParams := pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)}
+	if params != nil {
+		cfgParams = *params
+	}
 	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
-		Params:                  params,
+		Params:                  cfgParams,
 		EnableRTVI:              &noRTVI,
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
@@ -488,7 +494,7 @@ func reading(signals ...expressive.PerceptionSignal) []expressive.PerceptionSign
 
 func TestTheSignalsAreDeclaredAtStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), pipeline.Params{})
+		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), nil)
 
 		metadata := of[*frames.PerceptionMetadataFrame](down)
 		if len(metadata) == 0 {
@@ -507,7 +513,7 @@ func TestTheSignalsAreDeclaredAtStart(t *testing.T) {
 
 func TestEachAnswerIsSetAsASignalOnItsTranscription(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), pipeline.Params{},
+		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), nil,
 			transcription("I already gave you my order number."))
 
 		want := []string{"PerceptionMetadataFrame", "PerceptionFrame", "TranscriptionFrame"}
@@ -523,7 +529,7 @@ func TestAChoiceReportsAtMostItsMaxLabels(t *testing.T) {
 		q := question("tone")
 		q.Question.MaxLabels = 1
 
-		down, _ := run(t, reader(t, newFakeClassifier(), []perception.NamedQuestion{q}, nil), pipeline.Params{},
+		down, _ := run(t, reader(t, newFakeClassifier(), []perception.NamedQuestion{q}, nil), nil,
 			transcription("Hello."))
 
 		want := []string{"PerceptionMetadataFrame", "PerceptionFrame", "TranscriptionFrame"}
@@ -538,7 +544,7 @@ func TestATurnIsAskedAboutWithTheBotsWordsBeforeIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeClassifier()
 
-		run(t, reader(t, c, allQuestions(), nil), pipeline.Params{},
+		run(t, reader(t, c, allQuestions(), nil), nil,
 			transcription("Hi."),
 			assistantTurn("What's your order number?"),
 			transcription("I already gave it to you."))
@@ -558,7 +564,7 @@ func TestALateReadingLetsTheTranscriptionPassUnread(t *testing.T) {
 		c := newFakeClassifier()
 		c.delay = time.Second
 
-		down, up := run(t, reader(t, c, allQuestions(), secs(0.05)), pipeline.Params{}, transcription("Hello."))
+		down, up := run(t, reader(t, c, allQuestions(), secs(0.05)), nil, transcription("Hello."))
 
 		if got := names(down); !slices.Equal(got, []string{"PerceptionMetadataFrame", "TranscriptionFrame"}) {
 			t.Fatalf("down = %v", got)
@@ -575,7 +581,7 @@ func TestALateReadingIsStillBroadcastOnceMade(t *testing.T) {
 		c := newFakeClassifier()
 		c.delay = ms(200)
 
-		down, _ := run(t, reader(t, c, allQuestions(), secs(0.05)), pipeline.Params{}, transcription("Hello."), ms(300))
+		down, _ := run(t, reader(t, c, allQuestions(), secs(0.05)), nil, transcription("Hello."), ms(300))
 
 		want := []string{"PerceptionMetadataFrame", "TranscriptionFrame", "PerceptionFrame"}
 		if got := names(down); !slices.Equal(got, want) {
@@ -590,7 +596,7 @@ func TestAFailedReadingIsReportedAndTheTranscriptionStillPasses(t *testing.T) {
 		c := newFakeClassifier()
 		c.err = errDown
 
-		down, up := run(t, reader(t, c, allQuestions(), nil), pipeline.Params{}, transcription("Hello."))
+		down, up := run(t, reader(t, c, allQuestions(), nil), nil, transcription("Hello."))
 
 		if got := names(down); !slices.Equal(got, []string{"PerceptionMetadataFrame", "TranscriptionFrame"}) {
 			t.Fatalf("down = %v", got)
@@ -608,7 +614,7 @@ func TestAClassifierThatCantBeSetUpLeavesTheReaderUnusable(t *testing.T) {
 		c.setupErr = errNoModel
 		r := reader(t, c, allQuestions(), nil)
 
-		down, up := run(t, r, pipeline.Params{}, transcription("Hello."))
+		down, up := run(t, r, nil, transcription("Hello."))
 
 		if r.Usable() {
 			t.Error("the reader is still usable")
@@ -629,9 +635,9 @@ func TestAClassifierThatCantBeSetUpLeavesTheReaderUnusable(t *testing.T) {
 func TestTheClassifiersMetricsArePushedWhenMetricsAreOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		withMetrics, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil),
-			pipeline.Params{EnableMetrics: true}, transcription("Hello."), ms(200))
+			&pipeline.Params{EnableUsageMetrics: new(false), EnableMetrics: new(true)}, transcription("Hello."), ms(200))
 		withoutMetrics, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil),
-			pipeline.Params{}, transcription("Hello."), ms(200))
+			nil, transcription("Hello."), ms(200))
 
 		if len(of[*frames.MetricsFrame](withMetrics)) == 0 {
 			t.Error("no metrics with metrics on")
@@ -644,7 +650,7 @@ func TestTheClassifiersMetricsArePushedWhenMetricsAreOn(t *testing.T) {
 
 func TestATextReadingGoesOnAsSoonAsItsRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), pipeline.Params{},
+		down, _ := run(t, reader(t, newFakeClassifier(), allQuestions(), nil), nil,
 			frames.NewSTTMetadataFrame("stt", ms(300)),
 			vadStarted(),
 			finalizedTranscription("I already gave you my order number."),
@@ -676,7 +682,7 @@ func TestAnAudioClassifierHearsTheUsersSpeech(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeAudioClassifier()
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			assistantTurn("What's your order number?"),
 			ms(50),
 			audioFrame(1, 2),
@@ -700,7 +706,7 @@ func TestAShortStopIsHeardWithTheUsersSpeechBeforeIt(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.min = 1500 * time.Millisecond
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 0.5), vadStopped(),
 			vadStarted(), audioFrame(2, 1), vadStopped(),
 			transcription("I want to... cancel my order."))
@@ -716,7 +722,7 @@ func TestAShortTurnAtTheStartOfACallIsHeardWithoutSilence(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.preferred = 5 * time.Second
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 1), vadStopped(), transcription("Fine."))
 
 		wantClips(t, c, clipOf(pcm(1, 1)))
@@ -728,7 +734,7 @@ func TestSpeechShorterThanTheClassifierTakesIsntRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeAudioClassifier()
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 0.5), vadStopped(), transcription("No."))
 
 		wantClips(t, c)
@@ -753,7 +759,7 @@ func TestAShortTurnIsHeardWithTheUsersSpeechBeforeIt(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{}, twoTurns(audioFrame(1, 2), audioFrame(2, 0.2))...)
+		down, _ := run(t, audioReader(t, c, nil), nil, twoTurns(audioFrame(1, 2), audioFrame(2, 0.2))...)
 
 		clips := c.heard()
 		if len(clips) != 2 || !reflect.DeepEqual(clips[1], clipOf(pcm(1, 0.8), pcm(2, 0.2))) {
@@ -769,7 +775,7 @@ func TestANewTurnDoesntGetTheLastTurnsReading(t *testing.T) {
 		c.delays = []time.Duration{0, time.Second}
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, secs(0.05)), pipeline.Params{}, twoTurns(audioFrame(1, 2), audioFrame(2, 0.2))...)
+		down, _ := run(t, audioReader(t, c, secs(0.05)), nil, twoTurns(audioFrame(1, 2), audioFrame(2, 0.2))...)
 
 		wantPerceptions(t, down, nil)
 	})
@@ -780,7 +786,7 @@ func TestTheQuietBetweenTheUsersSpeechIsShortened(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.min = 3 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 1), vadStopped(),
 			audioFrame(9, 3),
 			vadStarted(), audioFrame(2, 1), vadStopped(),
@@ -797,7 +803,7 @@ func TestSpeechBeforeAMuteIsntJoinedToSpeechAfterIt(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.preferred = 5 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			ms(100),
 			frames.NewUserMuteStartedFrame(), audioFrame(2, 0.5), frames.NewUserMuteStoppedFrame(),
@@ -814,7 +820,7 @@ func TestSpeechBeforeTheBotsTurnIsntJoinedToSpeechAfterIt(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.preferred = 5 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			frames.NewBotStartedSpeakingFrame(), frames.NewBotStoppedSpeakingFrame(),
 			vadStarted(), audioFrame(2, 1), vadStopped(),
@@ -829,7 +835,7 @@ func TestSpeechDuringTheBotsTurnIsntJoinedToTheReplyAfterIt(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.preferred = 5 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			frames.NewBotStartedSpeakingFrame(),
 			vadStarted(), audioFrame(1, 1.5), vadStopped(),
 			frames.NewBotStoppedSpeakingFrame(),
@@ -845,7 +851,7 @@ func TestSpeechTheUserIsInWhenTheBotStopsIsKept(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.preferred = 5 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			vadStarted(), audioFrame(2, 1), frames.NewBotStoppedSpeakingFrame(), audioFrame(2, 1), vadStopped(),
 			transcription("Wait, no."))
@@ -858,7 +864,7 @@ func TestSpeechWhileTheUserIsMutedIsntRead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeAudioClassifier()
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			frames.NewUserMuteStartedFrame(),
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			transcription("Hello?"))
@@ -873,7 +879,7 @@ func TestALateAudioReadingLetsTheTranscriptionPassUnread(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{time.Second}
 
-		down, up := run(t, audioReader(t, c, secs(0.05)), pipeline.Params{},
+		down, up := run(t, audioReader(t, c, secs(0.05)), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(), transcription("Hello."))
 
 		wantPerceptions(t, down, nil)
@@ -898,7 +904,7 @@ func TestEachPauseSendsTheAudioSinceTheTurnsLastClip(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newFakeAudioClassifier()
 
-		run(t, audioReader(t, c, nil), pipeline.Params{}, twoPauses(audioFrame(1, 2), audioFrame(2, 3))...)
+		run(t, audioReader(t, c, nil), nil, twoPauses(audioFrame(1, 2), audioFrame(2, 3))...)
 
 		wantClips(t, c, clipOf(pcm(1, 2)), clipOf(pcm(2, 3)))
 	})
@@ -909,7 +915,7 @@ func TestAShortLastStretchReachesBackIntoTheTurn(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.min = 2 * time.Second
 
-		run(t, audioReader(t, c, nil), pipeline.Params{}, twoPauses(audioFrame(1, 3), audioFrame(2, 0.5))...)
+		run(t, audioReader(t, c, nil), nil, twoPauses(audioFrame(1, 3), audioFrame(2, 0.5))...)
 
 		// Only as much of the earlier speech as the clip needs, from its end.
 		clips := c.heard()
@@ -924,7 +930,7 @@ func TestATranscriptionGetsTheAnswersAboutTheTurnsLatestClip(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{}, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
+		down, _ := run(t, audioReader(t, c, nil), nil, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
 
 		wantPerceptions(t, down, reading(value("hesitation", 0.9)))
 	})
@@ -936,7 +942,7 @@ func TestALateClipLeavesItsSpeechUnread(t *testing.T) {
 		c.delays = []time.Duration{0, time.Second}
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, secs(0.05)), pipeline.Params{}, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
+		down, _ := run(t, audioReader(t, c, secs(0.05)), nil, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
 
 		// The earlier clip's reading is the earlier speech's, not this one's.
 		wantPerceptions(t, down, nil)
@@ -948,7 +954,7 @@ func TestAStopDuringAnEarlierReadIsReadOnceItsDone(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{ms(300)}
 
-		run(t, audioReader(t, c, nil), pipeline.Params{},
+		run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			vadStarted(), audioFrame(2, 2), vadStopped(),
 			transcription("Hello?"))
@@ -963,7 +969,7 @@ func TestOfTheStopsDuringAnEarlierReadOnlyTheNewestIsRead(t *testing.T) {
 		c.delays = []time.Duration{ms(300)}
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 1), vadStopped(),
 			vadStarted(), audioFrame(2, 1), vadStopped(),
 			vadStarted(), audioFrame(3, 1), vadStopped(),
@@ -981,7 +987,7 @@ func TestAStopDuringAnEarlierReadGetsItsOwnClipsReading(t *testing.T) {
 		c.delays = []time.Duration{ms(500), 0}
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			vadStarted(), audioFrame(2, 2), vadStopped(),
 			transcription("I already told you. No!"),
@@ -993,7 +999,7 @@ func TestAStopDuringAnEarlierReadGetsItsOwnClipsReading(t *testing.T) {
 
 func TestATranscriptionOfNoNewSpeechGetsNoReading(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			transcription("Can you check my order?"),
 			ms(100),
@@ -1006,7 +1012,7 @@ func TestATranscriptionOfNoNewSpeechGetsNoReading(t *testing.T) {
 
 func TestATextReadingIsBroadcastBothWays(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, up := run(t, reader(t, newFakeClassifier(), questions("hesitation"), nil), pipeline.Params{},
+		down, up := run(t, reader(t, newFakeClassifier(), questions("hesitation"), nil), nil,
 			transcription("Hello."))
 
 		want := [][]expressive.PerceptionSignal{{hesitation}}
@@ -1024,7 +1030,7 @@ func TestEveryClipReadingIsBroadcast(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.probabilities = []float64{0.2, 0.9}
 
-		down, up := run(t, audioReader(t, c, nil), pipeline.Params{}, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
+		down, up := run(t, audioReader(t, c, nil), nil, twoPauses(audioFrame(1, 2), audioFrame(2, 2))...)
 
 		want := [][]expressive.PerceptionSignal{{value("hesitation", 0.2)}, {value("hesitation", 0.9)}}
 		if got := readings(down); !reflect.DeepEqual(got, want) {
@@ -1038,7 +1044,7 @@ func TestEveryClipReadingIsBroadcast(t *testing.T) {
 
 func TestATranscriptionWaitsForTheUserToStopSpeaking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			vadStarted(), audioFrame(1, 2),
 			transcription("I already told you."),
 			ms(100),
@@ -1050,7 +1056,7 @@ func TestATranscriptionWaitsForTheUserToStopSpeaking(t *testing.T) {
 
 func TestTheTimeoutCountsFromWhenTheUserStopsSpeaking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), secs(0.2)), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), secs(0.2)), nil,
 			vadStarted(), audioFrame(1, 2),
 			transcription("I already told you."),
 			ms(500),
@@ -1070,7 +1076,7 @@ func TestTheTimeoutCountsFromStopSecsBeforeTheVADStop(t *testing.T) {
 				c := newFakeAudioClassifier()
 				c.delays = []time.Duration{ms(300)}
 
-				down, _ := run(t, audioReader(t, c, secs(0.45)), pipeline.Params{},
+				down, _ := run(t, audioReader(t, c, secs(0.45)), nil,
 					vadStarted(), audioFrame(1, 2),
 					frames.NewVADUserStoppedSpeakingFrame(tc.stopSecs, time.Now()),
 					transcription("I already told you."),
@@ -1091,7 +1097,7 @@ func TestTranscriptionsOfTheSameSpeechShareOneDeadline(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{ms(300)}
 
-		down, _ := run(t, audioReader(t, c, secs(0.2)), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, secs(0.2)), nil,
 			vadStarted(), audioFrame(1, 2),
 			transcription("Just perfect."),
 			transcription("Exactly what I needed today."),
@@ -1108,7 +1114,7 @@ func TestATranscriptionStopsWaitingForAUserWhoKeepsSpeaking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		perception.SetSpeechEndWait(t, ms(100))
 
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			vadStarted(), audioFrame(1, 2),
 			transcription("I already told you."),
 			ms(500),
@@ -1122,7 +1128,7 @@ func TestAUserWhoKeepsSpeakingDoesntGetTheirEarlierSpeechsReading(t *testing.T) 
 	synctest.Test(t, func(t *testing.T) {
 		perception.SetSpeechEndWait(t, ms(100))
 
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			ms(100),
 			vadStarted(), audioFrame(2, 2),
@@ -1139,7 +1145,7 @@ func TestAClipReadAfterItsTurnIsStillBroadcast(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{ms(300)}
 
-		down, _ := run(t, audioReader(t, c, secs(0.05)), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, secs(0.05)), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			transcription("Hello."),
 			frames.NewUserStoppedSpeakingFrame(),
@@ -1157,7 +1163,7 @@ func TestAnInterruptionDoesntDropATranscriptionWaitingForItsReading(t *testing.T
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{ms(200)}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			transcription("I've been on hold for an hour."),
 			ms(50),
@@ -1170,7 +1176,7 @@ func TestAnInterruptionDoesntDropATranscriptionWaitingForItsReading(t *testing.T
 
 func TestOnlyTheLastTranscriptionOfTheUsersSpeechIsFinalized(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			vadStarted(), audioFrame(1, 2),
 			finalizedTranscription("Just perfect."),
 			transcription("Exactly what I needed today."),
@@ -1186,7 +1192,7 @@ func TestOnlyTheLastTranscriptionOfTheUsersSpeechIsFinalized(t *testing.T) {
 
 func TestATranscriptionSentWithinTheSTTsLatencyGoesWithTheRest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), nil), nil,
 			frames.NewSTTMetadataFrame("stt", ms(300)),
 			vadStarted(), audioFrame(1, 2),
 			transcription("This is ridiculous."),
@@ -1206,7 +1212,7 @@ func TestNoTranscriptionIsFinalizedWhenTheUserSpeaksAgainBeforeTheReading(t *tes
 		c := newFakeAudioClassifier()
 		c.delays = []time.Duration{ms(200)}
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{},
+		down, _ := run(t, audioReader(t, c, nil), nil,
 			vadStarted(), audioFrame(1, 2), vadStopped(),
 			transcription("This is ridiculous."),
 			ms(50),
@@ -1222,7 +1228,7 @@ func TestNoTranscriptionIsFinalizedWhenTheUserSpeaksAgainBeforeTheReading(t *tes
 
 func TestAnAudioReaderAddsItsWaitToTheSTTLatencyItPassesOn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), secs(0.5)), pipeline.Params{},
+		down, _ := run(t, audioReader(t, newFakeAudioClassifier(), secs(0.5)), nil,
 			frames.NewSTTMetadataFrame("stt", ms(300)))
 
 		if got := sttLatencies(down); !slices.Equal(got, []time.Duration{ms(800)}) {
@@ -1236,7 +1242,7 @@ func TestAnUnusableAudioReaderPassesTheSTTLatencyOnAsItIs(t *testing.T) {
 		c := newFakeAudioClassifier()
 		c.setupErr = errNoKey
 
-		down, _ := run(t, audioReader(t, c, nil), pipeline.Params{}, frames.NewSTTMetadataFrame("stt", ms(300)))
+		down, _ := run(t, audioReader(t, c, nil), nil, frames.NewSTTMetadataFrame("stt", ms(300)))
 
 		if got := sttLatencies(down); !slices.Equal(got, []time.Duration{ms(300)}) {
 			t.Errorf("latencies = %v, want [300ms]", got)
@@ -1256,7 +1262,7 @@ func TestTheSourcesSignalsAreDeclaredTogether(t *testing.T) {
 			source(t, newFakeAudioClassifier(), nil, "hesitation", "energy"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{})
+		down, _ := run(t, r, nil)
 
 		if got, want := declared(down), [][]string{{"tone", "hesitation", "energy"}}; !reflect.DeepEqual(got, want) {
 			t.Errorf("declared %v, want %v", got, want)
@@ -1271,7 +1277,7 @@ func TestTextSourcesWriteOneReadingInTheirOrder(t *testing.T) {
 			source(t, newFakeClassifier(), nil, "tone", "energy"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, transcription("I already gave you my order number."))
+		down, _ := run(t, r, nil, transcription("I already gave you my order number."))
 
 		wantPerceptions(t, down, reading(hesitation, tone, energy))
 	})
@@ -1285,7 +1291,7 @@ func TestTextSourcesAreAskedAtTheSameTime(t *testing.T) {
 			source(t, first, nil, "tone"), source(t, second, nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, transcription("Hello."))
+		down, _ := run(t, r, nil, transcription("Hello."))
 
 		wantPerceptions(t, down, reading(tone, hesitation))
 	})
@@ -1298,7 +1304,7 @@ func TestASourceReadsTheWordsWhileAnotherHearsThem(t *testing.T) {
 			source(t, words, nil, "tone"), source(t, voice, nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{},
+		down, _ := run(t, r, nil,
 			append([]any{assistantTurn("What's your order number?"), ms(50)}, speech("I already gave it to you.")...)...)
 
 		want := []any{map[string]any{"assistant": "What's your order number?", "user": "I already gave it to you."}}
@@ -1318,7 +1324,7 @@ func TestAReadingFollowsTheSourcesOrderNotTheOrderTheyReadIn(t *testing.T) {
 			source(t, voice, nil, "hesitation"), source(t, newFakeClassifier(), nil, "tone"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, speech("I already told you.")...)
+		down, _ := run(t, r, nil, speech("I already told you.")...)
 
 		wantPerceptions(t, down, reading(hesitation, tone))
 	})
@@ -1332,7 +1338,7 @@ func TestAHeldTranscriptionWaitsForItsWordsToBeRead(t *testing.T) {
 			source(t, words, nil, "tone"), source(t, newFakeAudioClassifier(), nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, speech("I already told you.")...)
+		down, _ := run(t, r, nil, speech("I already told you.")...)
 
 		wantPerceptions(t, down, reading(tone, hesitation))
 	})
@@ -1347,7 +1353,7 @@ func TestEachTranscriptionOfASpeechGetsItsOwnWordsReadingAndTheClips(t *testing.
 
 		// The stop is a system frame and would overtake a transcription still
 		// queued, so the pause lets both be held before the user stops.
-		down, _ := run(t, r, pipeline.Params{},
+		down, _ := run(t, r, nil,
 			vadStarted(), audioFrame(1, 2),
 			transcription("I already told you."),
 			transcription("Twice."),
@@ -1374,7 +1380,7 @@ func TestALateSourceLeavesOnlyItsSignalsOut(t *testing.T) {
 			source(t, late, secs(0.05), "tone"), source(t, newFakeClassifier(), nil, "hesitation"),
 		}})
 
-		down, up := run(t, r, pipeline.Params{}, transcription("Hello."))
+		down, up := run(t, r, nil, transcription("Hello."))
 
 		wantPerceptions(t, down, reading(hesitation))
 		if len(errorsIn(up)) != 0 {
@@ -1391,7 +1397,7 @@ func TestAFailedSourceIsReportedAndLeavesOnlyItsSignalsOut(t *testing.T) {
 			source(t, failing, nil, "tone"), source(t, newFakeClassifier(), nil, "hesitation"),
 		}})
 
-		down, up := run(t, r, pipeline.Params{}, transcription("Hello."))
+		down, up := run(t, r, nil, transcription("Hello."))
 
 		wantPerceptions(t, down, reading(hesitation))
 		if len(errorsIn(up)) == 0 {
@@ -1408,7 +1414,7 @@ func TestALateClipReadingLeavesTheWordsReading(t *testing.T) {
 			source(t, newFakeClassifier(), nil, "tone"), source(t, voice, secs(0.05), "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, speech("Hello.")...)
+		down, _ := run(t, r, nil, speech("Hello.")...)
 
 		wantPerceptions(t, down, reading(tone))
 	})
@@ -1422,7 +1428,7 @@ func TestALateWordsReadingLeavesTheClipsReading(t *testing.T) {
 			source(t, words, secs(0.05), "tone"), source(t, newFakeAudioClassifier(), nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, speech("Hello.")...)
+		down, _ := run(t, r, nil, speech("Hello.")...)
 
 		wantPerceptions(t, down, reading(hesitation))
 	})
@@ -1437,7 +1443,7 @@ func TestATranscriptionNoSourceReadPassesUnread(t *testing.T) {
 			source(t, words, secs(0.05), "tone"), source(t, voice, secs(0.05), "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, speech("Hello.")...)
+		down, _ := run(t, r, nil, speech("Hello.")...)
 
 		wantPerceptions(t, down, nil)
 	})
@@ -1453,7 +1459,7 @@ func TestEachAudioSourceHearsAClipOfTheLengthItsClassifierTakes(t *testing.T) {
 			source(t, whole, nil, "tone"), source(t, short, nil, "hesitation"), source(t, long, nil, "energy"),
 		}})
 
-		run(t, r, pipeline.Params{},
+		run(t, r, nil,
 			vadStarted(), audioFrame(1, 1), vadStopped(),
 			vadStarted(), audioFrame(2, 1), audioFrame(3, 1), vadStopped(),
 			transcription("I already told you."))
@@ -1476,7 +1482,7 @@ func TestEachSourcesReadingIsBroadcastAsItsOwn(t *testing.T) {
 			source(t, newFakeClassifier(), nil, "tone"), source(t, newFakeAudioClassifier(), nil, "hesitation"),
 		}})
 
-		down, up := run(t, r, pipeline.Params{}, speech("Hello.")...)
+		down, up := run(t, r, nil, speech("Hello.")...)
 
 		want := [][]expressive.PerceptionSignal{{hesitation}, {tone}}
 		for dir, got := range map[string][][]expressive.PerceptionSignal{"down": readings(down), "up": readings(up)} {
@@ -1495,7 +1501,10 @@ func TestEveryClassifiersMetricsArePushed(t *testing.T) {
 			source(t, words, nil, "tone"), source(t, voice, nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{EnableMetrics: true}, append(speech("Hello."), ms(200))...)
+		down, _ := run(t, r, &pipeline.Params{
+			EnableUsageMetrics: new(false),
+			EnableMetrics:      new(true),
+		}, append(speech("Hello."), ms(200))...)
 
 		measured := map[string]bool{}
 		for _, f := range of[*frames.MetricsFrame](down) {
@@ -1524,7 +1533,7 @@ func TestAReaderThatHearsAddsItsLongestWaitToTheSTTLatency(t *testing.T) {
 					source(t, newFakeAudioClassifier(), secs(0.7), "energy"),
 				}})
 
-				down, _ := run(t, r, pipeline.Params{}, frames.NewSTTMetadataFrame("stt", ms(300)))
+				down, _ := run(t, r, nil, frames.NewSTTMetadataFrame("stt", ms(300)))
 
 				if got := sttLatencies(down); !slices.Equal(got, []time.Duration{tc.want}) {
 					t.Errorf("latencies = %v, want [%v]", got, tc.want)
@@ -1542,7 +1551,7 @@ func TestASourceThatCantBeSetUpLeavesTheReaderUnusable(t *testing.T) {
 			source(t, words, nil, "tone"), source(t, voice, nil, "hesitation"),
 		}})
 
-		down, up := run(t, r, pipeline.Params{}, speech("Hello.")...)
+		down, up := run(t, r, nil, speech("Hello.")...)
 
 		if r.Usable() {
 			t.Error("the reader is still usable")
@@ -1634,7 +1643,7 @@ func TestAReadingIsAddedToTheOneTheTranscriptionCarries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, newFakeClassifier(), nil, "hesitation")}})
 
-		down, _ := run(t, r, pipeline.Params{}, readByTheSTT(transcription("Hello.")))
+		down, _ := run(t, r, nil, readByTheSTT(transcription("Hello.")))
 
 		wantPerceptions(t, down, reading(speechRate, hesitation))
 	})
@@ -1646,7 +1655,7 @@ func TestASignalReadBeforeTheReaderTooKeepsTheHigherOfEachLabel(t *testing.T) {
 		f.Perception = []expressive.PerceptionSignal{labeled("tone", label("calm", 0.9), label("frustrated", 0.1))}
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, newFakeClassifier(), nil, "tone")}})
 
-		down, _ := run(t, r, pipeline.Params{}, f)
+		down, _ := run(t, r, nil, f)
 
 		wantPerceptions(t, down,
 			reading(labeled("tone", label("calm", 0.9), label("frustrated", 0.7), label("confused", 0.2))))
@@ -1659,7 +1668,7 @@ func TestATranscriptionTheReaderDoesntReadKeepsTheReadingItCarries(t *testing.T)
 		late.delay = time.Second
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, late, secs(0.05), "hesitation")}})
 
-		down, _ := run(t, r, pipeline.Params{}, readByTheSTT(transcription("Hello.")))
+		down, _ := run(t, r, nil, readByTheSTT(transcription("Hello.")))
 
 		wantPerceptions(t, down, reading(speechRate))
 	})
@@ -1673,7 +1682,7 @@ func TestAHeldTranscriptionGetsTheHeardReadingAddedToItsOwn(t *testing.T) {
 			source(t, newFakeAudioClassifier(), nil, "hesitation"),
 		}})
 
-		down, _ := run(t, r, pipeline.Params{}, send...)
+		down, _ := run(t, r, nil, send...)
 
 		wantPerceptions(t, down, reading(speechRate, hesitation))
 	})
@@ -1687,7 +1696,7 @@ func TestProvisionalReadingsAndReadingsMadeBeforeTheReaderPassOn(t *testing.T) {
 		eager.Perception = []expressive.PerceptionSignal{speechRate}
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, newFakeClassifier(), nil, "hesitation")}})
 
-		down, _ := run(t, r, pipeline.Params{},
+		down, _ := run(t, r, nil,
 			frames.NewPerceptionFrame([]expressive.PerceptionSignal{speechRate}), interim, eager)
 
 		if got, want := readings(down), [][]expressive.PerceptionSignal{{speechRate}}; !reflect.DeepEqual(got, want) {
@@ -1712,7 +1721,7 @@ func TestTheSignalsDeclaredBeforeTheReaderAreDeclaredWithItsOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, newFakeClassifier(), nil, "hesitation")}})
 
-		down, _ := run(t, r, pipeline.Params{}, frames.NewPerceptionMetadataFrame("stt", sttSignals()))
+		down, _ := run(t, r, nil, frames.NewPerceptionMetadataFrame("stt", sttSignals()))
 
 		want := [][]string{{"hesitation"}, {"speech_rate", "hesitation"}}
 		if got := declared(down); !reflect.DeepEqual(got, want) {
@@ -1732,7 +1741,7 @@ func TestAnUnusableReaderDeclaresTheSignalsDeclaredBeforeIt(t *testing.T) {
 		c.setupErr = errNoModel
 		r := newReader(t, perception.Config{Sources: []perception.Source{source(t, c, nil, "tone")}})
 
-		down, _ := run(t, r, pipeline.Params{},
+		down, _ := run(t, r, nil,
 			frames.NewPerceptionMetadataFrame("stt", sttSignals()), readByTheSTT(transcription("Hello.")))
 
 		if got, want := declared(down), [][]string{{"speech_rate"}}; !reflect.DeepEqual(got, want) {
@@ -1749,7 +1758,7 @@ func TestAReplacingReaderReplacesTheReadingTheTranscriptionCarries(t *testing.T)
 			ReplacePerception: true,
 		})
 
-		down, _ := run(t, r, pipeline.Params{},
+		down, _ := run(t, r, nil,
 			frames.NewPerceptionMetadataFrame("stt", sttSignals()), readByTheSTT(transcription("Hello.")))
 
 		// A turn it doesn't read keeps the STT's reading, so both are still
@@ -1771,7 +1780,7 @@ func TestAReplacingReaderKeepsTheReadingOfATurnItDoesntRead(t *testing.T) {
 			ReplacePerception: true,
 		})
 
-		down, _ := run(t, r, pipeline.Params{}, readByTheSTT(transcription("Hello.")))
+		down, _ := run(t, r, nil, readByTheSTT(transcription("Hello.")))
 
 		wantPerceptions(t, down, reading(speechRate))
 	})

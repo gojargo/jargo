@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -31,9 +32,35 @@ type LLMMember interface {
 // handlers registered for them. An inactive model sits behind a closed filter
 // and would otherwise never see them, and would then be out of step with what
 // the model is told it can call the moment it becomes active.
+//
+// With WithRetryOnFailover, a request the failed LLM had not answered yet is
+// sent again to the LLM the switcher fails over to, so the user's turn still
+// gets a reply:
+//
+//	switcher, err := pipeline.NewLLMSwitcher([]pipeline.LLMMember{primary, backup},
+//		pipeline.NewFailoverStrategy, pipeline.WithRetryOnFailover())
 type LLMSwitcher struct {
 	*ServiceSwitcher
 	llms []LLMMember
+
+	retryOnFailover bool
+	requests        *switcherRequestTracker
+}
+
+// LLMSwitcherOption configures an LLMSwitcher.
+type LLMSwitcherOption func(*LLMSwitcher)
+
+// WithRetryOnFailover sends a request again to the LLM the switcher fails over
+// to, when the LLM that failed had not produced text, audio or a tool call for
+// it yet. A request with a response under way is not sent again, since the
+// user may already have heard part of it or a tool may have run. The retry
+// waits until the failed LLM is done with the request, with no time limit; if
+// that LLM is stuck, the user speaking again drops the retry and the next turn
+// goes to the new LLM. A speculative inference is not retried: the turn that
+// confirms it does not run inference again, so a failure during a speculative
+// inference leaves that turn unanswered.
+func WithRetryOnFailover() LLMSwitcherOption {
+	return func(s *LLMSwitcher) { s.retryOnFailover = true }
 }
 
 // LLMService marks the switcher as a language-model service.
@@ -48,8 +75,11 @@ func (s *LLMSwitcher) LLMService() {}
 // NewLLMSwitcher builds a switcher over llms, the first of which starts active,
 // choosing between them with the strategy newStrategy builds. A nil newStrategy
 // switches only when asked.
-func NewLLMSwitcher(llms []LLMMember, newStrategy StrategyFunc) (*LLMSwitcher, error) {
+func NewLLMSwitcher(llms []LLMMember, newStrategy StrategyFunc, opts ...LLMSwitcherOption) (*LLMSwitcher, error) {
 	s := &LLMSwitcher{llms: llms}
+	for _, o := range opts {
+		o(s)
+	}
 
 	services := make([]processor.Processor, 0, len(llms))
 	for _, l := range llms {
@@ -61,6 +91,7 @@ func NewLLMSwitcher(llms []LLMMember, newStrategy StrategyFunc) (*LLMSwitcher, e
 		return nil, err
 	}
 	s.ServiceSwitcher = sw
+	s.requests = newSwitcherRequestTracker(sw.Strategy())
 	return s, nil
 }
 
@@ -115,7 +146,16 @@ func (s *LLMSwitcher) RegisterFunction(
 // the handlers the advertised tools carry. The others are synced here, from
 // outside the branches, so whichever becomes active next already knows how to
 // answer what the model may call.
+//
+// With WithRetryOnFailover, it also keeps the request being answered, until an
+// interruption or the end of the pipeline makes it outdated.
 func (s *LLMSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if s.retryOnFailover {
+		if s.requests.shouldDropRetry(f) {
+			return nil
+		}
+		s.updateTrackedRequest(f, dir)
+	}
 	if err := s.ServiceSwitcher.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
@@ -125,4 +165,81 @@ func (s *LLMSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 		}
 	}
 	return nil
+}
+
+// PushFrame pushes a frame out of the switcher, retrying a failed request when
+// enabled.
+//
+// With WithRetryOnFailover, an error that fails the switcher over from the LLM
+// answering a request it had not answered yet sends that request to the new
+// active LLM. A frame queued behind the request on the failed LLM holds the
+// retry until that LLM is done with the request, so the end of its response
+// does not reach the context aggregators after the new response has started.
+func (s *LLMSwitcher) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if !s.retryOnFailover {
+		return s.ServiceSwitcher.PushFrame(ctx, f, dir)
+	}
+
+	// The failed LLM is done with the request: send it to the new active LLM.
+	if isFailedServiceFinished(f) {
+		if request := s.requests.requestToRetry(f); request != nil {
+			return s.resendRequest(ctx, request)
+		}
+		return nil
+	}
+
+	if dir == processor.Downstream && isLLMAnswer(f) {
+		s.requests.markRequestAnswered()
+	}
+
+	// When the frame is an error from the active LLM, the switcher fails over
+	// here.
+	if err := s.ServiceSwitcher.PushFrame(ctx, f, dir); err != nil {
+		return err
+	}
+
+	// If this error failed the request, wait for the failed LLM to finish it.
+	if failed := s.requests.findFailedRequest(f); failed != nil {
+		return s.requests.waitUntilFailedServiceFinishes(ctx, failed)
+	}
+	return nil
+}
+
+// updateTrackedRequest follows the request the active LLM is answering.
+func (s *LLMSwitcher) updateTrackedRequest(f frames.Frame, dir processor.Direction) {
+	switch fr := f.(type) {
+	case *frames.InterruptionFrame, *frames.UserTurnResponseCancelFrame, *frames.EndFrame, *frames.CancelFrame:
+		s.requests.forgetRequest()
+	case *frames.LLMContextFrame:
+		// Speculative inferences are not retried. Confirming one does not run
+		// inference again, so a failed speculation leaves the turn unanswered.
+		if fr.Speculation {
+			s.requests.forgetRequest()
+		} else {
+			s.requests.trackRequest(f, dir)
+		}
+	}
+}
+
+// isLLMAnswer reports whether a frame from the LLM answers the request it is
+// working on.
+func isLLMAnswer(f frames.Frame) bool {
+	switch fr := f.(type) {
+	case *frames.LLMTextFrame:
+		// An LLM's own text is an LLMTextFrame; another text frame is one it only
+		// passed along.
+		return fr.Text != ""
+	case *frames.FunctionCallsStartedFrame, frames.OutputAudioFrame, *frames.LLMFullResponseEndFrame:
+		return true
+	}
+	return false
+}
+
+// resendRequest sends a failed request's conversation to the active LLM.
+func (s *LLMSwitcher) resendRequest(ctx context.Context, request *switcherRequest) error {
+	convo := request.frame.(*frames.LLMContextFrame).Context //nolint:forcetypeassert // only context frames are tracked
+	slog.Debug("sending the failed request again", "switcher", s.Name(), "llm", s.ActiveService().Name())
+	retry := frames.NewLLMContextFrame(convo)
+	s.requests.rememberRetry(retry, request)
+	return s.QueueFrame(ctx, retry, request.dir)
 }

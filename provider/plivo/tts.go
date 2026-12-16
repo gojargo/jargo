@@ -10,10 +10,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
@@ -191,9 +189,6 @@ type synthesizer struct {
 	// settings from the text that opens it, so only that first text carries
 	// them.
 	opened map[string]bool
-	// connectNotBefore is a refused handshake's Retry-After: a text starts no
-	// handshake before this time.
-	connectNotBefore time.Time
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -260,8 +255,7 @@ func (s *synthesizer) Disconnect(ctx context.Context) {
 
 // ConnectWebsocket opens the connection unless one is open, and logs its API
 // ID, implementing tts.WebsocketHandler. A failure is reported here and leaves
-// no connection behind. A refused handshake reports Plivo's reason, and the
-// wait it asks for in Retry-After holds off the handshake a text starts.
+// no connection behind. A refused handshake reports Plivo's reason.
 func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	if s.Connected() {
 		return nil
@@ -285,7 +279,7 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 }
 
 // refusal is why a dial failed. A refused handshake carries its reason in its
-// body, and the wait it asks for in Retry-After is recorded.
+// body.
 func (s *synthesizer) refusal(err error) string {
 	reason := err.Error()
 	refused, ok := errors.AsType[*wsutil.HandshakeError](err)
@@ -294,14 +288,6 @@ func (s *synthesizer) refusal(err error) string {
 	}
 	if len(refused.Body) > 0 {
 		reason += ": " + strings.ToValidUTF8(string(refused.Body), "�")
-	}
-	retryAfter := refused.Header.Get("Retry-After")
-	if retryAfter != "" && strings.Trim(retryAfter, "0123456789") == "" {
-		if seconds, convErr := strconv.Atoi(retryAfter); convErr == nil {
-			s.mu.Lock()
-			s.connectNotBefore = time.Now().Add(time.Duration(seconds) * time.Second)
-			s.mu.Unlock()
-		}
 	}
 	return reason
 }
@@ -489,7 +475,8 @@ func wordTimes(e serverEvent) []align.WordTiming {
 
 // RunTTS sends text to its context, and yields nothing: the audio arrives on
 // the receive loop. A connection that has closed is opened again first,
-// unless a refused handshake's Retry-After asks for no handshake yet.
+// unless failed handshakes hold back another: the text then goes unsent
+// without one.
 //
 // Text outside a turn is a context of its own, so its message finishes it. The
 // text that opens a context carries the settings. In sentence mode the
@@ -498,10 +485,7 @@ func wordTimes(e serverEvent) []align.WordTiming {
 // during the send ends the text's audio context, which a yielded error goes
 // through.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func(f frames.Frame) error) error {
-	s.mu.Lock()
-	waiting := time.Now().Before(s.connectNotBefore)
-	s.mu.Unlock()
-	if !s.Connected() && !waiting {
+	if !s.Connected() && !s.ws.ConnectHeldBack() {
 		s.Connect(ctx)
 	}
 

@@ -121,7 +121,7 @@ func (s *testSerializer) sent(kind string) bool {
 	return slices.Contains(s.serialized, kind)
 }
 
-func (s *testSerializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *testSerializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var m message
 	if err := json.Unmarshal(data, &m); err != nil {
 		s.mu.Lock()
@@ -131,11 +131,18 @@ func (s *testSerializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	switch m.Kind {
 	case "audio":
-		return frames.NewInputAudioRawFrame([]byte(m.Payload), 8000, 1), nil
+		return []frames.Frame{frames.NewInputAudioRawFrame([]byte(m.Payload), 8000, 1)}, nil
 	case "text":
-		return frames.NewTranscriptionFrame(m.Payload, "caller", ""), nil
+		return []frames.Frame{frames.NewTranscriptionFrame(m.Payload, "caller", "")}, nil
+	case "words":
+		// One message carrying several frames: a transcription per word.
+		var fs []frames.Frame
+		for word := range strings.FieldsSeq(m.Payload) {
+			fs = append(fs, frames.NewTranscriptionFrame(word, "caller", ""))
+		}
+		return fs, nil
 	default:
-		return nil, nil //nolint:nilnil // handshake or keepalive; no frame
+		return nil, nil // handshake or keepalive; no frame
 	}
 }
 
@@ -490,12 +497,12 @@ type framingSerializer struct {
 	*testSerializer
 }
 
-func (s framingSerializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+func (s framingSerializer) DeserializeMessage(m wsserver.Message) ([]frames.Frame, error) {
 	framing := "text"
 	if m.Binary {
 		framing = "binary"
 	}
-	return frames.NewTranscriptionFrame(framing+":"+string(m.Data), "caller", ""), nil
+	return []frames.Frame{frames.NewTranscriptionFrame(framing+":"+string(m.Data), "caller", "")}, nil
 }
 
 // TestASerializerIsToldHowAMessageWasFramed checks a serializer implementing
@@ -534,6 +541,27 @@ func TestInboundNonAudioFrames(t *testing.T) {
 	c.waitFor(t, "the transcription", func(fs []frames.Frame) bool {
 		tf := findTranscription(fs)
 		return tf != nil && tf.Text == "press one"
+	})
+}
+
+// TestEveryFrameOfAMessageIsPushedInOrder checks a message the serializer
+// turns into several frames has each of them pushed, in order.
+func TestEveryFrameOfAMessageIsPushedInOrder(t *testing.T) {
+	t.Parallel()
+	c := dial(t, &testSerializer{}, params())
+	defer c.shutdown(t)
+
+	c.send(t, message{Kind: "words", Payload: "hello there world"})
+
+	want := []string{"hello", "there", "world"}
+	c.waitFor(t, "the three transcriptions", func(fs []frames.Frame) bool {
+		var got []string
+		for _, f := range fs {
+			if tf, ok := f.(*frames.TranscriptionFrame); ok {
+				got = append(got, tf.Text)
+			}
+		}
+		return slices.Equal(got, want)
 	})
 }
 
@@ -710,8 +738,8 @@ func (s *bufferingSerializer) Serialize(f frames.Frame) ([]wsserver.Message, err
 	return wsserver.TextMessage(json.Marshal(message{Kind: "audio", Payload: payload}))
 }
 
-func (s *bufferingSerializer) Deserialize([]byte) (frames.Frame, error) {
-	return nil, nil //nolint:nilnil // nothing inbound is under test here
+func (s *bufferingSerializer) Deserialize([]byte) ([]frames.Frame, error) {
+	return nil, nil // nothing inbound is under test here
 }
 
 // TestAudioTheSerializerBufferedIsStillPaced covers a serializer that holds
@@ -1954,7 +1982,7 @@ func (bulkySerializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 }
 
 // Deserialize is never reached: the client in the test sends nothing.
-func (bulkySerializer) Deserialize([]byte) (frames.Frame, error) { return nil, errSerialize }
+func (bulkySerializer) Deserialize([]byte) ([]frames.Frame, error) { return nil, errSerialize }
 
 // TestBargeInDuringABlockedWriteKeepsTheCall covers a barge-in landing while a
 // write is stuck against a client that is slow to read. The WebSocket library

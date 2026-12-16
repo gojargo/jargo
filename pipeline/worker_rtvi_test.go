@@ -15,7 +15,10 @@ import (
 func TestWorkerAddsRTVIByDefault(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{IdleTimeout: -1})
+		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			IdleTimeout: -1,
+		})
 		if w.RTVI() == nil {
 			t.Error("the worker added no RTVI processor, want one by default")
 		}
@@ -27,6 +30,7 @@ func TestWorkerRTVICanBeTurnedOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		off := false
 		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: -1,
 			EnableRTVI:  &off,
 		})
@@ -43,6 +47,7 @@ func TestWorkerRTVIDefault(t *testing.T) {
 	on, off := true, false
 	worker := func(bridged []string, enable *bool) *pipeline.Worker {
 		return pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: -1,
 			Bridged:     bridged,
 			EnableRTVI:  enable,
@@ -76,6 +81,7 @@ func TestWorkerKeepsTheRTVIThePipelineCarries(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		own := rtvi.NewProcessor()
 		w := pipeline.NewWorker(pipeline.New(own, newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: -1,
 			Observers:   []processor.Observer{rtvi.NewObserver(own)},
 		})
@@ -91,6 +97,7 @@ func TestWorkerUsesTheRTVIProcessorItIsGiven(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		own := rtvi.NewProcessor()
 		w := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:   -1,
 			RTVIProcessor: own,
 		})
@@ -106,6 +113,7 @@ func TestWorkerFindsTheRTVIInsideANestedPipeline(t *testing.T) {
 		own := rtvi.NewProcessor()
 		inner := pipeline.New(own, newEcho())
 		w := pipeline.NewWorker(pipeline.New(inner), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: -1,
 			Observers:   []processor.Observer{rtvi.NewObserver(own)},
 		})

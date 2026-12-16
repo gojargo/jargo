@@ -25,7 +25,7 @@ func responseFrames(t *testing.T, reply string) []frames.Frame {
 	done := make(chan struct{})
 	worker := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
-		Params:                  pipeline.Params{EnableUsageMetrics: true},
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(true)},
 	})
 	event.On(&worker.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		mu.Lock()

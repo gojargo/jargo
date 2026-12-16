@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/exotel"
@@ -49,7 +50,7 @@ func TestDeserializeDropsANonKeypadDigit(t *testing.T) {
 	t.Parallel()
 	for name, s := range telephonySerializers(t) {
 		for _, digit := range []string{"A", "D", "x", "12", ""} {
-			f, err := s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"` + digit + `"}}`))
+			f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"` + digit + `"}}`)))
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
@@ -57,7 +58,7 @@ func TestDeserializeDropsANonKeypadDigit(t *testing.T) {
 				t.Errorf("%s: digit %q became %T, want nothing", name, digit, f)
 			}
 		}
-		f, err := s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"#"}}`))
+		f, err := wstest.OnlyFrame(s.Deserialize([]byte(`{"event":"dtmf","dtmf":{"digit":"#"}}`)))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

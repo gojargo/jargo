@@ -185,7 +185,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 		return wsserver.TextMessage(json.Marshal(event{Event: "clear"}))
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// An application message the pipeline addressed to the client. RTVI is
@@ -208,11 +208,11 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 // the shape Telnyx sends, on a payload that is not base64, and, for audio,
 // with ErrUnsupportedEncoding when the outbound encoding is neither PCMU nor
 // PCMA.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	var parsed any
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		slog.Warn("telnyx: failed to parse JSON message", "message", string(data))
-		return nil, nil //nolint:nilnil,nilerr // not a message, no frame
+		return nil, nil //nolint:nilerr // not a message, no frame
 	}
 	message, ok := parsed.(map[string]any)
 	if !ok {
@@ -220,11 +220,11 @@ func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
 	}
 	switch message["event"] {
 	case eventMedia:
-		return s.deserializeMedia(message)
+		return wsserver.OneFrame(s.deserializeMedia(message))
 	case "dtmf":
-		return deserializeDTMF(message)
+		return wsserver.OneFrame(deserializeDTMF(message))
 	default: // connected, start, mark, stop
-		return nil, nil //nolint:nilnil // message carries no frame
+		return nil, nil // message carries no frame
 	}
 }
 

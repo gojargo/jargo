@@ -62,6 +62,7 @@ func TestBaseInputPushesAudioDownstream(t *testing.T) {
 		var got atomic.Int32
 		done := make(chan struct{})
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -102,6 +103,7 @@ func TestBaseInputRoutesUpstreamAudioThroughFilter(t *testing.T) {
 
 		got := make(chan []byte, 4)
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -146,6 +148,7 @@ func TestBaseInputRoutesUpstreamUserAudioThroughFilter(t *testing.T) {
 		got := make(chan *frames.UserAudioRawFrame, 4)
 		in := newFakeInput(params, 0)
 		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
@@ -184,7 +187,9 @@ func TestBaseInputStartAudioStreamingFrame(t *testing.T) {
 		params.AudioInSampleRate = 48000
 
 		in := newFakeInput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -215,7 +220,9 @@ func TestBaseInputStopFramePausesAudio(t *testing.T) {
 	params.AudioInFilter = filter
 
 	in := newFakeInput(params, 0)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -264,7 +271,9 @@ func TestBaseInputRoutesFilterSettings(t *testing.T) {
 		params.AudioInFilter = filter
 
 		in := newFakeInput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -301,6 +310,7 @@ func TestBaseInputRoutesFilterEnable(t *testing.T) {
 		var forwarded atomic.Int32
 		in := newFakeInput(params, 0)
 		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -345,6 +355,7 @@ func TestBaseInputForwardsFilterControlWithoutFilter(t *testing.T) {
 		got := make(chan frames.Frame, 4)
 		in := newFakeInput(params, 0)
 		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -466,6 +477,7 @@ func TestBaseInputAppliesFilter(t *testing.T) {
 		var got atomic.Int32
 		done := make(chan struct{})
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -522,7 +534,9 @@ func TestBaseOutputChunksAudio(t *testing.T) {
 		params.AudioOutSampleRate = 48000 // chunk size = 480 samples/10ms * 2 bytes * 4 = 3840 bytes
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
@@ -578,7 +592,9 @@ func TestBaseOutputChunksCarryTheFlagOfTheirAudio(t *testing.T) {
 		const chunk, half = 1920, 960
 
 		o := newFlagOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -650,7 +666,9 @@ func TestBaseOutputEndFrameDrainsAudio(t *testing.T) {
 		params.AudioOutEndSilenceSecs = new(0)
 
 		o := newPacedOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -683,6 +701,7 @@ func TestBaseOutputEndFrameDeliversPendingTimedFrames(t *testing.T) {
 		var mu sync.Mutex
 		var order []string
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -733,6 +752,7 @@ func TestBaseOutputCancelDoesNotReportBotStopped(t *testing.T) {
 		var mu sync.Mutex
 		var started, stopped int
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -787,7 +807,9 @@ func TestBaseOutputFlushesTailOnTurnEnd(t *testing.T) {
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -832,7 +854,9 @@ func TestBaseOutputFlushedTailKeepsItsChannelCount(t *testing.T) {
 		params.AudioOutChannels = 2 // 3840-byte chunks
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -871,6 +895,7 @@ func TestBaseOutputShortTurnSignalsBotSpeaking(t *testing.T) {
 		var mu sync.Mutex
 		var down, up []frames.Frame
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 			ReachedUpstreamFilter:   pipeline.AnyFrame,
 		}
@@ -961,7 +986,9 @@ func TestBaseOutputSendsClosingSilence(t *testing.T) {
 		params.AudioOutEndSilenceSecs = new(1)
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1057,6 +1084,7 @@ func TestBaseOutputKeepsUninterruptibleFramesThroughBargeIn(t *testing.T) {
 
 		seen := make(chan struct{}, 4)
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -1133,6 +1161,7 @@ func TestBaseOutputOrdersSyncFramesWithAudio(t *testing.T) {
 	var order []string
 	seen := make(chan struct{}, 8)
 	taskParams := pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	}
 
@@ -1237,6 +1266,7 @@ func TestBaseOutputReportsReady(t *testing.T) {
 
 		ready := make(chan struct{}, 4)
 		taskParams := pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -1332,7 +1362,9 @@ func TestBaseOutputRoutesByDestination(t *testing.T) {
 		params.AudioOutDestinations = []string{"side"}
 
 		o := newMultiDestOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1400,7 +1432,9 @@ func TestBaseOutputMixerFillsGaps(t *testing.T) {
 		params.AudioOutMixer = passthroughMixer{}
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1498,7 +1532,9 @@ func TestBaseOutputMixerBargeInStillDropsQueuedBotAudio(t *testing.T) {
 	params.AudioOutMixer = passthroughMixer{}
 
 	o := newMixerBargeInOutput(params)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1564,7 +1600,9 @@ func TestBaseOutputShutdownIsNotHeldByAWriteInFlight(t *testing.T) {
 		params.AudioOutMixer = passthroughMixer{}
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1590,7 +1628,9 @@ func TestBaseOutputInterruptionDiscardsTail(t *testing.T) {
 		params.AudioOutSampleRate = 48000 // 1920-byte chunks
 
 		o := newFakeOutput(params)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1649,6 +1689,7 @@ func TestBaseOutputForwardsWordFramesInOrder(t *testing.T) {
 		}
 		wordSeen := make(chan struct{}, 1)
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -1718,6 +1759,7 @@ func TestBaseOutputInterruptionDropsUnplayedWordFrames(t *testing.T) {
 
 		lateSeen := make(chan string, 4)
 		taskParams := pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		}
 
@@ -1779,7 +1821,9 @@ func (e *ender) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.
 // pushing an EndWorkerFrame upstream: the Task turns it into an EndFrame.
 func TestEndWorkerFrameEndsTask(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		task := pipeline.NewWorker(pipeline.New(newEnder()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEnder()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -1830,6 +1874,7 @@ func TestBaseOutputReportsAFailedImmediateWrite(t *testing.T) {
 		errs := make(chan string, 8)
 		o := newFailingWriteOutput(params)
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
@@ -1934,6 +1979,7 @@ func TestBaseOutputDoesNotForwardAudioTheTransportDeclined(t *testing.T) {
 		forwarded := make(chan struct{}, 4)
 		o := newDecliningOutput(params)
 		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -1977,6 +2023,7 @@ func TestBaseInputFilteredAudioKeepsItsFrame(t *testing.T) {
 		got := make(chan frames.Frame, 4)
 		in := newFakeInput(params, 0)
 		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, fr frames.Frame) {
@@ -2025,7 +2072,9 @@ func TestBaseInputFiltersWithPassthroughOff(t *testing.T) {
 		params.AudioInFilter = filter
 
 		in := newFakeInput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -2058,7 +2107,9 @@ func TestBaseInputDoesNotWriteIntoAPushedFrame(t *testing.T) {
 		params.AudioInFilter = filter
 
 		in := newFakeInput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -2132,7 +2183,9 @@ func TestOutputWritesOffAPeerThatStoppedReading(t *testing.T) {
 		params.AudioOutWriteTimeout = 300 * time.Millisecond
 
 		o := newWedgedOutput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -2161,7 +2214,9 @@ func TestOutputDoesNotCutShortASlowWrite(t *testing.T) {
 		params.AudioOutWriteTimeout = time.Second
 
 		o := newWedgedOutput(params, 10*time.Millisecond)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -2194,7 +2249,9 @@ func TestOutputEndFrameStillReachesDownstream(t *testing.T) {
 		params.AudioOutWriteTimeout = 500 * time.Millisecond
 
 		o := newWedgedOutput(params, 0)
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -2231,7 +2288,10 @@ func TestBaseOutputThatCannotOpenIsNotReady(t *testing.T) {
 		o.BaseOutput = transport.NewBaseOutput("ClosedOutput", params, o)
 
 		var ready, failed atomic.Bool
-		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{ReachedUpstreamFilter: pipeline.AnyFrame})
+		task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		})
 		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
 			switch fr := f.(type) {
 			case *frames.OutputTransportReadyFrame:

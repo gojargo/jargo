@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1170,6 +1171,123 @@ func TestConfiguredMissingStateKeyFailsOnEntry(t *testing.T) {
 		t.Fatalf("got %v, want an ErrFlow", err)
 	}
 	assertSays(t, err, "uses '{{ caller }}', which is not in state")
+}
+
+func TestFlowNodesRenderPlaceholders(t *testing.T) {
+	flow := makeFlow(t, composedFlowConfig(t))
+	if !flow.InitialNode().RenderPlaceholders {
+		t.Error("the initial node should render placeholders")
+	}
+	if !flowNode(t, flow, "verify.ask").RenderPlaceholders {
+		t.Error("a subflow's node should render placeholders")
+	}
+}
+
+func TestAHandBuiltNodeIsSentAsWritten(t *testing.T) {
+	fm, enq := flowManager(t, makeFlow(t, flowConfig(t)))
+	mustInitialize(t, fm, &NodeConfig{
+		Name: "python",
+		TaskMessages: []frames.Message{
+			{Role: frames.RoleDeveloper, Text: "Greet {{ caller }} at {{ not_in_state }}."},
+		},
+	})
+
+	assertEqual(t, fm.CurrentNode(), "python")
+	if !slices.Contains(queuedMessageTexts(enq), "Greet {{ caller }} at {{ not_in_state }}.") {
+		t.Errorf("queued messages = %q, want the prompt as written", queuedMessageTexts(enq))
+	}
+}
+
+func TestAHandBuiltNodeRendersWhenAsked(t *testing.T) {
+	fm, enq := flowManager(t, makeFlow(t, flowConfig(t)))
+	mustInitialize(t, fm, &NodeConfig{
+		Name:               "python",
+		TaskMessages:       []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet {{ caller }}."}},
+		RenderPlaceholders: true,
+	})
+
+	if !slices.Contains(queuedMessageTexts(enq), "Greet friend.") {
+		t.Errorf("queued messages = %q, want the placeholder filled", queuedMessageTexts(enq))
+	}
+}
+
+func TestCallerTextInAHandlerBuiltNodeIsNotRendered(t *testing.T) {
+	checkAvailability := func(_ context.Context, args json.RawMessage, _ *FlowManager) (string, *NodeConfig, error) {
+		var in struct {
+			Time string `json:"time"`
+		}
+		if err := json.Unmarshal(args, &in); err != nil {
+			return "", nil, err
+		}
+		unavailable := &NodeConfig{
+			Name: "no_availability",
+			TaskMessages: []frames.Message{{
+				Role: frames.RoleDeveloper, Text: fmt.Sprintf("Apologize that %s is not available.", in.Time),
+			}},
+		}
+		return `{"available": false}`, unavailable, nil
+	}
+	booking := &NodeConfig{
+		Name:         "booking",
+		TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Ask for a time."}},
+		Functions: []FunctionSchema{{
+			Name:        "check_availability",
+			Description: "Check a reservation time.",
+			Properties:  map[string]any{"time": map[string]any{"type": "string"}},
+			Required:    []string{"time"},
+			Handler:     checkAvailability,
+		}},
+	}
+	fm, enq := flowManager(t, makeFlow(t, flowConfig(t)))
+	fm.State().Set("booking", map[string]any{"card_last4": "4242"})
+	mustInitialize(t, fm, booking)
+
+	invokeWith(t, enq, "check_availability", `{"time": "{{ booking.card_last4 }}"}`)
+
+	assertEqual(t, fm.CurrentNode(), "no_availability")
+	texts := queuedMessageTexts(enq)
+	if !slices.Contains(texts, "Apologize that {{ booking.card_last4 }} is not available.") {
+		t.Errorf("queued messages = %q, want the caller's text as written", texts)
+	}
+	for _, text := range texts {
+		if strings.Contains(text, "4242") {
+			t.Errorf("queued message %q leaks the stored value", text)
+		}
+	}
+}
+
+func TestEnteringANodeLeavesItUnshared(t *testing.T) {
+	for _, render := range []bool{false, true} {
+		t.Run(fmt.Sprintf("render_placeholders=%t", render), func(t *testing.T) {
+			fm, enq := flowManager(t, makeFlow(t, flowConfig(t)))
+			no := false
+			node := &NodeConfig{
+				Name:         "shared",
+				TaskMessages: []frames.Message{{Role: frames.RoleDeveloper, Text: "Greet the caller."}},
+				PostActions: []ActionConfig{{Type: "function", Handler: func(context.Context, ActionConfig, *FlowManager) error {
+					return nil
+				}}},
+				RespondImmediately: &no,
+				RenderPlaceholders: render,
+			}
+			mustInitialize(t, fm, node)
+
+			// Editing the application's node in place leaves what was queued alone.
+			node.TaskMessages[0].Text = "changed"
+			if !slices.Contains(queuedMessageTexts(enq), "Greet the caller.") {
+				t.Errorf("queued messages = %q, want the message as it was entered", queuedMessageTexts(enq))
+			}
+			fm.actions.mu.Lock()
+			deferred := fm.actions.deferred
+			fm.actions.mu.Unlock()
+			if len(deferred) != 1 {
+				t.Fatalf("deferred post-actions = %d, want 1", len(deferred))
+			}
+			if &deferred[0] == &node.PostActions[0] {
+				t.Error("the deferred post-actions share the node's own slice")
+			}
+		})
+	}
 }
 
 func TestContractViolationReachesTheLLMAsAnError(t *testing.T) {

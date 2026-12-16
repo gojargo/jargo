@@ -63,8 +63,6 @@ task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
 	Params: pipeline.Params{
 	    AudioInSampleRate:  16000,   // default
 	    AudioOutSampleRate: 24000,   // default
-	    EnableMetrics:      true,
-	    EnableUsageMetrics: true,
 	},
 })
 err := task.Run(ctx, workers.Params{})
@@ -74,11 +72,12 @@ A task runs its session on a loop of its own: the work of its processors, its
 observers and its handlers takes turns there, while the tasks of other sessions
 run in parallel on other cores. See [The session loop](session-loop.md).
 
-With `EnableMetrics` set, the task sends one `MetricsFrame` once the pipeline is
-ready, carrying a zeroed time to first byte and processing time for every
-processor that reports metrics, so a consumer knows which processors to expect
-metrics from before any have been measured. Set `SendInitialEmptyMetrics` to
-`&false` to skip it. Which processors those are comes from
+Metrics are on by default (`EnableMetrics` and `EnableUsageMetrics` turn
+them off with `new(false)`). With them on, the task sends one `MetricsFrame`
+once the pipeline is ready, carrying a zeroed time to first byte and
+processing time for every processor that reports metrics, so a consumer knows
+which processors to expect metrics from before any have been measured. Set
+`SendInitialEmptyMetrics` to `new(false)` to skip it. Which processors those are comes from
 `pipeline.ProcessorsWithMetrics()`, which walks the chain and every nested
 pipeline collecting the processors whose `CanGenerateMetrics()` reports true: the
 STT, LLM, TTS and speech-to-speech services.

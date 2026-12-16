@@ -198,7 +198,7 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 		return wsserver.TextMessage(json.Marshal(command{Type: "killAudio"}))
 	// Every kind of audio is sent the same way, so match the family rather
 	// than each concrete frame.
-	case frames.AudioFrame:
+	case frames.OutputAudioFrame:
 		return s.media(fr.AudioData())
 	case frames.OutputTransportMessage:
 		// RTVI is dropped here: it is the protocol a browser client speaks,
@@ -219,9 +219,9 @@ func (s *Serializer) Serialize(f frames.Frame) ([]wsserver.Message, error) {
 // logged at warning, while there is no rate to read it at (no preamble has
 // arrived and none is configured), and when the preamble stated a mixType
 // other than mono, which is logged once.
-func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error) {
+func (s *Serializer) DeserializeMessage(m wsserver.Message) ([]frames.Frame, error) {
 	if m.Binary {
-		return s.deserializeAudio(m.Data)
+		return wsserver.OneFrame(s.deserializeAudio(m.Data))
 	}
 	return s.Deserialize(m.Data)
 }
@@ -234,15 +234,15 @@ func (s *Serializer) DeserializeMessage(m wsserver.Message) (frames.Frame, error
 // an event: a DTMF digit yields the keypress, and anything else, a digit off
 // the keypad and a message that is not JSON included, is logged at debug and
 // yields no frame.
-func (s *Serializer) Deserialize(data []byte) (frames.Frame, error) {
+func (s *Serializer) Deserialize(data []byte) ([]frames.Frame, error) {
 	if !s.preambleSeen {
 		// Set whether or not it parses: jambonz sends one preamble and it is
 		// this message, so a later event must never be read as one.
 		s.preambleSeen = true
 		s.handlePreamble(data)
-		return nil, nil //nolint:nilnil // the preamble carries no frame
+		return nil, nil // the preamble carries no frame
 	}
-	return s.handleEvent(data), nil
+	return wsserver.OneFrame(s.handleEvent(data), nil)
 }
 
 // deserializeAudio converts a binary message, which is the call's audio, to an

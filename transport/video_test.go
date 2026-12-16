@@ -107,7 +107,9 @@ func TestScreenInWhenSourcesIncludeScreenVideo(t *testing.T) {
 			VideoInEnabled: true,
 			VideoInSources: map[string]transport.VideoInSourceParams{"camera": {}, "screenVideo": {}},
 		})
-		caps := workerOf(t, pipeline.WorkerConfig{}, in, out).Capabilities()
+		caps := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, in, out).Capabilities()
 		if caps.ScreenIn == nil || !*caps.ScreenIn {
 			t.Errorf("screen_in %v, want true", caps.ScreenIn)
 		}
@@ -120,7 +122,9 @@ func TestNoScreenInWhenSourcesExcludeScreenVideo(t *testing.T) {
 			VideoInEnabled: true,
 			VideoInSources: map[string]transport.VideoInSourceParams{"camera": {}},
 		})
-		caps := workerOf(t, pipeline.WorkerConfig{}, in, out).Capabilities()
+		caps := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, in, out).Capabilities()
 		if caps.ScreenIn == nil || *caps.ScreenIn {
 			t.Errorf("screen_in %v, want false", caps.ScreenIn)
 		}
@@ -130,7 +134,9 @@ func TestNoScreenInWhenSourcesExcludeScreenVideo(t *testing.T) {
 func TestScreenInUnknownWithoutSources(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		in, out := sourcesTransport(transport.Params{VideoInEnabled: true})
-		caps := workerOf(t, pipeline.WorkerConfig{}, in, out).Capabilities()
+		caps := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, in, out).Capabilities()
 		if caps.VideoIn == nil || !*caps.VideoIn {
 			t.Errorf("video_in %v, want true", caps.VideoIn)
 		}
@@ -193,7 +199,9 @@ func TestUnsupportedSourcesWarnedAndScreenInUnknown(t *testing.T) {
 		if len(got) != 1 || !strings.Contains(got[0], "screenVideo") {
 			t.Fatalf("warnings %q, want one naming screenVideo", got)
 		}
-		caps := workerOf(t, pipeline.WorkerConfig{}, in, newFakeOutput(p)).Capabilities()
+		caps := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, in, newFakeOutput(p)).Capabilities()
 		if caps.ScreenIn != nil {
 			t.Errorf("screen_in %v, want unknown", *caps.ScreenIn)
 		}
@@ -219,7 +227,9 @@ func TestTransportsNestedInParallelPipelineReportVideo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		caps := workerOf(t, pipeline.WorkerConfig{}, par).Capabilities()
+		caps := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, par).Capabilities()
 		if caps.VideoIn == nil || !*caps.VideoIn || caps.VideoOut == nil || !*caps.VideoOut {
 			t.Errorf("capabilities %+v, want video both ways", caps)
 		}
@@ -229,7 +239,9 @@ func TestTransportsNestedInParallelPipelineReportVideo(t *testing.T) {
 func TestInvalidParamsFailTheStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := transport.Params{VideoInSources: map[string]transport.VideoInSourceParams{"camera": {}}}
-		worker := workerOf(t, pipeline.WorkerConfig{}, newFakeInput(p, 0))
+		worker := workerOf(t, pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}, newFakeInput(p, 0))
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := worker.Run(ctx, workers.Params{}); err == nil {
@@ -293,6 +305,7 @@ func runVideoOutput(t *testing.T, o *videoOutput) (*pipeline.Worker, chan frames
 	t.Helper()
 	down := make(chan frames.Frame, 256)
 	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -456,6 +469,7 @@ func TestBaseInputPushesVideoOnlyWhenEnabled(t *testing.T) {
 			in := newFakeInput(p, 0)
 			down := make(chan frames.Frame, 16)
 			task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+				Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 				ReachedDownstreamFilter: pipeline.AnyFrame,
 			})
 			event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

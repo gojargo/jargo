@@ -12,6 +12,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/g711"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/twilio"
@@ -107,7 +108,7 @@ func TestRatesIncomingAudioIsConvertedToThePipelineRate(t *testing.T) {
 	msg := []byte(`{"event":"media","media":{"payload":"` + payload + `"}}`)
 	received, n := 0, 0
 	for range rateChunks {
-		f, err := s.Deserialize(msg)
+		f, err := wstest.OnlyFrame(s.Deserialize(msg))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -163,5 +164,20 @@ func TestRatesAnInterruptionDiscardsTheCutOffAudio(t *testing.T) {
 	}
 	if peak >= 100 {
 		t.Errorf("the first message after the interruption peaks at %d, want the cut-off reply's tail discarded", peak)
+	}
+}
+
+// The output hands every frame it writes to the serializer, and only the bot's
+// audio goes to the call.
+func TestRatesInputAudioIsNotSent(t *testing.T) {
+	t.Parallel()
+	s := readySerializer(t, 16000)
+	f := frames.NewInputAudioRawFrame(make([]byte, 320), 16000, 1)
+	payloads, err := s.Serialize(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 0 {
+		t.Errorf("input audio produced %d payloads, want none", len(payloads))
 	}
 }

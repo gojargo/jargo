@@ -40,7 +40,8 @@ func collectTextAggregation(
 	task := pipeline.NewWorker(pipeline.New(base), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableMetrics:           metricsEnabled,
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(metricsEnabled),
 			SendInitialEmptyMetrics: &off,
 		},
 	})

@@ -789,6 +789,15 @@ func TestManifestAMissingScenarioStillGetsARun(t *testing.T) {
 	}
 }
 
+func TestManifestAScenarioThatIsNotValidYAMLStillGetsARun(t *testing.T) {
+	base := simulationsDir(t)
+	writeIn(t, base, "scenarios/broken.yaml", "name: broken\nscenarios: [\n")
+	m := mustManifest(t, base, "suite:\n  - bot: bot\n    scenarios: [broken]\n", ManifestOverrides{})
+	if got := scenarioNames(m.Runs); !slices.Equal(got, []string{"broken"}) {
+		t.Fatalf("runs = %v, want [broken]", got)
+	}
+}
+
 // Each scenario runs under its own name and as its own kind.
 func TestManifestAFileContributesARunPerScenario(t *testing.T) {
 	base := simulationsDir(t)

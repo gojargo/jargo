@@ -542,6 +542,7 @@ func newSpecSession(t *testing.T, params *rtvi.ObserverParams) *specSession {
 	// The pipeline ends in a stand-in for the transport's output end, which
 	// the bot's output is reported from.
 	task := pipeline.NewWorker(pipeline.New(proc, newPlayback()), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		Observers:               []processor.Observer{rtvi.NewObserverWithParams(proc, p)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})

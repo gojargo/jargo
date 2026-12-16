@@ -84,11 +84,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments, r
 	)
 
 	worker := pipeline.NewWorker(p, pipeline.WorkerConfig{
-		Name: mainName,
-		Params: pipeline.Params{
-			EnableMetrics:      true,
-			EnableUsageMetrics: true,
-		},
+		Name:                    mainName,
 		IdleTimeout:             args.Base().PipelineIdleTimeout,
 		ProcessorUnusablePolicy: pipeline.UnusableEnd,
 	})

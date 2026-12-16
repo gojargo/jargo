@@ -54,7 +54,10 @@ func clientSends(t *testing.T, raw ...string) handled {
 	proc := rtvi.NewProcessor()
 	var mu sync.Mutex
 	h := handled{answers: map[string][]string{}}
-	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		mu.Lock()
 		defer mu.Unlock()

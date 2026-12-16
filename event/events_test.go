@@ -590,3 +590,53 @@ func TestCleanupWakesItsCallerAfterTheHandlersCompletionCallbacks(t *testing.T) 
 		t.Errorf("order = %v, want %v", order, want)
 	}
 }
+
+// callsWhileRunning calls the event twice, from a session's loop, while its
+// first handler is still running, and returns how many handler runs had started
+// by then. Once the handlers finish, the event runs again.
+func callsWhileRunning(t *testing.T, s *source, name string) int {
+	t.Helper()
+	loop := tasks.New(tasks.Config{})
+	defer loop.Close()
+	release := &tasks.Event{}
+	calls := 0
+	s.Add(name, func(ctx context.Context, _ any, _ ...any) {
+		calls++
+		release.Wait(ctx, tasks.Current())
+	})
+
+	var running int
+	loop.Run(func() {
+		s.Call(t.Context(), name, s)
+		_ = tasks.Sleep(t.Context(), 0) // Let the first handler start.
+		s.Call(t.Context(), name, s)
+		_ = tasks.Sleep(t.Context(), 0)
+		running = calls
+
+		release.Set()
+	})
+	s.Cleanup(t.Context())
+	loop.Run(func() { s.Call(t.Context(), name, s) })
+	s.Cleanup(t.Context())
+	if calls != running+1 {
+		t.Errorf("calls after the handlers finished = %d, want %d", calls, running+1)
+	}
+	return running
+}
+
+func TestSkipIfRunningSkipsACallWhileAHandlerRuns(t *testing.T) {
+	s := &source{}
+	s.Register("on_skip_if_running_event", false)
+	s.SkipIfRunning("on_skip_if_running_event")
+	if got := callsWhileRunning(t, s, "on_skip_if_running_event"); got != 1 {
+		t.Errorf("handler runs while the first was running = %d, want 1", got)
+	}
+}
+
+func TestTaskHandlersOverlapByDefault(t *testing.T) {
+	s := &source{}
+	s.Register("on_task_event", false)
+	if got := callsWhileRunning(t, s, "on_task_event"); got != 2 {
+		t.Errorf("handler runs while the first was running = %d, want 2", got)
+	}
+}

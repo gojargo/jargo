@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 )
@@ -25,7 +26,7 @@ func serverMessage(t *testing.T, msgType string, data any) []byte {
 
 func deserialize(t *testing.T, s *ClientSerializer, data []byte) frames.Frame {
 	t.Helper()
-	f, err := s.Deserialize(data)
+	f, err := wstest.OnlyFrame(s.Deserialize(data))
 	if err != nil {
 		t.Fatal(err)
 	}

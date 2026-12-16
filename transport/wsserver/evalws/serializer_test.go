@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
@@ -29,7 +30,7 @@ func encode(t *testing.T, msg any) []byte {
 // deserialize runs a fresh serializer over msg.
 func deserialize(t *testing.T, msg any) frames.Frame {
 	t.Helper()
-	f, err := evalws.NewSerializer().Deserialize(encode(t, msg))
+	f, err := wstest.OnlyFrame(evalws.NewSerializer().Deserialize(encode(t, msg)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +210,7 @@ func TestEvalImageStoredAndNotForwarded(t *testing.T) {
 	})
 	s := evalws.NewSerializer()
 	// eval-image is consumed (not forwarded) and kept for a later image request.
-	f, err := s.Deserialize(encode(t, msg))
+	f, err := wstest.OnlyFrame(s.Deserialize(encode(t, msg)))
 	if err != nil || f != nil {
 		t.Fatalf("Deserialize = %v, %v, want it consumed", f, err)
 	}
@@ -221,7 +222,7 @@ func TestEvalImageStoredAndNotForwarded(t *testing.T) {
 
 func TestEvalConnectConsumedAndNotForwarded(t *testing.T) {
 	message := evalws.ConnectMessage(evalws.ConnectionFlags{SkipTTS: true})
-	f, err := evalws.NewSerializer().Deserialize([]byte(message))
+	f, err := wstest.OnlyFrame(evalws.NewSerializer().Deserialize([]byte(message)))
 	if err != nil || f != nil {
 		t.Fatalf("Deserialize = %v, %v, want it consumed", f, err)
 	}
@@ -251,7 +252,7 @@ func TestUserImageFrameDecodesTheRegisteredImage(t *testing.T) {
 		"image":  base64.StdEncoding.EncodeToString(redPNG(t)),
 		"format": "image/png",
 	})
-	if _, err := s.Deserialize(encode(t, msg)); err != nil {
+	if _, err := wstest.OnlyFrame(s.Deserialize(encode(t, msg))); err != nil {
 		t.Fatal(err)
 	}
 	request := frames.NewUserImageRequestFrame("user")
@@ -308,7 +309,7 @@ func TestNonRTVIMessageDropped(t *testing.T) {
 }
 
 func TestNonJSONDropped(t *testing.T) {
-	f, err := evalws.NewSerializer().Deserialize([]byte("not json"))
+	f, err := wstest.OnlyFrame(evalws.NewSerializer().Deserialize([]byte("not json")))
 	if err != nil || f != nil {
 		t.Fatalf("Deserialize = %v, %v, want it dropped", f, err)
 	}

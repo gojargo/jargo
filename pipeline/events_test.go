@@ -50,7 +50,9 @@ func TestPipelineStartedReportsTheStartFrame(t *testing.T) {
 			mu    sync.Mutex
 			calls int
 		)
-		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		event.On(&task.Registry, pipeline.EventPipelineStarted, func(_ context.Context, _ *frames.StartFrame) {
 			mu.Lock()
 			calls++
@@ -100,7 +102,9 @@ func TestPipelineErrorReportsBothKinds(t *testing.T) {
 				reported  []*frames.ErrorFrame
 				sawCancel bool
 			)
-			task := pipeline.NewWorker(pipeline.New(newRaiser(tt.send())), pipeline.WorkerConfig{})
+			task := pipeline.NewWorker(pipeline.New(newRaiser(tt.send())), pipeline.WorkerConfig{
+				Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			})
 			event.On(&task.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
 				mu.Lock()
 				reported = append(reported, ef)
@@ -146,6 +150,7 @@ func TestReachedFilterSelectsFrames(t *testing.T) {
 			seen []frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: filter,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -207,6 +212,7 @@ func TestAddReachedFilterWidensTheSelection(t *testing.T) {
 			seen []frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -363,6 +369,7 @@ func TestIdlePipelineIsCanceled(t *testing.T) {
 			finished frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: 80 * time.Millisecond,
 		})
 		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
@@ -403,6 +410,7 @@ func TestIdleTimeoutCanLeaveTheRunAlone(t *testing.T) {
 
 		no := false
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:              pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:         50 * time.Millisecond,
 			CancelOnIdleTimeout: &no,
 		})
@@ -440,6 +448,7 @@ func TestActivityKeepsThePipelineAlive(t *testing.T) {
 			reports int
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout: 100 * time.Millisecond,
 		})
 		event.OnSignal(&task.Registry, pipeline.EventIdleTimeout, func(context.Context) {
@@ -511,6 +520,7 @@ func TestQueueFrameUpstreamEntersAtTheEnd(t *testing.T) {
 			seen []string
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedUpstreamFilter:   pipeline.FrameTypes(&frames.TextFrame{}),
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.StartFrame{}),
 		})
@@ -550,7 +560,9 @@ func TestQueueFrameUpstreamEntersAtTheEnd(t *testing.T) {
 // that is not traced, since where the turns fell is worth knowing either way.
 func TestTurnTrackingRunsWithoutTracing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		if task.TurnTracking() == nil {
 			t.Error("TurnTracking() = nil, want the turns followed in an untraced task")
 		}
@@ -560,6 +572,7 @@ func TestTurnTrackingRunsWithoutTracing(t *testing.T) {
 
 		off := false
 		quiet := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:             pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			EnableTurnTracking: &off,
 		})
 		if quiet.TurnTracking() != nil {
@@ -600,6 +613,7 @@ func TestASlowObserverDoesNotHoldUpThePipeline(t *testing.T) {
 		arrived := make(chan struct{})
 		var once sync.Once
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers:               []processor.Observer{slow},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
@@ -670,6 +684,7 @@ func TestAnObserverFarBehindLosesNothing(t *testing.T) {
 		keeping := &slowObserver{}
 
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{stalled, keeping},
 		})
 
@@ -698,7 +713,9 @@ func TestAnObserverFarBehindLosesNothing(t *testing.T) {
 func TestAddObserverWhileRunning(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		late := &slowObserver{}
-		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 
 		done := runTask(t, task)
 		task.AddObserver(late)
@@ -718,6 +735,7 @@ func TestRemoveObserverStopsReporting(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		watching := &slowObserver{}
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{watching},
 		})
 
@@ -745,6 +763,7 @@ func TestRemoveObserverAfterTheRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		watching := &slowObserver{}
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{watching},
 		})
 
@@ -796,6 +815,7 @@ func TestPipelineStartedReachesObservers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		watching := &startedObserver{}
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{watching},
 		})
 
@@ -830,6 +850,7 @@ func TestOnReachedDownstreamRegistersLateHandlers(t *testing.T) {
 			later []frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.FrameTypes(&frames.TextFrame{}),
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -868,6 +889,7 @@ func TestSetReachedFilterReplacesTheSelection(t *testing.T) {
 			seen []frames.Frame
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -930,7 +952,9 @@ func TestUpstreamReachedFiltersSelectWhatIsReported(t *testing.T) {
 				sawErr  bool
 				errFrom = frames.NewErrorFrame("upstream report")
 			)
-			task := pipeline.NewWorker(pipeline.New(newUpstreamOnce(errFrom)), pipeline.WorkerConfig{})
+			task := pipeline.NewWorker(pipeline.New(newUpstreamOnce(errFrom)), pipeline.WorkerConfig{
+				Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			})
 			event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
 				if _, ok := f.(*frames.ErrorFrame); ok {
 					mu.Lock()
@@ -970,6 +994,7 @@ func TestProviderTurnFramesKeepThePipelineAlive(t *testing.T) {
 			reports int
 		)
 		task := pipeline.NewWorker(pipeline.New(newEcho()), pipeline.WorkerConfig{
+			Params:              pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			IdleTimeout:         idleTimeout,
 			CancelOnIdleTimeout: new(bool), // report the quiet, leave the run alone
 		})

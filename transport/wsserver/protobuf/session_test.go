@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport/wsserver"
@@ -148,7 +149,7 @@ func (s *session) receive(t *testing.T) (websocket.MessageType, frames.Frame) {
 	if err != nil {
 		t.Fatalf("client read: %v", err)
 	}
-	f, err := protobuf.New().Deserialize(data)
+	f, err := wstest.OnlyFrame(protobuf.New().Deserialize(data))
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}

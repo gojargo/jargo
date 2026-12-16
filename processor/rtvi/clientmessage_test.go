@@ -59,7 +59,9 @@ type client struct {
 
 func newClient(t *testing.T) *client {
 	t.Helper()
-	return newClientWith(t, pipeline.WorkerConfig{})
+	return newClientWith(t, pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 }
 
 // newClientWith is newClient for a worker configured with cfg.

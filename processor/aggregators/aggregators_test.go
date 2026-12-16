@@ -60,6 +60,7 @@ func TestUserAggregatorTriggersLLMOnFinal(t *testing.T) {
 
 		triggered := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -115,6 +116,7 @@ func TestUserAggregatorTurnTakingGatesOnEndOfTurn(t *testing.T) {
 
 		triggered := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -182,6 +184,7 @@ func TestUserAggregatorKeepsTheTranscriptThatEndsTheTurn(t *testing.T) {
 
 		triggered := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -247,6 +250,7 @@ func TestUserAggregatorDoesNotAnswerATranscriptOutsideATurn(t *testing.T) {
 
 		runs := make(chan struct{}, 4)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -302,7 +306,9 @@ func TestAssistantAggregatorCommitsPartialOnInterruption(t *testing.T) {
 		convo := frames.NewLLMContext("system")
 		pair := aggregators.New(convo)
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -332,7 +338,9 @@ func TestAssistantAggregatorCollectsResponse(t *testing.T) {
 		convo := frames.NewLLMContext("system")
 		pair := aggregators.New(convo)
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -362,7 +370,9 @@ func TestAssistantAggregatorCollectsVisionResponse(t *testing.T) {
 		convo := frames.NewLLMContext("system")
 		pair := aggregators.New(convo)
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -409,6 +419,7 @@ func TestUserAggregatorKeepsTheSpeechThatOpensTheTurn(t *testing.T) {
 
 		triggered := make(chan struct{}, 1)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -485,6 +496,7 @@ func TestUserAggregatorRunsInferenceBeforeDeferredFinalization(t *testing.T) {
 
 		triggered := make(chan struct{}, 4)
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -543,7 +555,9 @@ func TestUserAggregatorCommitsWhatIsHeldWhenTheSessionEnds(t *testing.T) {
 			StopTimeout: 3 * time.Second,
 		}))
 
-		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 

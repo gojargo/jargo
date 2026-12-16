@@ -20,7 +20,9 @@ import (
 func runAssistant(t *testing.T, convo *frames.LLMContext, queue func(task *pipeline.Worker)) {
 	t.Helper()
 	pair := aggregators.New(convo)
-	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 
@@ -150,6 +152,7 @@ func TestUserAggregatorDropsInputWhileMuted(t *testing.T) {
 		var mu sync.Mutex
 		var muteStarted, muteStopped int
 		task := pipeline.NewWorker(pipeline.New(pair.User()), pipeline.WorkerConfig{
+			Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			ReachedDownstreamFilter: pipeline.AnyFrame,
 		})
 		event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -220,7 +223,9 @@ func TestAssistantAggregatorCommitsSpeechThatHasNoResponseAroundIt(t *testing.T)
 		convo := frames.NewLLMContext("system")
 		pair := aggregators.New(convo)
 
-		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{})
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 

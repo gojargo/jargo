@@ -63,6 +63,7 @@ func runSyncParallel(t *testing.T, spp *pipeline.SyncParallelPipeline, in []fram
 	var mu sync.Mutex
 	var got []frames.Frame
 	task := pipeline.NewWorker(pipeline.New(spp), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

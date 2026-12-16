@@ -56,7 +56,9 @@ func (p *twoStep) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 // a timeout are each one step of the session.
 func TestATimeoutNeverFiresInTheMiddleOfAFrame(t *testing.T) {
 	p := newTwoStep()
-	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(p), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	done := runTask(t, task)
 
 	task.QueueFrame(frames.NewTextFrame("hello"))

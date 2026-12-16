@@ -89,7 +89,11 @@ func tracedTTS(t *testing.T, svc *tts.Base, feed func(task *pipeline.Worker)) []
 	no := false
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		EnableTracing: true,
-		Params:        pipeline.Params{EnableMetrics: true, SendInitialEmptyMetrics: &no},
+		Params: pipeline.Params{
+			EnableUsageMetrics:      new(false),
+			EnableMetrics:           new(true),
+			SendInitialEmptyMetrics: &no,
+		},
 	})
 	done := make(chan error, 1)
 	go func() { done <- task.Run(context.Background(), workers.Params{}) }()

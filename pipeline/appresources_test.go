@@ -16,11 +16,16 @@ import (
 func TestWorkerAppResources(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		shared := map[string]string{"db": "orders"}
-		w := pipeline.NewWorker(pipeline.New(), pipeline.WorkerConfig{AppResources: shared})
+		w := pipeline.NewWorker(pipeline.New(), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			AppResources: shared,
+		})
 		if got, ok := w.AppResources().(map[string]string); !ok || got["db"] != "orders" {
 			t.Errorf("AppResources = %v, want the configured value", w.AppResources())
 		}
-		if got := pipeline.NewWorker(pipeline.New(), pipeline.WorkerConfig{}).AppResources(); got != nil {
+		if got := pipeline.NewWorker(pipeline.New(), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		}).AppResources(); got != nil {
 			t.Errorf("AppResources = %v, want nil by default", got)
 		}
 	})
@@ -45,7 +50,10 @@ func TestProcessorCanReachAppResources(t *testing.T) {
 		shared := &struct{ name string }{"shared"}
 		r := &resourceReader{seen: make(chan any, 1)}
 		r.Base = processor.New("Reader", r)
-		w := pipeline.NewWorker(pipeline.New(r), pipeline.WorkerConfig{AppResources: shared})
+		w := pipeline.NewWorker(pipeline.New(r), pipeline.WorkerConfig{
+			Params:       pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			AppResources: shared,
+		})
 		runDone := make(chan error, 1)
 		go func() { runDone <- w.Run(context.Background(), workers.Params{}) }()
 		defer func() {

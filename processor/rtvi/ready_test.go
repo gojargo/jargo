@@ -22,6 +22,7 @@ func TestTheProcessorFiresOnBotStarted(t *testing.T) {
 		event.OnSignal(proc.Events(), rtvi.EventBotStarted, func(context.Context) { started.Add(1) })
 
 		task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+			Params:    pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 			Observers: []processor.Observer{rtvi.NewObserver(proc)},
 		})
 		done := make(chan error, 1)

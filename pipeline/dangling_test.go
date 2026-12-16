@@ -70,7 +70,10 @@ func TestDanglingTasksAreReported(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 
 			release, cancel := context.WithCancel(context.Background())
-			w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{CheckDanglingTasks: &check})
+			w := pipeline.NewWorker(pipeline.New(newLingerer(release)), pipeline.WorkerConfig{
+				Params:             pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+				CheckDanglingTasks: &check,
+			})
 			done := make(chan error, 1)
 			go func() { done <- w.Run(context.Background(), workers.Params{}) }()
 			w.StopWhenDone()
@@ -128,7 +131,10 @@ func TestWorkerRunsOnTheTaskManagerItIsGiven(t *testing.T) {
 		defer cancel()
 
 		probe := newTaskManagerProbe()
-		w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{TaskManager: tm})
+		w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{
+			Params:      pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			TaskManager: tm,
+		})
 		if w.TaskManager() != tm {
 			t.Error("the worker built a task manager of its own")
 		}
@@ -163,7 +169,9 @@ func TestWorkerRunsOnTheRunnersTaskManager(t *testing.T) {
 		release, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		probe := newTaskManagerProbe()
-		w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{})
+		w := pipeline.NewWorker(pipeline.New(probe, newLingerer(release)), pipeline.WorkerConfig{
+			Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		})
 		off := false
 		runner := workers.NewRunner(workers.RunnerConfig{HandleInterrupt: &off})
 		runner.AddWorkers(t.Context(), w)

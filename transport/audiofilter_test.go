@@ -106,7 +106,9 @@ func filterParams(f *invertingFilter) transport.Params {
 
 func runOutput(t *testing.T, o *fakeOutput) (*pipeline.Worker, func()) {
 	t.Helper()
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
 	return task, func() {
@@ -309,7 +311,10 @@ func runInputWithFilter(t *testing.T, in *fakeInput, chunks [][]byte, after ...f
 		mu  sync.Mutex
 		run filterRun
 	)
-	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{ReachedDownstreamFilter: pipeline.AnyFrame})
+	task := pipeline.NewWorker(pipeline.New(in), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		if a, ok := f.(*frames.InputAudioRawFrame); ok {
 			mu.Lock()
@@ -361,7 +366,9 @@ func runFilteredOutput(t *testing.T, filter *failingFilter, send ...frames.Frame
 		mu  sync.Mutex
 		run filterRun
 	)
-	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{})
+	task := pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params: pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+	})
 	event.On(&task.Registry, pipeline.EventPipelineError, func(_ context.Context, ef *frames.ErrorFrame) {
 		mu.Lock()
 		run.errors = append(run.errors, ef)

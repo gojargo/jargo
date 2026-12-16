@@ -7,7 +7,7 @@
 // A service records the measurements it pushes in its MetricsFrames, so what is
 // exported is what the pipeline measures: the timings with metrics enabled, the
 // usage with usage metrics enabled (pipeline.Params EnableMetrics and
-// EnableUsageMetrics). The service processors record through the global meter,
+// EnableUsageMetrics, both on by default). The service processors record through the global meter,
 // so instrumentation costs nothing until a MeterProvider is installed. Call Init at startup to
 // export over OTLP; an OpenTelemetry Collector forwards the metrics to
 // Prometheus or any other backend.

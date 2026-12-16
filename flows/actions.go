@@ -291,11 +291,14 @@ func (am *actionManager) scheduleDeferredPostActions(actions []ActionConfig) {
 }
 
 // clearDeferredPostActions drops any post-actions still waiting, which is what
-// leaving a node does: they belonged to the node being left.
-func (am *actionManager) clearDeferredPostActions() {
+// leaving a node does: they belonged to the node being left. It returns them,
+// so they can be scheduled again.
+func (am *actionManager) clearDeferredPostActions() []ActionConfig {
 	am.mu.Lock()
+	actions := am.deferred
 	am.deferred = nil
 	am.mu.Unlock()
+	return actions
 }
 
 // runDeferredPostActions runs the post-actions a node deferred, once.

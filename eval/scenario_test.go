@@ -299,6 +299,12 @@ func TestAFileKnowsItsNameAndPathAndFindsAScenarioByName(t *testing.T) {
 	})
 }
 
+func TestAFileThatIsNotValidYAMLIsRejected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mustContain(t, loadFileErr(t, "name: broken\nscenarios: [\n"), "not valid YAML")
+	})
+}
+
 func TestGroupNeedsAName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		mustContain(t, loadFileErr(t, "scenarios: [{name: a, turns: []}]\n"), "missing or invalid 'name:'")

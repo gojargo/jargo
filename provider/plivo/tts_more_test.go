@@ -618,8 +618,8 @@ func TestInterruptionOnALostConnection(t *testing.T) {
 	}
 }
 
-// A text tries to connect again, but not after a 401 or before the
-// Retry-After time.
+// A text connects again only once a failed handshake's wait is over, and never
+// after a 401.
 func TestRefusedHandshakeReportsItsReason(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -636,7 +636,9 @@ func TestRefusedHandshakeReportsItsReason(t *testing.T) {
 			StatusCode: 429, Header: http.Header{"Retry-After": {"60"}}, Body: []byte(`{"code": "concurrency_limit"}`),
 			Err: errHandshakeRefused,
 		}, 1, `{"code": "concurrency_limit"}`},
-		{"EOF", io.EOF, 4, ""},
+		// The first text retries at once; the texts after it fall within the
+		// backoff, so they go unsent without a handshake.
+		{"EOF", io.EOF, 2, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newFakePlivo(t)

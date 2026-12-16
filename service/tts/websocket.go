@@ -197,9 +197,16 @@ func (w *Websocket) SetWebsocket(conn wsservice.Connection) { w.ws.SetWebsocket(
 
 // Dial opens a connection with the service's timeouts applied: how long a
 // close waits for the peer, and how long a send may wait on one that has
-// stopped reading.
+// stopped reading. Failed handshakes hold back the next ones (see
+// wsservice.Base.WebsocketConnect): while they do, it fails with
+// wsservice.ErrConnectDeferred without a handshake.
 func (w *Websocket) Dial(ctx context.Context, url string, header http.Header, readLimit int64) (*wsutil.Conn, error) {
-	return w.opts.Dial(ctx, url, header, readLimit)
+	var conn *wsutil.Conn
+	err := w.WebsocketConnect(ctx, func(ctx context.Context) (err error) {
+		conn, err = w.opts.Dial(ctx, url, header, readLimit)
+		return err
+	})
+	return conn, err
 }
 
 // DialSubprotocols opens a connection as Dial does, offering subprotocols in
@@ -208,8 +215,25 @@ func (w *Websocket) Dial(ctx context.Context, url string, header http.Header, re
 func (w *Websocket) DialSubprotocols(
 	ctx context.Context, url string, header http.Header, readLimit int64, subprotocols []string,
 ) (*wsutil.Conn, error) {
-	return w.opts.DialSubprotocols(ctx, url, header, readLimit, subprotocols)
+	var conn *wsutil.Conn
+	err := w.WebsocketConnect(ctx, func(ctx context.Context) (err error) {
+		conn, err = w.opts.DialSubprotocols(ctx, url, header, readLimit, subprotocols)
+		return err
+	})
+	return conn, err
 }
+
+// WebsocketConnect makes a handshake with a dial of the service's own, held
+// back after failed handshakes as Dial is (see
+// wsservice.Base.WebsocketConnect).
+func (w *Websocket) WebsocketConnect(ctx context.Context, dial func(ctx context.Context) error) error {
+	return w.ws.WebsocketConnect(ctx, w.ReportError, dial)
+}
+
+// ConnectHeldBack reports whether failed handshakes hold back a new one. A
+// service that connects on demand, on each text to speak, checks it to skip
+// connecting quietly.
+func (w *Websocket) ConnectHeldBack() bool { return w.ws.ConnectHeldBack() }
 
 // Connect readies the base for a fresh connection: reconnection is allowed
 // again, and the streak of instant failures starts over. A service calls it

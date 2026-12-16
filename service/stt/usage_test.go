@@ -26,7 +26,8 @@ func collectSTTUsage(t *testing.T, svc processor.Processor, usageMetrics bool) [
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		Params: pipeline.Params{
-			EnableUsageMetrics: usageMetrics,
+			EnableMetrics:      new(false),
+			EnableUsageMetrics: new(usageMetrics),
 		},
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {

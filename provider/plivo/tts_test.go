@@ -466,7 +466,20 @@ func newTestTTS(p *fakePlivo, cfg TTSConfig, opts ...tts.Option) (*tts.Base, *sy
 		cfg.Voice = "test-voice"
 	}
 	b, s := newTTS(cfg, opts...)
-	s.dial = p.dial
+	// The fake stands in for the handshake alone, so failed ones still hold
+	// back the next as they do in the service.
+	s.dial = func(ctx context.Context, url string, header http.Header) (wsservice.Connection, http.Header, error) {
+		var (
+			conn    wsservice.Connection
+			reply   http.Header
+			dialErr error
+		)
+		err := s.ws.WebsocketConnect(ctx, func(ctx context.Context) error {
+			conn, reply, dialErr = p.dial(ctx, url, header)
+			return dialErr
+		})
+		return conn, reply, err
+	}
 	return b, s
 }
 

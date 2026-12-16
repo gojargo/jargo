@@ -170,6 +170,7 @@ func run(t *testing.T, procs []processor.Processor, script ...any) ([]frames.Fra
 	t.Helper()
 	off := false
 	w := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		IdleTimeout:             -1,
 		EnableRTVI:              &off,
 		ReachedDownstreamFilter: pipeline.AnyFrame,

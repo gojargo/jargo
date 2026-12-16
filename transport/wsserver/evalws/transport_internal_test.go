@@ -19,6 +19,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/wstest"
 	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/transport/wsserver"
 )
@@ -312,7 +313,7 @@ func registerImage(t *testing.T, s *Serializer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Deserialize(message); err != nil {
+	if _, err := wstest.OnlyFrame(s.Deserialize(message)); err != nil {
 		t.Fatal(err)
 	}
 }

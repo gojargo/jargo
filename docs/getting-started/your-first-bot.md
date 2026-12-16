@@ -89,8 +89,6 @@ task := pipeline.NewWorker(pipeline.New(
 	Params: pipeline.Params{
 	    AudioInSampleRate:  16000,
 	    AudioOutSampleRate: opus.SampleRate,
-	    EnableMetrics:      true,
-	    EnableUsageMetrics: true,
 	},
 })
 ```

@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
@@ -147,6 +148,7 @@ func runWriting(t *testing.T, o processor.Processor) *outputRun {
 	t.Helper()
 	run := &outputRun{}
 	run.worker = pipeline.NewWorker(pipeline.New(o), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		EnableRTVI:              new(false),
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 		ReachedUpstreamFilter:   pipeline.AnyFrame,
@@ -201,6 +203,53 @@ func TestBaseOutputDownstreamSystemFramesAreWrittenRightAway(t *testing.T) {
 		synctest.Wait()
 		if !o.wrote(frame) {
 			t.Error("the system frame was not written")
+		}
+	})
+}
+
+func TestBaseOutputHeartbeatPassesQueuedAudioWhileOtherControlFramesWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newWritingOutput(writeTestParams())
+		release := make(chan struct{})
+		o.holdAudio = release
+		run := runWriting(t, o)
+
+		run.worker.QueueFrame(frames.NewOutputAudioRawFrame(make([]byte, 16000*2), 16000, 1))
+		time.Sleep(50 * time.Millisecond)
+
+		nextTurn := frames.NewTTSStartedFrame()
+		heartbeat := frames.NewHeartbeatFrame(0)
+		run.worker.QueueFrame(nextTurn)
+		run.worker.QueueFrame(heartbeat)
+		synctest.Wait()
+		if !run.pushed(heartbeat) {
+			t.Error("the heartbeat waited behind the audio before going on")
+		}
+		if !o.wrote(heartbeat) {
+			t.Error("the heartbeat was not written right away")
+		}
+		if o.wrote(nextTurn) {
+			t.Error("the control frame was written before the audio ahead of it")
+		}
+
+		close(release)
+		time.Sleep(2 * time.Second)
+		if !o.wrote(nextTurn) {
+			t.Error("the control frame was not written once the audio was sent")
+		}
+		if n := countFrame(o.writtenFrames(), heartbeat); n != 1 {
+			t.Errorf("the heartbeat was written %d times, want once", n)
+		}
+		run.mu.Lock()
+		var order []frames.Frame
+		for _, p := range run.passed {
+			if p.frame == heartbeat || p.frame == nextTurn {
+				order = append(order, p.frame)
+			}
+		}
+		run.mu.Unlock()
+		if !slices.Equal(order, []frames.Frame{heartbeat, nextTurn}) {
+			t.Errorf("pushed %v, want the heartbeat ahead of the control frame", order)
 		}
 	})
 }
@@ -874,4 +923,56 @@ func TestBaseOutputDTMFReachesAnOverrideOfWriteDTMF(t *testing.T) {
 			t.Errorf("handled %v, want both DTMF frames", handled)
 		}
 	})
+}
+
+// skipPacingTurn is 100 ms of audio, then 50 ms the user can't interrupt.
+func skipPacingTurn() []frames.Frame {
+	first := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1, 2}, 1600), 16000, 1)
+	second := frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{3, 4}, 800), 16000, 1)
+	second.SetInterruptible(false)
+	return []frames.Frame{first, second, frames.NewTTSStoppedFrame()}
+}
+
+func TestBaseOutputAudioIsWrittenInChunksWhetherPacedOrNot(t *testing.T) {
+	for _, skipPacing := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			params := writeTestParams()
+			params.AudioOutSkipPacing = skipPacing
+			o := newWritingOutput(params)
+			run := runWriting(t, o)
+			for _, f := range skipPacingTurn() {
+				run.worker.QueueFrame(f)
+			}
+			time.Sleep(time.Second)
+
+			// 40 ms chunks, each with the flag of its audio, the last one padded
+			// with silence.
+			var sizes []int
+			var interruptible []bool
+			for _, f := range o.writtenAudio() {
+				sizes = append(sizes, len(f.(frames.AudioFrame).AudioData().Audio)) //nolint:forcetypeassert // audio only
+				interruptible = append(interruptible, frames.Interruptible(f))
+			}
+			if want := []int{1280, 1280, 1280, 1280}; !slices.Equal(sizes, want) {
+				t.Errorf("skip pacing %v: chunk sizes = %v, want %v", skipPacing, sizes, want)
+			}
+			if want := []bool{true, true, false, false}; !slices.Equal(interruptible, want) {
+				t.Errorf("skip pacing %v: interruptible = %v, want %v", skipPacing, interruptible, want)
+			}
+		})
+	}
+}
+
+func TestBaseOutputUnpacedAudioCannotBeMixed(t *testing.T) {
+	params := writeTestParams()
+	params.AudioOutSkipPacing = true
+	params.AudioOutMixer = &controlMixer{}
+	if err := params.Validate(); err == nil {
+		t.Error("unpaced audio output with a mixer was accepted")
+	}
+	params.AudioOutMixer = nil
+	params.AudioOutMixers = map[string]audio.Mixer{"": &controlMixer{}}
+	if err := params.Validate(); err == nil {
+		t.Error("unpaced audio output with destination mixers was accepted")
+	}
 }

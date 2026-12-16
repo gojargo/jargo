@@ -53,9 +53,14 @@ func (o Options) Apply(conn *wsutil.Conn) {
 }
 
 // Dial opens a connection as wsutil.Dial does and applies the timeouts the
-// options give to it.
+// options give to it. A context carrying a service's handshake gate (see
+// WithConnectGate) holds the connection back after failed handshakes.
 func (o Options) Dial(ctx context.Context, url string, header http.Header, readLimit int64) (*wsutil.Conn, error) {
-	conn, err := wsutil.Dial(ctx, url, header, readLimit)
+	var conn *wsutil.Conn
+	err := gated(ctx, func(ctx context.Context) (err error) {
+		conn, err = wsutil.Dial(ctx, url, header, readLimit)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -65,11 +70,15 @@ func (o Options) Dial(ctx context.Context, url string, header http.Header, readL
 
 // DialSubprotocols opens a connection as wsutil.DialSubprotocols does, offering
 // subprotocols in the handshake, and applies the timeouts the options give to
-// it.
+// it. A handshake gate the context carries applies as it does to Dial.
 func (o Options) DialSubprotocols(
 	ctx context.Context, url string, header http.Header, readLimit int64, subprotocols []string,
 ) (*wsutil.Conn, error) {
-	conn, err := wsutil.DialSubprotocols(ctx, url, header, readLimit, subprotocols)
+	var conn *wsutil.Conn
+	err := gated(ctx, func(ctx context.Context) (err error) {
+		conn, err = wsutil.DialSubprotocols(ctx, url, header, readLimit, subprotocols)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

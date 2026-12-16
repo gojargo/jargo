@@ -75,6 +75,7 @@ func runCollector(t *testing.T, proc processor.Processor) (*pipeline.Worker, <-c
 	t.Helper()
 	out := make(chan string, 64)
 	task := pipeline.NewWorker(pipeline.New(proc), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -451,6 +452,7 @@ func collectMetadata(t *testing.T, sw *pipeline.ServiceSwitcher) (*pipeline.Work
 		seen []string
 	)
 	task := pipeline.NewWorker(pipeline.New(sw), pipeline.WorkerConfig{
+		Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 		ReachedDownstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
@@ -680,6 +682,7 @@ func TestMetadataFromOutsideReachesEveryService(t *testing.T) {
 					down, up int
 				)
 				task := pipeline.NewWorker(pipeline.New(procs...), pipeline.WorkerConfig{
+					Params:                  pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
 					ReachedDownstreamFilter: pipeline.AnyFrame,
 					ReachedUpstreamFilter:   pipeline.AnyFrame,
 				})
