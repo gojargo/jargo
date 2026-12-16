@@ -21,13 +21,10 @@ type GateFunc func(frames.Frame) bool
 //
 // System frames are never held, whatever the gate says, because a pipeline that
 // cannot hear about an interruption while a gate is closed would have no way out
-// of it. Frames traveling the other way are not this gate's business and pass
+// of it. Neither are EndFrame and StopFrame, which end or stop the pipeline:
+// they always pass through, and frames still held when the pipeline ends are
+// dropped. Frames traveling the other way are not this gate's business and pass
 // untouched.
-//
-// Ending the run is not a system frame, so a closed gate holds that too and the
-// processors behind it never hear the run end. A pipeline carrying a gate has to
-// open it before shutting down; canceling works either way, since that is a
-// system frame.
 type Gated struct {
 	*processor.Base
 	openFn  GateFunc
@@ -78,9 +75,10 @@ func (g *Gated) ProcessFrame(
 		return err
 	}
 
-	// A gate that swallowed these would have no way of ever being told to open
-	// again, or to shut down.
-	if _, ok := frame.(frames.SystemFrame); ok {
+	// Frames that must never be held: system frames, and the frames that end or
+	// stop the pipeline.
+	switch frame.(type) {
+	case frames.SystemFrame, *frames.EndFrame, *frames.StopFrame:
 		return g.PushFrame(ctx, frame, dir)
 	}
 	if dir != g.dir {

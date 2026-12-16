@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/notify"
@@ -37,8 +38,7 @@ func collectGated(
 
 	runDone := make(chan error, 1)
 	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
-	// feed ends the run itself: a gate left closed holds the frame that ends it,
-	// so those runs have to be canceled instead.
+	// feed ends the run itself.
 	feed(task)
 
 	select {
@@ -114,9 +114,7 @@ func TestGatedStartsOpenAndCloses(t *testing.T) {
 			task.QueueFrame(frames.NewTextFrame("close"))
 			task.QueueFrame(frames.NewTextFrame("held"))
 			time.Sleep(50 * time.Millisecond)
-			// The gate is closed, so the frame that ends a run would be held with
-			// the rest. Canceling is a system frame and gets through.
-			task.Cancel(t.Context(), "")
+			task.StopWhenDone()
 		})
 
 		// The frame that closes the gate is held with the rest rather than passing.
@@ -153,7 +151,7 @@ func TestGatedReleasesWhatACloseHeld(t *testing.T) {
 }
 
 // A system frame is never held: a gate that swallowed one would have no way of
-// hearing about an interruption or a shutdown while it was closed.
+// hearing about an interruption while it was closed.
 func TestGatedNeverHoldsASystemFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := aggregators.NewGated("Gate", aggregators.GatedConfig{
@@ -164,8 +162,7 @@ func TestGatedNeverHoldsASystemFrame(t *testing.T) {
 		got := collectGated(t, []processor.Processor{g}, func(task *pipeline.Worker) {
 			task.QueueFrame(frames.NewUserStartedSpeakingFrame())
 			time.Sleep(50 * time.Millisecond)
-			// The gate never opened, so the run has to be canceled.
-			task.Cancel(t.Context(), "")
+			task.StopWhenDone()
 		})
 
 		found := false
@@ -181,6 +178,49 @@ func TestGatedNeverHoldsASystemFrame(t *testing.T) {
 }
 
 // The conversation is held until the notifier fires, then released.
+// The EndFrame that ends the run gets through a closed gate, and the frames it
+// still holds are dropped.
+func TestGatedClosedGateDropsHeldFramesOnEnd(t *testing.T) {
+	g := aggregators.NewGated("Gate", aggregators.GatedConfig{
+		Open:  func(f frames.Frame) bool { _, ok := f.(frames.ImageFrame); return ok },
+		Close: func(f frames.Frame) bool { _, ok := f.(*frames.LLMFullResponseStartFrame); return ok },
+	})
+
+	pipelinetest.RunTest(t, g, pipelinetest.Options{
+		FramesToSend:       []frames.Frame{frames.NewTextFrame("Hello, "), frames.NewTextFrame("world.")},
+		ExpectedDownFrames: []frames.Frame{},
+	})
+}
+
+// A StopFrame gets through a closed gate, and the frames held stay held for the
+// gate's next opening.
+func TestGatedClosedGatePassesStopFrame(t *testing.T) {
+	g := aggregators.NewGated("Gate", aggregators.GatedConfig{
+		Open:  func(f frames.Frame) bool { _, ok := f.(frames.ImageFrame); return ok },
+		Close: func(f frames.Frame) bool { _, ok := f.(*frames.LLMFullResponseStartFrame); return ok },
+	})
+
+	pipelinetest.RunTest(t, g, pipelinetest.Options{
+		FramesToSend: []frames.Frame{
+			frames.NewTextFrame("Hello, "), frames.NewTextFrame("world."), frames.NewStopFrame(),
+		},
+		ExpectedDownFrames: []frames.Frame{&frames.StopFrame{}},
+		SendEndFrame:       new(false),
+	})
+
+	down, _ := pipelinetest.RunTest(t, g, pipelinetest.Options{
+		FramesToSend: []frames.Frame{frames.NewOutputImageRawFrame([]byte("image"), 0, 0, "RGB")},
+		ExpectedDownFrames: []frames.Frame{
+			&frames.OutputImageRawFrame{}, &frames.TextFrame{}, &frames.TextFrame{},
+		},
+	})
+	for i, want := range map[int]string{1: "Hello, ", 2: "world."} {
+		if f, ok := down[i].(*frames.TextFrame); !ok || f.Text != want {
+			t.Fatalf("down[%d] = %v, want the text %q", i, down[i], want)
+		}
+	}
+}
+
 func TestGatedContextWaitsForTheNotifier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		n := notify.NewEventNotifier()

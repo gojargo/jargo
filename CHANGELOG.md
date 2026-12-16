@@ -648,6 +648,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not forwarded. In speech-to-speech mode the deferred write logs it as its task
   failing, and the write at the end of a response returns it from the assistant
   aggregator.
+- `aggregators.Gated` lets `EndFrame` and `StopFrame` through a closed gate,
+  so the processors behind it hear the pipeline end or stop. Frames still held
+  when the pipeline ends are dropped; a stop keeps them for the gate's next
+  opening.
 
 ### Added
 
