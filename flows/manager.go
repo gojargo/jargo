@@ -101,12 +101,15 @@ type Config struct {
 // the node's objective and its toolset. The LLM service's tool loop then carries
 // out each transition. Build one with New and enter the graph with Initialize.
 //
-// A node's prompts may refer to the flow's state with {{ key }} placeholders,
-// in RoleMessage, the text of TaskMessages, and "tts_say" text. They are
-// filled in each time the node is entered, so a value a handler stored earlier
-// in the conversation can appear in a later prompt, including after a context
-// reset. {{ order.size }} walks into a stored map, a key that is missing fails
-// the entry with ErrFlow, and \{{ key }} is left as the literal {{ key }}.
+// A node with RenderPlaceholders set may refer to the flow's state with
+// {{ key }} placeholders, in RoleMessage, the text of TaskMessages, and
+// "tts_say" text. They are filled in each time the node is entered, so a value
+// a handler stored earlier in the conversation can appear in a later prompt,
+// including after a context reset. {{ order.size }} walks into a stored map, a
+// key that is missing fails the entry with ErrFlow, and \{{ key }} is left as
+// the literal {{ key }}. A Flow sets RenderPlaceholders on the nodes it builds.
+// Any other node is sent as written, so text a handler builds from caller or
+// LLM input is never read as a placeholder.
 //
 // An RTVI client is told about each node too, so it can follow the
 // conversation through the flow. On entering a node the manager queues an
@@ -384,7 +387,7 @@ func (fm *FlowManager) setNode(ctx context.Context, id string, node *NodeConfig,
 // the persona, the objective and the toolset, calls the EventNodeEntered
 // handlers and tells an RTVI client, asks for a response where the node speaks
 // on entry, and runs the post-actions.
-func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfig, via string) error {
+func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfig, via string) (err error) {
 	fm.mu.Lock()
 	// Whatever transition was pending belongs to the node being left. Clearing it
 	// here covers every way of arriving: the tool loop, which has already taken
@@ -392,17 +395,22 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 	fm.pending = nil
 	fm.mu.Unlock()
 
-	if err := validateNode(id, node); err != nil {
+	if err = validateNode(id, node); err != nil {
 		return err
 	}
-	node, err := fm.renderNode(id, node)
+	node, err = fm.prepareNode(id, node)
 	if err != nil {
 		return err
 	}
 	slog.DebugContext(ctx, "flows: setting node", "node", id)
 
-	// The post-actions still waiting belong to the node being left.
-	fm.actions.clearDeferredPostActions()
+	restorePostActions := fm.setAsidePostActions()
+	tookOver := false
+	defer func() {
+		if err != nil && !tookOver {
+			restorePostActions()
+		}
+	}()
 
 	if err = fm.registerActions(node); err != nil {
 		return err
@@ -417,9 +425,7 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 		return err
 	}
 
-	if err := fm.updateContext(ctx, node, fm.roleMessages(ctx, node), tools); err != nil {
-		return err
-	}
+	fm.updateContext(ctx, node, fm.roleMessages(ctx, node), tools)
 
 	// via is a function of the node being left, so its metadata is read before
 	// that node's functions are replaced.
@@ -435,6 +441,7 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 		entered.FunctionMetadata = fm.currentFnMetadata[via]
 	}
 	fm.current = id
+	tookOver = true
 	fm.currentFns = names
 	fm.currentFnMetadata = metadata
 	fm.mu.Unlock()
@@ -449,7 +456,7 @@ func (fm *FlowManager) enterNode(ctx context.Context, id string, node *NodeConfi
 
 	if len(node.PostActions) > 0 {
 		if respond {
-			if err := fm.actions.executeActions(ctx, node.PostActions); err != nil {
+			if err = fm.actions.executeActions(ctx, node.PostActions); err != nil {
 				return err
 			}
 		} else {
@@ -507,15 +514,24 @@ func asJSONObject(ctx context.Context, value map[string]any, field, node string)
 	return sent
 }
 
-// renderNode fills the {{ key }} placeholders in the node's prompts from the
-// flow's state: in RoleMessage, the text of each of TaskMessages, and "tts_say"
+// prepareNode copies the node for one entry, filling placeholders if it asks
+// for it. Every task message and action is copied, so the context and the
+// deferred post-actions never hold the application's own slices: an in-place
+// edit to them cannot change a node that is entered again or shared by other
+// conversations.
+//
+// With RenderPlaceholders set, {{ key }} placeholders are filled from the
+// flow's state in RoleMessage, the text of each of TaskMessages, and "tts_say"
 // action text. {{ order.size }} walks into a stored map, and \{{ key }} is left
-// as the literal {{ key }}. Rendering happens on every entry and on a copy, so a
-// prompt sees whatever handlers have stored by then and the node given is left
-// as it was. A placeholder naming a key that is not in state is an ErrFlow.
-func (fm *FlowManager) renderNode(id string, node *NodeConfig) (*NodeConfig, error) {
+// as the literal {{ key }}. This happens on every entry, so a prompt sees
+// whatever handlers have stored by then. A placeholder naming a key that is not
+// in state is an ErrFlow.
+func (fm *FlowManager) prepareNode(id string, node *NodeConfig) (*NodeConfig, error) {
 	var failure error
 	render := func(text string) string {
+		if !node.RenderPlaceholders {
+			return text
+		}
 		return placeholder.ReplaceAllStringFunc(text, func(match string) string {
 			groups := placeholder.FindStringSubmatch(match)
 			if groups[1] != "" {
@@ -642,12 +658,34 @@ func (fm *FlowManager) roleMessages(ctx context.Context, node *NodeConfig) []fra
 	return node.RoleMessages
 }
 
+// setAsidePostActions sets aside the previous node's deferred post-actions, so
+// they cannot run while a node is set up, and returns what puts them back if
+// setup fails. A pre-action may itself have moved the flow on, so they only
+// come back if the previous node is still current.
+func (fm *FlowManager) setAsidePostActions() (restore func()) {
+	fm.mu.Lock()
+	previousNode := fm.current
+	fm.mu.Unlock()
+	previous := fm.actions.clearDeferredPostActions()
+	return func() {
+		if len(previous) == 0 {
+			return
+		}
+		fm.mu.Lock()
+		stillCurrent := fm.current == previousNode
+		fm.mu.Unlock()
+		if stillCurrent {
+			fm.actions.scheduleDeferredPostActions(previous)
+		}
+	}
+}
+
 // updateContext queues the frames that make the node current: the persona, the
 // node's objective and its toolset, in that order. roleMessages are the
 // deprecated persona as messages, which lead the node's messages.
 func (fm *FlowManager) updateContext(
 	ctx context.Context, node *NodeConfig, roleMessages []frames.Message, tools []frames.Tool,
-) error {
+) {
 	out := make([]frames.Frame, 0, 3)
 
 	if node.RoleMessage != "" {
@@ -710,7 +748,6 @@ func (fm *FlowManager) updateContext(
 
 	fm.worker.QueueFrames(out)
 	slog.DebugContext(ctx, "flows: updated context", "strategy", strategy.Strategy)
-	return nil
 }
 
 // summarize produces the conversation summary the reset-with-summary strategy

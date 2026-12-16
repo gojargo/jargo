@@ -28,8 +28,9 @@ var _ Inferencer = (*pipeline.LLMSwitcher)(nil)
 // Failures the fakes below are told to return, so a test can assert on what the
 // manager does with a handler or an inference that did not work.
 var (
-	errTestHandler   = errors.New("kaboom")
-	errTestInference = errors.New("no")
+	errTestHandler     = errors.New("kaboom")
+	errTestInference   = errors.New("no")
+	errPreActionFailed = errors.New("pre-action failed")
 )
 
 // fakeEnq records the frames a FlowManager queues and, like the pipeline,
@@ -1472,6 +1473,39 @@ func TestLeavingANodeDropsItsDeferredPostActions(t *testing.T) {
 		if s, ok := f.(*frames.TTSSpeakFrame); ok && s.Text == "belongs to first" {
 			t.Error("the post-actions of the node that was left must not run")
 		}
+	}
+}
+
+func TestAFailedTransitionKeepsThePreviousNodesPostActions(t *testing.T) {
+	fm, enq := newManager(t)
+	var ran []string
+	record := func(_ context.Context, a ActionConfig, _ *FlowManager) error {
+		ran = append(ran, "a_post")
+		return nil
+	}
+	no := false
+	first := node("a")
+	first.RespondImmediately = &no
+	first.PostActions = []ActionConfig{{Type: "function", Handler: record}}
+	if err := fm.Initialize(context.Background(), first); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	fail := func(context.Context, ActionConfig, *FlowManager) error {
+		return errPreActionFailed
+	}
+	broken := node("b")
+	broken.PreActions = []ActionConfig{{Type: "fail", Handler: fail}}
+	if err := fm.SetNodeFromConfig(context.Background(), broken); !errors.Is(err, ErrFlow) {
+		t.Fatalf("SetNodeFromConfig = %v, want an ErrFlow", err)
+	}
+
+	if got := fm.CurrentNode(); got != "a" {
+		t.Errorf("CurrentNode = %q, want a", got)
+	}
+	enq.QueueFrame(frames.NewBotStoppedSpeakingFrame())
+	if !slices.Equal(ran, []string{"a_post"}) {
+		t.Errorf("ran = %v, want [a_post]", ran)
 	}
 }
 

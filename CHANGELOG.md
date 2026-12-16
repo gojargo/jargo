@@ -404,6 +404,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after it and every stop strategy do not see the frame, and the processor
   running the strategies reports the error. A start strategy of your own
   returns a nil error.
+- **Breaking:** the flow manager fills `{{ key }}` placeholders only in a node
+  with the new `flows.NodeConfig.RenderPlaceholders` set. A `flows.Flow` sets
+  it on every node it builds, so configured flows render as before; a node
+  built in code is sent as written, so text a handler builds from caller or
+  LLM input is never read as a placeholder (which could leak flow state into
+  the prompt). Set `RenderPlaceholders: true` on a hand-built node that relies
+  on placeholders. Each entry also works on a copy of the node's task messages
+  and actions, so the context and the deferred post-actions never hold the
+  application's own slices.
 
 ### Fixed
 
@@ -660,6 +669,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the downstream push that records a finished turn leaves it in place. An
   interruption now also drops an owed run, since the user's new turn brings
   its own.
+- A failed node transition no longer drops the deferred post-actions of the
+  node the flow stays on: they are set aside while the new node is set up and
+  scheduled again if setup fails before the new node takes over (unless a
+  pre-action moved the flow on meanwhile).
 
 ### Added
 
