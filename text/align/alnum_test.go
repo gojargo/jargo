@@ -1,8 +1,10 @@
 package align
 
 import (
+	"context"
 	"testing"
 
+	"github.com/gojargo/jargo/frames"
 	ttstext "github.com/gojargo/jargo/text"
 )
 
@@ -72,7 +74,11 @@ func TestFoldCaseAndAccentsPreservesLength(t *testing.T) {
 // alnumOf runs transform over text and returns the alphanumeric sequence of the
 // input and of the output.
 func alnumOf(transform ttstext.Transform, text string) (before, after string) {
-	return alnumOnly(text), alnumOnly(transform(text))
+	out, err := transform(context.Background(), text, frames.AnyTextType)
+	if err != nil {
+		panic(err)
+	}
+	return alnumOnly(text), alnumOnly(out)
 }
 
 func replaceText(t *testing.T, pattern, with string) ttstext.Transform {

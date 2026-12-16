@@ -614,7 +614,8 @@ type Request struct {
 	Text string
 }
 
-// TextTransform reshapes one unit of text on its way to the provider, and is
+// TextTransform is the text transform shape (text.Transform) as a TTS service
+// takes it: it reshapes one unit of text on its way to the provider, and is
 // told how that unit was aggregated so it can treat a sentence differently from
 // a token or from the content of a matched pattern.
 //
@@ -627,7 +628,7 @@ type Request struct {
 // Returning an error abandons the unit: it produces no audio and the failure is
 // reported as an application error. Speaking the untransformed text instead is
 // not safe, because a transform may exist precisely to take something out.
-type TextTransform func(ctx context.Context, text string, aggregatedBy frames.TextType) (string, error)
+type TextTransform = ttstext.Transform
 
 // TextTransformer pairs a transform with the text type whose units it applies
 // to.

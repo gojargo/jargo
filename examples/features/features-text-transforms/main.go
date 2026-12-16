@@ -57,12 +57,7 @@ const systemInstruction = "You are Siobhan, a billing support assistant for Nexo
 
 // transformer registers a text transform for every unit, whatever its type.
 func transformer(t text.Transform) ttsservice.TextTransformer {
-	return ttsservice.TextTransformer{
-		TextType: frames.AnyTextType,
-		Transform: func(_ context.Context, s string, _ frames.TextType) (string, error) {
-			return t(s), nil
-		},
-	}
+	return ttsservice.TextTransformer{TextType: frames.AnyTextType, Transform: t}
 }
 
 // transportParams builds each transport's parameters when that transport is

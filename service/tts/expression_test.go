@@ -593,11 +593,7 @@ func TestExpressionSurvivesMarkdownStrippedBeforeTheTTS(t *testing.T) {
 		base := newBase(&pushTextSynth{adapter: bracketAdapter{}}, frames.TextTypeSentence)
 		requests := recordRequests(base)
 		llmText := aggregators.NewLLMText("LLMText")
-		llmText.SetTextTransformers(tts.TextTransformer{
-			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
-				return ttstext.StripMarkdown(text), nil
-			},
-		})
+		llmText.SetTextTransformers(tts.TextTransformer{Transform: ttstext.StripMarkdown})
 		runExpressive(t, false, response(written), llmText, base)
 
 		want := "<cheerful> It's <laugh> <cheerful,emphasis> back up <cheerful> now.<400ms> <cheerful> Bye!"

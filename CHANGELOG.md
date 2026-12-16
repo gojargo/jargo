@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `text.Transform` is the one text transform shape,
+  `func(ctx, text, textType) (string, error)`, shared by the STT and TTS
+  services and the LLM text processor: `tts.TextTransform` and
+  `stt.TextTransform` are now aliases of it. The built-in transforms
+  (`text.StripMarkdown`, `text.EmailToSpeech`, `text.ExpandPhoneNumbers`,
+  `text.NormalizeAcronyms`, `text.NormalizeDates`, `text.ExpandCurrency`,
+  `text.ExpandUnits`, and what `text.NewStripMarkdown`,
+  `text.ExpandPercentages`, `text.ExpandNumbers` and `text.ReplaceText`
+  return) have that shape, so they are registered as they are, with no
+  adapter. Call one directly as `text.ExpandCurrency(ctx, s, textType)`.
 - **Breaking:** a `text.PatternHandler` returns an error. The aggregator logs
   it and carries on aggregating, so a failing handler no longer has to panic
   or swallow its error; return `nil` where the handler returned nothing.

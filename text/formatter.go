@@ -122,15 +122,17 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 	return &VoiceFormatter{transforms: ts}, nil
 }
 
-// Transform applies every configured transform to text, in order. Its shape is
-// the one the TTS base's text transformers take, so a VoiceFormatter can be
-// registered as one directly. It never fails: every transform it holds is a
-// plain rewrite of the text.
+// Transform applies every configured transform to text, in order, passing
+// each the text type. It is a Transform, so a VoiceFormatter is registered as
+// one directly.
 func (f *VoiceFormatter) Transform(
-	_ context.Context, text string, _ frames.TextType,
+	ctx context.Context, text string, textType frames.TextType,
 ) (string, error) {
 	for _, t := range f.transforms {
-		text = t(text)
+		var err error
+		if text, err = t(ctx, text, textType); err != nil {
+			return "", err
+		}
 	}
 	return text, nil
 }

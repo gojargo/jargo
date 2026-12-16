@@ -22,7 +22,7 @@ func TestStripMarkdown(t *testing.T) {
 		"see [the docs](x) please": "see the docs please",
 	}
 	for in, want := range cases {
-		if got := StripMarkdown(in); got != want {
+		if got := apply(StripMarkdown, in); got != want {
 			t.Errorf("StripMarkdown(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -31,7 +31,7 @@ func TestStripMarkdown(t *testing.T) {
 func assertStripMarkdown(t *testing.T, strip Transform, cases map[string]string) {
 	t.Helper()
 	for in, want := range cases {
-		if got := strip(in); got != want {
+		if got := apply(strip, in); got != want {
 			t.Errorf("StripMarkdown(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -41,7 +41,7 @@ func assertStripMarkdown(t *testing.T, strip Transform, cases map[string]string)
 func TestStripMarkdownATXHeaders(t *testing.T) {
 	for level := 1; level <= 6; level++ {
 		marker := strings.Repeat("#", level)
-		if got := StripMarkdown(marker + " Title " + marker); got != "Title" {
+		if got := apply(StripMarkdown, marker + " Title " + marker); got != "Title" {
 			t.Errorf("StripMarkdown(%q) = %q, want %q", marker+" Title "+marker, got, "Title")
 		}
 	}
@@ -153,7 +153,7 @@ func TestStripMarkdownMatchesInlineCodeDelimitersByLength(t *testing.T) {
 // Backticks with no matching closer are left as written.
 func TestStripMarkdownLeavesUnmatchedCodeDelimiters(t *testing.T) {
 	for _, in := range []string{"Use ``unclosed` here.", "Use `unclosed`` here.", "Use ``unclosed here."} {
-		if got := StripMarkdown(in); got != in {
+		if got := apply(StripMarkdown, in); got != in {
 			t.Errorf("StripMarkdown(%q) = %q, want it unchanged", in, got)
 		}
 	}
@@ -163,7 +163,7 @@ func TestStripMarkdownLeavesUnmatchedCodeDelimiters(t *testing.T) {
 func TestStripMarkdownRemovesFencedCodeHoldingBackticks(t *testing.T) {
 	for _, fence := range []string{"```", "~~~"} {
 		in := "Before " + fence + "go\nvalue = `code`\n" + fence + " after ``shown``."
-		if got, want := StripMarkdown(in), "Before  after shown."; got != want {
+		if got, want := apply(StripMarkdown, in), "Before  after shown."; got != want {
 			t.Errorf("StripMarkdown(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -213,7 +213,7 @@ func TestStripMarkdownHandlesInlineCodeAndLinksTogether(t *testing.T) {
 // With URL stripping off, a link is left as written.
 func TestStripMarkdownCanKeepLinks(t *testing.T) {
 	text := "See [the docs](https://example.com/docs) here."
-	if got := NewStripMarkdown(false)(text); got != text {
+	if got := apply(NewStripMarkdown(false), text); got != text {
 		t.Errorf("NewStripMarkdown(false)(%q) = %q, want it unchanged", text, got)
 	}
 }
@@ -249,7 +249,7 @@ func TestStripMarkdownBlockquoteMarkerEdgeCases(t *testing.T) {
 }
 
 func TestEmailToSpeech(t *testing.T) {
-	got := EmailToSpeech("Contact user_1@example.com today")
+	got := apply(EmailToSpeech, "Contact user_1@example.com today")
 	want := "Contact user underscore 1 at example dot com today"
 	if got != want {
 		t.Errorf("EmailToSpeech = %q, want %q", got, want)
@@ -261,13 +261,13 @@ func TestEmailToSpeech(t *testing.T) {
 }
 
 func TestExpandPhoneNumbers(t *testing.T) {
-	got := ExpandPhoneNumbers("Call 123-456-7890 now")
+	got := apply(ExpandPhoneNumbers, "Call 123-456-7890 now")
 	want := "Call 1 2 3 4 5 6 7 8 9 0 now"
 	if got != want {
 		t.Errorf("ExpandPhoneNumbers = %q, want %q", got, want)
 	}
 	// A 14-digit blob is not a phone number: bordered by digits, it is skipped.
-	if got := ExpandPhoneNumbers("12345678901234"); got != "12345678901234" {
+	if got := apply(ExpandPhoneNumbers, "12345678901234"); got != "12345678901234" {
 		t.Errorf("long digit run should be untouched, got %q", got)
 	}
 }
@@ -328,13 +328,13 @@ func TestVoiceFormatterDoesNotReadATenDigitAmountAsAPhoneNumber(t *testing.T) {
 }
 
 func TestNormalizeAcronyms(t *testing.T) {
-	got := NormalizeAcronyms("Use the API or HTTP endpoint")
+	got := apply(NormalizeAcronyms, "Use the API or HTTP endpoint")
 	want := "Use the A P I or H T T P endpoint"
 	if got != want {
 		t.Errorf("NormalizeAcronyms = %q, want %q", got, want)
 	}
 	// CamelCase and plural acronyms are left alone.
-	if got := NormalizeAcronyms("IPhone APIs"); got != "IPhone APIs" {
+	if got := apply(NormalizeAcronyms, "IPhone APIs"); got != "IPhone APIs" {
 		t.Errorf("NormalizeAcronyms(camel/plural) = %q, want unchanged", got)
 	}
 	assertTransform(t, "NormalizeAcronyms", NormalizeAcronyms, map[string]string{
@@ -357,7 +357,7 @@ func TestNormalizeDates(t *testing.T) {
 func assertTransform(t *testing.T, name string, transform Transform, cases map[string]string) {
 	t.Helper()
 	for in, want := range cases {
-		if got := transform(in); got != want {
+		if got := apply(transform, in); got != want {
 			t.Errorf("%s(%q) = %q, want %q", name, in, got, want)
 		}
 	}
@@ -365,7 +365,7 @@ func assertTransform(t *testing.T, name string, transform Transform, cases map[s
 
 func assertTransformContains(t *testing.T, name string, transform Transform, in, want string) {
 	t.Helper()
-	if got := transform(in); !strings.Contains(got, want) {
+	if got := apply(transform, in); !strings.Contains(got, want) {
 		t.Errorf("%s(%q) = %q, want it to contain %q", name, in, got, want)
 	}
 }
@@ -413,7 +413,7 @@ func TestExpandCurrency(t *testing.T) {
 		"£1.999":                      "one pound and ninety-nine pence",
 	}
 	for in, want := range cases {
-		if got := ExpandCurrency(in); got != want {
+		if got := apply(ExpandCurrency, in); got != want {
 			t.Errorf("ExpandCurrency(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -708,7 +708,7 @@ func TestExpandCurrencyCurrencyCodeScalesAndSubunits(t *testing.T) {
 // "Audi RS3" and "cars" all keep their letters, not rupees.
 func TestExpandCurrencyCurrencyCodeMustStartAWord(t *testing.T) {
 	for _, in := range []string{"cars 500", "Mrs 500", "Audi RS3 costs more", "RS232 port", "RS 500", "rs 500"} {
-		if got := ExpandCurrency(in); got != in {
+		if got := apply(ExpandCurrency, in); got != in {
 			t.Errorf("ExpandCurrency(%q) = %q, want it unchanged", in, got)
 		}
 	}
@@ -733,7 +733,7 @@ func TestExpandPercentages(t *testing.T) {
 		"3.5% rate":  "three point five percent rate",
 	}
 	for in, want := range cases {
-		if got := ExpandPercentages(false)(in); got != want {
+		if got := apply(ExpandPercentages(false), in); got != want {
 			t.Errorf("ExpandPercentages(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -832,7 +832,7 @@ func TestExpandUnits(t *testing.T) {
 		"Hello world":       "Hello world",
 	}
 	for in, want := range cases {
-		if got := ExpandUnits(in); got != want {
+		if got := apply(ExpandUnits, in); got != want {
 			t.Errorf("ExpandUnits(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -1051,7 +1051,7 @@ func TestExpandUnitsPluralAbbreviationIsStillOneQuantity(t *testing.T) {
 
 func TestExpandUnitsTimeAbbreviationsNotReadInsideWords(t *testing.T) {
 	for _, in := range []string{"5 minor issues", "3 seconds", "2 hours", "1 in 5", "5 minimum", "7 section"} {
-		if got := ExpandUnits(in); got != in {
+		if got := apply(ExpandUnits, in); got != in {
 			t.Errorf("ExpandUnits(%q) = %q, want it unchanged", in, got)
 		}
 	}
@@ -1086,7 +1086,7 @@ func TestExpandNumbersLeadingMinusIsReadAsMinus(t *testing.T) {
 func TestExpandNumbersHyphenBetweenNumbersIsKept(t *testing.T) {
 	expand := ExpandNumbers(0)
 	for _, in := range []string{"5-10", "555-1234", "2024-01-05", "COVID-19", "10 - 5"} {
-		if got := expand(in); strings.Contains(got, "minus") {
+		if got := apply(expand, in); strings.Contains(got, "minus") {
 			t.Errorf("ExpandNumbers(%q) = %q, want no minus", in, got)
 		}
 	}
@@ -1105,12 +1105,12 @@ func TestExpandNumbers(t *testing.T) {
 		"pi is 3.14":    "pi is three point one four",
 	}
 	for in, want := range cases {
-		if got := expand(in); got != want {
+		if got := apply(expand, in); got != want {
 			t.Errorf("ExpandNumbers(%q) = %q, want %q", in, got, want)
 		}
 	}
 	// No cutoff spells everything.
-	if got := ExpandNumbers(0)("year 2026"); got != "year two thousand and twenty-six" {
+	if got := apply(ExpandNumbers(0), "year 2026"); got != "year two thousand and twenty-six" {
 		t.Errorf("ExpandNumbers(0) = %q", got)
 	}
 	assertTransform(t, "ExpandNumbers(0)", ExpandNumbers(0), map[string]string{
@@ -1203,7 +1203,7 @@ func TestReplaceText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReplaceText: %v", err)
 	}
-	if got := tr("Dr. Smith vs Jones"); got != "Doctor Smith versus Jones" {
+	if got := apply(tr, "Dr. Smith vs Jones"); got != "Doctor Smith versus Jones" {
 		t.Errorf("ReplaceText = %q", got)
 	}
 	if _, err := ReplaceText([][2]string{{`(`, "x"}}); err == nil {
@@ -1394,10 +1394,10 @@ func TestVoiceFormatterOrderingPreventsCorruption(t *testing.T) {
 	// Direct demonstration of the corruption the ordering avoids: running the
 	// acronym split before the unit expansion mangles "5 GB" into "5 G B", which
 	// the unit transform can no longer recognize. The formatter never does this.
-	if mangled := ExpandUnits(NormalizeAcronyms("Send 5 GB now")); mangled != "Send 5 G B now" {
+	if mangled := apply(ExpandUnits, apply(NormalizeAcronyms, "Send 5 GB now")); mangled != "Send 5 G B now" {
 		t.Errorf("expected wrong-order to mangle, got %q", mangled)
 	}
-	if ok := NormalizeAcronyms(ExpandUnits("Send 5 GB now")); ok != "Send 5 gigabytes now" {
+	if ok := apply(NormalizeAcronyms, apply(ExpandUnits, "Send 5 GB now")); ok != "Send 5 gigabytes now" {
 		t.Errorf("expected right-order to expand, got %q", ok)
 	}
 }
@@ -1425,7 +1425,7 @@ func TestExpandUnitsSingular(t *testing.T) {
 		"3 GHz processor": "3 gigahertz processor",
 	}
 	for in, want := range cases {
-		if got := ExpandUnits(in); got != want {
+		if got := apply(ExpandUnits, in); got != want {
 			t.Errorf("ExpandUnits(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -1449,16 +1449,16 @@ func TestExpandNumbersSpeaksEveryFractionalDigit(t *testing.T) {
 		"5.0001": "five point zero zero zero one",
 	}
 	for in, want := range cases {
-		if got := expand(in); got != want {
+		if got := apply(expand, in); got != want {
 			t.Errorf("ExpandNumbers(%q) = %q, want %q", in, got, want)
 		}
 	}
 	// The above-cutoff branch reads the whole part digit by digit and the
 	// fraction the same way, rather than dropping it.
-	if got := expand("3000.5 units"); got != "3 0 0 0 point 5 units" {
+	if got := apply(expand, "3000.5 units"); got != "3 0 0 0 point 5 units" {
 		t.Errorf("ExpandNumbers(%q) = %q, want %q", "3000.5 units", got, "3 0 0 0 point 5 units")
 	}
-	if got := expand("2500.75"); got != "2 5 0 0 point 7 5" {
+	if got := apply(expand, "2500.75"); got != "2 5 0 0 point 7 5" {
 		t.Errorf("ExpandNumbers(%q) = %q, want %q", "2500.75", got, "2 5 0 0 point 7 5")
 	}
 }

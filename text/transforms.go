@@ -2,6 +2,7 @@ package text
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"regexp"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/pytext"
 )
 
@@ -97,14 +99,14 @@ const (
 // Outside of fenced code, struck-through text and link URLs, it preserves the
 // text's letters and digits: the normalized alphanumeric sequence of the output
 // is the input's, so word tracking needs no segment map.
-func StripMarkdown(text string) string {
-	return stripMarkdown(text, true)
+func StripMarkdown(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return stripMarkdown(text, true), nil
 }
 
 // NewStripMarkdown returns StripMarkdown with the given URL handling. With
 // stripURLs off, [label](url) and ![alt](url) are left as written.
 func NewStripMarkdown(stripURLs bool) Transform {
-	return func(text string) string { return stripMarkdown(text, stripURLs) }
+	return transformOf(func(text string) string { return stripMarkdown(text, stripURLs) })
 }
 
 func stripMarkdown(text string, stripURLs bool) string {
@@ -313,7 +315,12 @@ var emailRE = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2
 
 // EmailToSpeech rewrites email addresses into a spoken form, e.g.
 // "user@example.com" → "user at example dot com".
-func EmailToSpeech(text string) string {
+func EmailToSpeech(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return emailToSpeech(text), nil
+}
+
+// emailToSpeech is the rewrite EmailToSpeech applies.
+func emailToSpeech(text string) string {
 	return emailRE.ReplaceAllStringFunc(text, func(email string) string {
 		local, domain, _ := strings.Cut(email, "@")
 		local = strings.NewReplacer(
@@ -355,7 +362,12 @@ var phoneSteps = []phoneStep{
 // split; a number that does is looked for again from the next character. The
 // fraction of a decimal ("3.1415926535") and a currency amount ("$2500000000")
 // are not phone numbers either.
-func ExpandPhoneNumbers(text string) string {
+func ExpandPhoneNumbers(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return expandPhoneNumbers(text), nil
+}
+
+// expandPhoneNumbers is the rewrite ExpandPhoneNumbers applies.
+func expandPhoneNumbers(text string) string {
 	var b strings.Builder
 	last := 0
 	for i := 0; i < len(text); {
@@ -483,7 +495,12 @@ var acronymRE = regexp.MustCompile(`\b[A-Z]{2,}\b`)
 
 // NormalizeAcronyms spaces out the letters of an all-caps acronym so each is
 // pronounced individually, e.g. "API" → "A P I".
-func NormalizeAcronyms(text string) string {
+func NormalizeAcronyms(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return normalizeAcronyms(text), nil
+}
+
+// normalizeAcronyms is the rewrite NormalizeAcronyms applies.
+func normalizeAcronyms(text string) string {
 	return acronymRE.ReplaceAllStringFunc(text, func(a string) string {
 		return strings.Join(strings.Split(a, ""), " ")
 	})
@@ -508,7 +525,12 @@ var (
 // The year is read the way a date is said aloud ("nineteen ninety-nine"), not
 // as a quantity. A string that parses to no valid calendar date is left
 // unchanged.
-func NormalizeDates(text string) string {
+func NormalizeDates(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return normalizeDates(text), nil
+}
+
+// normalizeDates is the rewrite NormalizeDates applies.
+func normalizeDates(text string) string {
 	text = replaceAllSubmatch(isoDateRE, text, func(g []string) string {
 		return spokenDate(atoi(g[1]), atoi(g[2]), atoi(g[3]), g[0])
 	})
@@ -653,7 +675,12 @@ type currencyMatch struct {
 // The amount must end the word, so one with an unrecognized suffix ("$1.5x") is
 // left alone rather than read as cents. A currency code written right before
 // the symbol ("US$5") is kept apart from the spoken amount.
-func ExpandCurrency(text string) string {
+func ExpandCurrency(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return expandCurrency(text), nil
+}
+
+// expandCurrency is the rewrite ExpandCurrency applies.
+func expandCurrency(text string) string {
 	text = repeatRangeSymbols(text)
 	text = sayCurrencyRanges(text)
 	text = replaceSigns(text, func(text string, i int) bool {
@@ -1247,6 +1274,11 @@ var percentRE = regexp.MustCompile(`(\d{1,3}(?:,\d{3})*|\d+)(?:\.(\d+))?\s*%`)
 // one digit at a time, like ExpandNumbers, so every written digit is spoken
 // ("1.10%" → "one point one zero percent").
 func ExpandPercentages(readTrailingZeros bool) Transform {
+	return transformOf(expandPercentages(readTrailingZeros))
+}
+
+// expandPercentages is the rewrite ExpandPercentages returns.
+func expandPercentages(readTrailingZeros bool) rewrite {
 	toWords := func(g []string) string {
 		whole := strings.ReplaceAll(g[1], ",", "")
 		if g[2] != "" && readTrailingZeros {
@@ -1367,6 +1399,11 @@ func numberStartsAt(text string, p int) bool {
 // sequence such as a version ("1.2.3") or an IP address, and a clock time
 // ("9:05") or ratio ("3:1"), are left whole.
 func ExpandNumbers(digitCutoff int) Transform {
+	return transformOf(expandNumbers(digitCutoff))
+}
+
+// expandNumbers is the rewrite ExpandNumbers returns.
+func expandNumbers(digitCutoff int) rewrite {
 	return func(text string) string {
 		text = insertMissingZeros(text, func(text string, i int) bool {
 			return !wordRuneAt(text, i) && !dotDigitAt(text, i) && !colonDigitAt(text, i)
@@ -1562,7 +1599,12 @@ func longestFirstList(words []string) []string {
 // of exactly one takes the singular form, "1km" → "1 kilometer". The dash of a
 // range reads "to" ("5-10km" → "5 to 10 kilometers") and a leading minus sign
 // reads "minus" ("-5°C" → "minus 5 degrees Celsius").
-func ExpandUnits(text string) string {
+func ExpandUnits(_ context.Context, text string, _ frames.TextType) (string, error) {
+	return expandUnits(text), nil
+}
+
+// expandUnits is the rewrite ExpandUnits applies.
+func expandUnits(text string) string {
 	expand := func(g []string) string {
 		forms := unitMap[strings.ToLower(g[2])]
 		// Only a bare "1" takes the singular; a decimal such as "1.0" reads as
@@ -1820,12 +1862,12 @@ func ReplaceText(rules [][2]string) (Transform, error) {
 		}
 		compiled[i] = rule{re, r[1]}
 	}
-	return func(text string) string {
+	return transformOf(func(text string) string {
 		for _, r := range compiled {
 			text = r.re.ReplaceAllString(text, r.with)
 		}
 		return text
-	}, nil
+	}), nil
 }
 
 func atoi(s string) int {
