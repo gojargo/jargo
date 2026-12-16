@@ -879,6 +879,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   need to be kept ahead of realtime. The WebSocket server and client
   transports support it. It can't be combined with a mixer: `Validate`
   rejects it.
+- `bus.BridgeConfig`'s `Bus` and `WorkerName` are now optional. Without them,
+  the bridge uses the bus and name of the worker running its pipeline, so it
+  can be built before the worker is added to a runner.
 
 ### Deprecated
 
