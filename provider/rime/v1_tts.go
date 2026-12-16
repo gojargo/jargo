@@ -702,7 +702,7 @@ func (s *v1Synthesizer) textMessages(text string) []string {
 	if s.base.IsStreamingTokens() {
 		return []string{text}
 	}
-	aggregator := ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, "", spellTags())
+	aggregator := ttstext.NewSkipTagsAggregator(frames.TextTypeSentence, s.base.TextAggregationLanguage(), spellTags())
 	var sentences []string
 	for _, a := range aggregator.Aggregate(text) {
 		sentences = append(sentences, withTrailingSpace(a.Text))
