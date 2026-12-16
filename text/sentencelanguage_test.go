@@ -117,6 +117,41 @@ func TestLookaheadRetryPreservesSentences(t *testing.T) {
 	}
 }
 
+// With the real sentence rules, the retry emits at the delimiter after the
+// next word and never splits at a partial word that could start a sentence.
+func TestRetryEmitsOnWordDelimiterWithoutSplittingPartialStarters(t *testing.T) {
+	a := text.NewSimpleAggregator(frames.TextTypeSentence, "")
+	for _, step := range []struct {
+		chunk string
+		want  []string
+	}{
+		{"We make a good team, you and I. D", nil},
+		{"id", nil},
+		{" ", []string{"We make a good team, you and I."}},
+	} {
+		var got []string
+		for _, agg := range a.Aggregate(step.chunk) {
+			got = append(got, agg.Text)
+		}
+		if !slices.Equal(got, step.want) {
+			t.Fatalf("Aggregate(%q) = %q, want %q", step.chunk, got, step.want)
+		}
+	}
+	if got := a.Text().Text; got != "Did" {
+		t.Fatalf("text = %q, want %q", got, "Did")
+	}
+
+	initials := text.NewSimpleAggregator(frames.TextTypeSentence, "")
+	for _, chunk := range []string{"Albert I. Do", "uglas "} {
+		if got := initials.Aggregate(chunk); len(got) != 0 {
+			t.Fatalf("Aggregate(%q) = %+v, want none", chunk, got)
+		}
+	}
+	if agg, _ := initials.Flush(); agg.Text != "Albert I. Douglas" {
+		t.Fatalf("flush = %q, want %q", agg.Text, "Albert I. Douglas")
+	}
+}
+
 // A retry pending when a generation ends does not carry into the next one.
 func TestPendingRetryIsClearedBetweenGenerations(t *testing.T) {
 	const pending = "We make a good team, you and I. Did"

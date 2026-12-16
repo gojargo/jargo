@@ -3,6 +3,7 @@ package tts_test
 import (
 	"context"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -111,6 +112,23 @@ func TestAPronunciationTransformBuiltDirectlyIsSkippedWhenTheProviderCannotReadI
 			t.Fatalf("spoken = %q, want VISIT <kriːt>", got)
 		}
 		if got := speakWith(t, false, direct, "Visit Crete"); len(got) != 1 || got[0] != "VISIT CRETE" {
+			t.Fatalf("spoken = %q, want the words as written", got)
+		}
+	})
+}
+
+// A pronunciation transform built from an application's own pattern is skipped
+// the same way.
+func TestAPronunciationTransformFromAPatternIsSkippedWhenTheProviderCannotReadIt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		custom := func(*tts.Base) tts.TextTransformer {
+			return tts.PronunciationTransformer(ttstext.NewPronunciationTransformFromPattern(
+				regexp.MustCompile(`CRETE`), func([]string) string { return "<kriːt>" }))
+		}
+		if got := speakWith(t, true, custom, "Visit Crete"); len(got) != 1 || got[0] != "VISIT <kriːt>" {
+			t.Fatalf("spoken = %q, want VISIT <kriːt>", got)
+		}
+		if got := speakWith(t, false, custom, "Visit Crete"); len(got) != 1 || got[0] != "VISIT CRETE" {
 			t.Fatalf("spoken = %q, want the words as written", got)
 		}
 	})

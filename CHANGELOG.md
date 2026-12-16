@@ -12,6 +12,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `text.ExpandNumbers` takes options and cuts off at
+  `text.DefaultDigitCutoff` (2025) by default. Use
+  `text.ExpandNumbers(text.WithDigitCutoff(n))` where `text.ExpandNumbers(n)`
+  was called with a positive `n`, and `text.WithoutDigitCutoff()` where it was
+  called with zero or less. Any cutoff can now be set, zero and below
+  included. `text.FormatterOptions.NumberDigitCutoff` is a `*int`: nil spells
+  every number, as zero did.
+- **Breaking:** `text.Transform` is the one text transform shape,
+  `func(ctx, text, textType) (string, error)`, shared by the STT and TTS
+  services and the LLM text processor: `tts.TextTransform` and
+  `stt.TextTransform` are now aliases of it. The built-in transforms
+  (`text.StripMarkdown`, `text.EmailToSpeech`, `text.ExpandPhoneNumbers`,
+  `text.NormalizeAcronyms`, `text.NormalizeDates`, `text.ExpandCurrency`,
+  `text.ExpandUnits`, and what `text.NewStripMarkdown`,
+  `text.ExpandPercentages`, `text.ExpandNumbers` and `text.ReplaceText`
+  return) have that shape, so they are registered as they are, with no
+  adapter. Call one directly as `text.ExpandCurrency(ctx, s, textType)`.
+- **Breaking:** a `text.PatternHandler` returns an error. The aggregator logs
+  it and carries on aggregating, so a failing handler no longer has to panic
+  or swallow its error; return `nil` where the handler returned nothing.
+- **Breaking:** `text.NewBaseAggregator` panics on a type that is not one of
+  the built-in text types, where any type was taken, and treats an empty type
+  as `frames.TextTypeSentence`, so `Type` reports what it aggregates by.
+- `text.ExpandNumbers`, `text.ExpandCurrency` and `text.ExpandPercentages`
+  spell numbers of any size up to centillion (10^303), and fail with
+  `text.ErrNumberTooLarge` on one of 10^306 or more, where a number past
+  int64 was left as written. A percentage is spelled as a float, so a value
+  past 2^53 reads its rounding.
+- `text.ExpandUnits` fails on a unit matched ignoring case through a
+  look-alike letter that has no spoken form ("5 ſec", with a long s), where it
+  wrote an empty unit.
+- `text.PatternPairAggregator.AddPattern` replaces the pattern of a type added
+  again, keeping its place in the matching order, where it used to add a
+  second pattern whose handler ran twice. An empty `MatchAction` means
+  `MatchRemove`, and `frames.AnyTextType` may name a pattern: only sentence,
+  word and token are reserved.
 - **Breaking:** the `audiobuffer.Processor` reports through events on
   `Events()` instead of `audiobuffer.Config` callbacks, so any number of
   handlers can subscribe, and each runs as a task of its own with the
@@ -371,6 +407,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A sentence no longer ends at the Lao cancellation mark or at the Armenian
+  question and exclamation marks, which are written inside a word.
+  `internal/sentencex` follows sentencex 1.0.38, whose Armenian rules no
+  longer split at U+055C.
+- The Rime v1 TTS service splits each turn's text into sentences with the
+  rules of the settings language, where it always used English.
+- The text aggregators, the tagged text parser, the phrase and word counters,
+  the pattern pair aggregator and the pronunciation transforms trim and split
+  whitespace as Python does, so U+001C to U+001F count as whitespace.
+- `text.NormalizeAcronyms`, `text.NormalizeDates` and the underscore italics
+  of `text.StripMarkdown` use Unicode word boundaries: an all-caps word with
+  an accented capital ("CAFÉ") is no longer partly letter-spaced, and a date
+  or italic touching a non-ASCII letter is left as written.
+- The number, currency, percentage, phone, date and unit transforms read the
+  decimal digits of any script ("٥٠%" is "fifty percent") and treat a no-break
+  space and the other Unicode spaces as whitespace ("50 %", "5 km",
+  "25 °C").
+- `text.ExpandUnits` leaves a time unit written in capitals alone, since it
+  reads as an acronym ("the Q3 HR report", "Open 24 HRS").
+- A pronunciation word written with a capital dotted I lowercases as Python
+  does, to "i" and a combining dot.
+- The IVR processor's pattern handlers follow the new
+  `text.PatternHandler` signature.
+
 - The `audiobuffer.Processor` fails a frame whose audio it cannot convert to
   the recording rate, so `ProcessFrame` returns the error. A rate no
   resampler can be built for (0, say) returns the `resample` error, and audio
@@ -556,6 +616,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   aggregator.
 
 ### Added
+
+- `text.OpenEmphasisRuns`, `text.IsUnambiguousSentenceEnding` and
+  `text.ReplaceMatch`.
+- `text.NewPronunciationTransformFromPattern` builds a pronunciation
+  transform from any regexp and replacement, skipped like the built-in one
+  while the TTS service cannot read pronunciation markup.
+- `text.ErrNumberTooLarge`.
 
 - **`audiobuffer.Config.Storage`** stores each recording while the call
   runs. The processor hands the storage each recording's start, its audio

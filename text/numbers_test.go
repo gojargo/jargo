@@ -1,6 +1,12 @@
 package text
 
-import "testing"
+import (
+	"errors"
+	"math"
+	"math/big"
+	"strings"
+	"testing"
+)
 
 // The expected spellings are the verified num2words(lang="en") outputs.
 func TestCardinal(t *testing.T) {
@@ -40,19 +46,58 @@ func TestCardinal(t *testing.T) {
 	}
 }
 
-func TestFloatToWords(t *testing.T) {
+// The whole numbers past int64 and the scale words up to centillion follow
+// num2words, and 10^306 is the first magnitude it cannot spell.
+func TestSpellIntLarge(t *testing.T) {
 	cases := map[string]string{
-		"50":    "fifty",
-		"42.5":  "forty-two point five",
-		"42.50": "forty-two point five",
-		"0.25":  "zero point two five",
-		"3.14":  "three point one four",
-		"42.05": "forty-two point zero five",
-		"42.00": "forty-two",
+		"1000000000000000000000": "one sextillion",
+		"18446744073709551616": "eighteen quintillion, four hundred and forty-six quadrillion, " +
+			"seven hundred and forty-four trillion, seventy-three billion, seven hundred and nine million, " +
+			"five hundred and fifty-one thousand, six hundred and sixteen",
+		"1" + strings.Repeat("0", 100):         "ten duotrigintillion",
+		"1" + strings.Repeat("0", 303):         "one centillion",
+		"999" + strings.Repeat("0", 302) + "7": "nine hundred and ninety-nine centillion and seven",
 	}
 	for in, want := range cases {
-		if got := floatToWords(in); got != want {
-			t.Errorf("floatToWords(%q) = %q, want %q", in, got, want)
+		n, _ := new(big.Int).SetString(in, 10)
+		if got, err := spellInt(n); err != nil || got != want {
+			t.Errorf("spellInt(%s) = %q, %v, want %q", in, got, err, want)
+		}
+	}
+	tooLarge, _ := new(big.Int).SetString("1"+strings.Repeat("0", 306), 10)
+	if _, err := spellInt(tooLarge); !errors.Is(err, ErrNumberTooLarge) {
+		t.Errorf("spellInt(10^306) error = %v, want ErrNumberTooLarge", err)
+	}
+}
+
+// A float is spelled the way num2words spells a Python float: a whole one
+// split with float arithmetic, any other one read from its shortest decimal
+// form, digit by digit after the point.
+func TestSpellFloat(t *testing.T) {
+	cases := map[float64]string{
+		50.0:  "fifty",
+		42.5:  "forty-two point five",
+		0.25:  "zero point two five",
+		3.14:  "three point one four",
+		42.05: "forty-two point zero five",
+		0.07:  "zero point zero seven",
+		2.675: "two point six seven five",
+		1e-05: "zero point zero zero zero zero one",
+		1e23: "ninety-nine sextillion, nine hundred and ninety-nine quintillion, nine hundred and " +
+			"ninety-nine quadrillion, nine hundred and ninety-nine trillion, nine hundred and ninety-nine " +
+			"billion, nine hundred and ninety-one million, six hundred and eleven thousand, three hundred " +
+			"and ninety-two",
+		1.123456789012345678: "one point one two three four five six seven eight nine zero one two " +
+			"three four five seven",
+	}
+	for in, want := range cases {
+		if got, err := spellFloat(in); err != nil || got != want {
+			t.Errorf("spellFloat(%v) = %q, %v, want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []float64{1e306, math.Inf(1), 1e-320} {
+		if _, err := spellFloat(in); !errors.Is(err, ErrNumberTooLarge) {
+			t.Errorf("spellFloat(%v) error = %v, want ErrNumberTooLarge", in, err)
 		}
 	}
 }

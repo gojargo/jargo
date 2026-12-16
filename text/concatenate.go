@@ -2,8 +2,9 @@ package text
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // Part is one piece of text waiting to be joined into a whole by Concatenate.
@@ -69,17 +70,17 @@ func Concatenate(parts []Part) string {
 		}
 	}
 
-	return strings.TrimSpace(b.String())
+	return pytext.Strip(b.String())
 }
 
 // endsWithSpace reports whether s ends in a whitespace character.
 func endsWithSpace(s string) bool {
 	r, size := utf8.DecodeLastRuneInString(s)
-	return size > 0 && unicode.IsSpace(r)
+	return size > 0 && pytext.IsSpace(r)
 }
 
 // startsWithSpace reports whether s starts with a whitespace character.
 func startsWithSpace(s string) bool {
 	r, size := utf8.DecodeRuneInString(s)
-	return size > 0 && unicode.IsSpace(r)
+	return size > 0 && pytext.IsSpace(r)
 }

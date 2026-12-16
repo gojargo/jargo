@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -93,8 +94,29 @@ type BaseAggregator struct {
 
 // NewBaseAggregator builds the shared part of an aggregator that groups text by
 // aggregationType, finding sentence boundaries in language; empty uses English.
+// An empty aggregationType is frames.TextTypeSentence. It panics if
+// aggregationType is not one of the built-in text types, a programming error.
 func NewBaseAggregator(aggregationType frames.TextType, language string) *BaseAggregator {
+	if aggregationType == "" {
+		aggregationType = frames.TextTypeSentence
+	}
+	if !isBuiltinTextType(aggregationType) {
+		panic(fmt.Sprintf("text: %q is not a valid TextType", aggregationType)) //nolint:forbidigo // a mistake in the program
+	}
 	return &BaseAggregator{aggregationType: aggregationType, language: ResolveSentenceTokenizerLanguage(language)}
+}
+
+// isBuiltinTextType reports whether t is one of the built-in text types.
+func isBuiltinTextType(t frames.TextType) bool {
+	switch t {
+	case frames.TextTypeBackchannel, frames.TextTypeExpressionSound, frames.TextTypeExpressionPause,
+		frames.TextTypeSentence, frames.TextTypeToken, frames.TextTypeWord:
+		return true
+	case frames.AnyTextType:
+		return false
+	default:
+		return false
+	}
 }
 
 // aggregatorBase seals Aggregator: a type is an aggregator by embedding
@@ -262,7 +284,7 @@ func blankPunctuation(text string, end int) string {
 func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 	switch a.lookahead {
 	case lookaheadAwaitingCharacter:
-		if unicode.IsSpace(r) || isPunctuation {
+		if pytext.IsSpace(r) || isPunctuation {
 			return false
 		}
 		if a.closesEmphasis(r) {
@@ -282,7 +304,7 @@ func (a *SimpleAggregator) advanceLookahead(r rune, isPunctuation bool) bool {
 		return false
 	case lookaheadInWord:
 		// Never retry at a partial word such as "Do" inside "Douglas".
-		if unicode.IsSpace(r) || isPunctuation {
+		if pytext.IsSpace(r) || isPunctuation {
 			a.lookahead = lookaheadIdle
 			return true
 		}
@@ -300,7 +322,7 @@ func (a *SimpleAggregator) closesEmphasis(r rune) bool {
 	}
 	before := a.text[:len(a.text)-utf8.RuneLen(r)]
 	prev, _ := utf8.DecodeLastRuneInString(before)
-	return (before == "" || !pytext.IsSpace(prev)) && len(openEmphasisRuns(before)) > 0
+	return (before == "" || !pytext.IsSpace(prev)) && len(OpenEmphasisRuns(before)) > 0
 }
 
 // isAlnum reports whether r is a letter or a number, the characters a word is

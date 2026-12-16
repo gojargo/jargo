@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // The classes the phrase pattern is built from. Go's \b and \s only know ASCII,
@@ -31,7 +33,7 @@ const (
 // one character before and after the phrase. An empty phrase matches any text
 // holding a word character, which is where a word boundary is.
 func CompilePhrasePattern(phrase string) *regexp.Regexp {
-	words := strings.FieldsFunc(phrase, isPhraseSpace)
+	words := pytext.Fields(phrase)
 	if len(words) == 0 {
 		return regexp.MustCompile(phraseWordClass)
 	}
@@ -75,11 +77,6 @@ func endBoundary(r rune) string {
 // underscore.
 func isPhraseWord(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
-}
-
-// isPhraseSpace reports whether r separates the words of a phrase.
-func isPhraseSpace(r rune) bool {
-	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
 }
 
 // isUnspacedScript reports whether r belongs to a script written without spaces

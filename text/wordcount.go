@@ -3,6 +3,8 @@ package text
 import (
 	"strings"
 	"unicode"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // cjkWordRanges are the Chinese and Japanese letters, supplementary
@@ -50,7 +52,7 @@ func isCJKWordChar(r rune) bool {
 // number, still counts as one word.
 func CountSpokenWords(s string) int {
 	total := 0
-	for _, token := range strings.FieldsFunc(s, isPhraseSpace) {
+	for _, token := range pytext.Fields(s) {
 		if !strings.ContainsFunc(token, isCJKWordChar) {
 			total++
 			continue

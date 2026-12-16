@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/text"
 )
 
 // The text types a service's text transforms see a transcript as. They are
@@ -18,10 +19,11 @@ const (
 	TranscriptionInterim frames.TextType = "interim_transcription"
 )
 
-// TextTransform rewrites a transcript before the service pushes it, and is told
+// TextTransform is the text transform shape (text.Transform) as an STT service
+// takes it: it rewrites a transcript before the service pushes it, and is told
 // whether the transcript is final (TranscriptionFinal) or interim
-// (TranscriptionInterim). It has the shape of the transforms a TTS service and
-// the LLM text processor take, so one function serves all three.
+// (TranscriptionInterim). A TTS service and the LLM text processor take the
+// same type, so one function serves all three.
 //
 // Where a transform is registered decides who sees the rewrite. On an STT
 // service it rewrites what the user said before anything else sees it,
@@ -29,7 +31,7 @@ const (
 //
 // Returning an error drops the transcript: pushing the text as heard instead is
 // not safe, because a transform may exist precisely to take something out.
-type TextTransform func(ctx context.Context, text string, textType frames.TextType) (string, error)
+type TextTransform = text.Transform
 
 // TextTransformer pairs a transform with the transcripts it applies to.
 type TextTransformer struct {

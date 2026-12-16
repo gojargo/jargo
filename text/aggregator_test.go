@@ -137,3 +137,21 @@ func TestSimpleAggregatorHandleInterruptionDropsWhatWasGathered(t *testing.T) {
 		t.Errorf("Buffer() = %q, want the new turn's text alone", got)
 	}
 }
+
+// An aggregator built with no type groups by sentence, and one built with a
+// type that is not a built-in text type is a programming error.
+func TestBaseAggregatorTypeDefaultsAndValidation(t *testing.T) {
+	if got := text.NewSimpleAggregator("", "").Type(); got != frames.TextTypeSentence {
+		t.Errorf("Type() = %q, want %q", got, frames.TextTypeSentence)
+	}
+	for _, bad := range []frames.TextType{"code", frames.AnyTextType} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("NewSimpleAggregator(%q) did not panic", bad)
+				}
+			}()
+			text.NewSimpleAggregator(bad, "")
+		}()
+	}
+}

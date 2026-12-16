@@ -38,8 +38,8 @@ type FormatterOptions struct {
 	ExpandNumbers bool
 	// NumberDigitCutoff is passed to ExpandNumbers when it is enabled: numbers
 	// above it are read digit-by-digit, unless written with thousand separators
-	// ("5,000"). Zero or less spells every number.
-	NumberDigitCutoff int
+	// ("5,000"). Nil spells every number as a quantity.
+	NumberDigitCutoff *int
 	// CustomReplacements are {pattern, replacement} regex rules applied last.
 	CustomReplacements [][2]string
 }
@@ -110,7 +110,11 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 		ts = append(ts, NormalizeAcronyms)
 	}
 	if opts.ExpandNumbers {
-		ts = append(ts, ExpandNumbers(opts.NumberDigitCutoff))
+		cutoff := WithoutDigitCutoff()
+		if opts.NumberDigitCutoff != nil {
+			cutoff = WithDigitCutoff(*opts.NumberDigitCutoff)
+		}
+		ts = append(ts, ExpandNumbers(cutoff))
 	}
 	if len(opts.CustomReplacements) > 0 {
 		r, err := ReplaceText(opts.CustomReplacements)
@@ -122,15 +126,17 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 	return &VoiceFormatter{transforms: ts}, nil
 }
 
-// Transform applies every configured transform to text, in order. Its shape is
-// the one the TTS base's text transformers take, so a VoiceFormatter can be
-// registered as one directly. It never fails: every transform it holds is a
-// plain rewrite of the text.
+// Transform applies every configured transform to text, in order, passing
+// each the text type. It is a Transform, so a VoiceFormatter is registered as
+// one directly.
 func (f *VoiceFormatter) Transform(
-	_ context.Context, text string, _ frames.TextType,
+	ctx context.Context, text string, textType frames.TextType,
 ) (string, error) {
 	for _, t := range f.transforms {
-		text = t(text)
+		var err error
+		if text, err = t(ctx, text, textType); err != nil {
+			return "", err
+		}
 	}
 	return text, nil
 }

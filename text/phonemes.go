@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/gojargo/jargo/internal/pytext"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -71,7 +72,7 @@ const ipaModifiers = "ːˑ"
 //
 //	NormalizeIPA("/ˈʧɪ.kən/") // "ˈtʃɪkən"
 func NormalizeIPA(ipa string) string {
-	ipa = norm.NFC.String(strings.TrimSpace(ipa))
+	ipa = norm.NFC.String(pytext.Strip(ipa))
 	if r := []rune(ipa); len(r) >= 2 {
 		first, last := r[0], r[len(r)-1]
 		if (first == '/' && last == '/') || (first == '[' && last == ']') {

@@ -343,7 +343,7 @@ func newHindi() *language {
 func newArmenian() *language {
 	return &language{
 		abbreviations:      englishAbbreviations(),
-		sentenceBreakRegex: sentenceBreakRegex(func(r rune) bool { return r != '.' }, ";։՜:"),
+		sentenceBreakRegex: sentenceBreakRegex(func(r rune) bool { return r != '.' }, ";։:"),
 	}
 }
 

@@ -1101,3 +1101,14 @@ func TestV1TTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
 		t.Errorf("sentence language = %q, want fr", got)
 	}
 }
+
+// The per-message sentences Rime v1 is sent are found with the rules of the
+// settings language too: Portuguese ends a sentence after "p.", English does
+// not.
+func TestV1TTSTextMessagesUseTheSettingsLanguage(t *testing.T) {
+	_, s := testV1TTS(t, V1TTSConfig{Model: "coda", Language: language.Portuguese})
+	got := s.textMessages("Voir p. 12 pour les détails.")
+	if want := []string{"Voir p. ", "12 pour les détails. "}; !slices.Equal(got, want) {
+		t.Errorf("text messages = %q, want %q", got, want)
+	}
+}

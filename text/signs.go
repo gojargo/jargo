@@ -36,7 +36,7 @@ func insertMissingZeros(text string, amountEnd func(text string, i int) bool) st
 	var b strings.Builder
 	last, inserted := 0, false
 	for i := 0; i+1 < len(text); i++ {
-		if text[i] != '.' || !isDigit(text[i+1]) {
+		if !dotDigitAt(text, i) {
 			continue
 		}
 		if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || r == '.') {
