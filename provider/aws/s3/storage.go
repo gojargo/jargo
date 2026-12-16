@@ -353,7 +353,7 @@ func (u *uploader) createClient(ctx context.Context) (client, error) {
 			o.BaseEndpoint = aws.String(u.cfg.EndpointURL)
 		}
 	}}
-	return awss3.NewFromConfig(awsCfg, append(opts, u.cfg.ClientOptions...)...), nil
+	return awss3.NewFromConfig(awsCfg, opts...), nil
 }
 
 // closeClient drops the recording's client, so the next recording makes its

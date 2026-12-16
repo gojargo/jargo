@@ -24,7 +24,6 @@ package s3
 import (
 	"time"
 
-	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/gojargo/jargo/internal/validate"
 )
 
@@ -63,10 +62,6 @@ type Config struct {
 	// CleanupTimeout is how long the processor's cleanup waits for queued
 	// recordings to be stored before aborting them; 0 uses 60 seconds.
 	CleanupTimeout time.Duration `validate:"min=0"`
-	// ClientOptions configure the S3 client: its HTTP client, retryer or
-	// addressing style (UsePathStyle, which some S3-compatible stores need),
-	// say.
-	ClientOptions []func(*awss3.Options)
 }
 
 // Validate reports whether the configuration is usable.
