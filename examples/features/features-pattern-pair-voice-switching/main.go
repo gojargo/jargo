@@ -127,7 +127,8 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			return nil
 		}
 		delta := &cartesia.TTSSettings{Voice: settings.Set(voiceID)}
-		if err := llmTextProcessor.PushFrame(context.Background(), frames.NewTTSUpdateSettingsFrame(delta), processor.Downstream); err != nil {
+		update := frames.NewTTSUpdateSettingsFrame(delta)
+		if err := llmTextProcessor.PushFrame(context.Background(), update, processor.Downstream); err != nil {
 			return err
 		}
 		slog.Info("Switched voice", "voice", voiceName)
