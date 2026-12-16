@@ -961,3 +961,114 @@ func TestStartLiveKitWithoutCredentialsIsAPlain500(t *testing.T) {
 		t.Fatalf("/start livekit = %d %q, want a plain 500", status, got)
 	}
 }
+
+// proxySend sends a raw body to a session's proxied path.
+func (tr *testRunner) proxySend(t *testing.T, method, path, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), method, tr.srv.URL+path, strings.NewReader(body))
+	status, _, data := send(t, req)
+	return status, string(data)
+}
+
+// The proxy reads a signaling request as plain fields and answers any failure,
+// whether reading it or handling it, with a plain 400.
+func TestSessionProxyAnswersAnyFailureWith400(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	sessionID := str(tr.start(t, map[string]any{"body": map[string]any{"user": "ada"}}), "sessionId")
+	path := "/sessions/" + sessionID + "/api/offer"
+	_, offer := pionOffer(t)
+	sdp, _ := json.Marshal(offer.SDP)
+	for _, tc := range []struct {
+		method, body string
+	}{
+		{http.MethodPost, `not json`},
+		{http.MethodPost, `["sdp"]`},
+		{http.MethodPost, `{"type": "offer"}`},
+		{http.MethodPost, `{"sdp": 5, "type": "offer"}`},
+		{http.MethodPost, `{"sdp": "v=0", "type": "offer"}`},
+		{http.MethodPost, `{"sdp": ` + string(sdp) + `, "type": "offer", "pc_id": [1]}`},
+		{http.MethodPatch, `{"candidates": []}`},
+		{http.MethodPatch, `{"pc_id": "unknown", "candidates": []}`},
+		{http.MethodPatch, `{"pc_id": "unknown", "candidates": null}`},
+		{http.MethodPatch, `{"pc_id": "unknown", "candidates": "ab"}`},
+		{http.MethodPatch, `{"pc_id": "unknown", "candidates": [{"candidate": ""}]}`},
+		{http.MethodPatch, `{"pc_id": "unknown", "candidates": [{"candidate": "", "sdp_mid": "0", ` +
+			`"sdp_mline_index": 0, "extra": 1}]}`},
+		{http.MethodGet, ``},
+	} {
+		status, got := tr.proxySend(t, tc.method, path, tc.body)
+		if status != http.StatusBadRequest || strings.TrimSpace(got) != "Invalid WebRTC request" {
+			t.Errorf("%s %s = %d %q, want a plain 400", tc.method, tc.body, status, got)
+		}
+	}
+	if status, _ := tr.proxySend(t, http.MethodGet, path, `{}`); status != http.StatusOK {
+		t.Errorf("GET with a JSON body = %d, want 200", status)
+	}
+	if len(tr.sessions) != 0 {
+		t.Fatal("a bot was started")
+	}
+}
+
+// Candidates given as an empty object or string iterate as no candidates.
+func TestSessionProxyEmptyCandidates(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	sessionID := str(tr.start(t, map[string]any{}), "sessionId")
+	path := "/sessions/" + sessionID + "/api/offer"
+	_, offer := pionOffer(t)
+	status, answer := tr.do(t, http.MethodPost, path, map[string]any{"sdp": offer.SDP, "type": "offer"})
+	if status != http.StatusOK {
+		t.Fatalf("offer = %d %v", status, answer)
+	}
+	tr.waitSession(t)
+	pcID, _ := json.Marshal(answer["pc_id"])
+	for _, candidates := range []string{`{}`, `""`, `[]`} {
+		body := `{"pc_id": ` + string(pcID) + `, "candidates": ` + candidates + `}`
+		if status, got := tr.proxySend(t, http.MethodPatch, path, body); status != http.StatusOK {
+			t.Errorf("candidates %s = %d %s, want 200", candidates, status, got)
+		}
+	}
+}
+
+// A session /start registered with a null body is not ready, and the bot's
+// request data falls back to the registered body even when that carries
+// nothing. Field names are matched exactly.
+func TestSessionProxyRegisteredBody(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	_, res := tr.postRaw(t, `{"body": null}`)
+	var started map[string]any
+	_ = json.Unmarshal([]byte(res), &started)
+	path := "/sessions/" + str(started, keySessionID) + "/api/offer"
+	if status, got := tr.proxySend(t, http.MethodPost, path, `{}`); status != http.StatusNotFound ||
+		got != "Invalid or not-yet-ready session_id\n" {
+		t.Fatalf("offer to a null-body session = %d %q", status, got)
+	}
+
+	for _, tc := range []struct{ startBody, extra, want string }{
+		{`[]`, `"request_data": 0`, `[]`},
+		{`{"user": "ada"}`, `"REQUEST_DATA": {"x": 1}`, `{"user": "ada"}`},
+		{`{"user": "ada"}`, `"request_data": {"x": 1}, "request_data": {"y": 2}`, `{"y": 2}`},
+	} {
+		_, res := tr.postRaw(t, `{"body": `+tc.startBody+`}`)
+		_ = json.Unmarshal([]byte(res), &started)
+		_, offer := pionOffer(t)
+		sdp, _ := json.Marshal(offer.SDP)
+		body := `{"sdp": ` + string(sdp) + `, "type": "offer", ` + tc.extra + `}`
+		path := "/sessions/" + str(started, keySessionID) + "/api/offer"
+		if status, got := tr.proxySend(t, http.MethodPost, path, body); status != http.StatusOK {
+			t.Fatalf("offer with %s = %d %s", tc.extra, status, got)
+		}
+		if got := string(tr.waitSession(t).Base().Body); got != tc.want {
+			t.Errorf("offer with %s: bot body = %s, want %s", tc.extra, got, tc.want)
+		}
+	}
+}
+
+// A method the proxy does not route is a 405 naming the methods it does.
+func TestSessionProxyMethodNotAllowed(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodHead, tr.srv.URL+"/sessions/x/api/offer", nil)
+	status, h, _ := send(t, req)
+	if status != http.StatusMethodNotAllowed || h.Get("Allow") != "GET, POST, PUT, PATCH, DELETE" {
+		t.Fatalf("HEAD = %d %v", status, h)
+	}
+}

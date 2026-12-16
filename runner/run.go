@@ -51,6 +51,7 @@ const (
 	keySessionID = "sessionId"
 	keyURLs      = "urls"
 	keyToken     = "token"
+	keyStatus    = "status"
 	wsAuthToken  = "token"
 	wsAuthNone   = "none"
 )
@@ -416,47 +417,6 @@ func writeDetail(w http.ResponseWriter, status int, detail string) {
 // decodeBody decodes a JSON request body into v. A body that does not decode
 // is logged with the raw body, which is what makes a malformed payload from any
 // client debuggable, and answered with 422.
-// firstNonEmptyJSON returns the first value that carries something: one that is
-// not absent, null, false, zero, an empty string, an empty object or an empty
-// list. It returns nil when none does.
-func firstNonEmptyJSON(values ...json.RawMessage) json.RawMessage {
-	for _, raw := range values {
-		if len(raw) == 0 {
-			continue
-		}
-		var v any
-		if json.Unmarshal(raw, &v) != nil {
-			continue
-		}
-		switch t := v.(type) {
-		case nil:
-			continue
-		case bool:
-			if !t {
-				continue
-			}
-		case float64:
-			if t == 0 {
-				continue
-			}
-		case string:
-			if t == "" {
-				continue
-			}
-		case map[string]any:
-			if len(t) == 0 {
-				continue
-			}
-		case []any:
-			if len(t) == 0 {
-				continue
-			}
-		}
-		return raw
-	}
-	return nil
-}
-
 func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 	body, err := io.ReadAll(r.Body)
 	if err == nil {
@@ -756,13 +716,23 @@ func writeRequestError(w http.ResponseWriter, err error) {
 
 // offer answers a WebRTC offer, starting the bot for a new connection.
 func (s *server) offer(w http.ResponseWriter, req rtc.Request, sessionID string) {
+	answer, err := s.answerOffer(req, sessionID)
+	if err != nil {
+		writeRequestError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+// answerOffer answers a WebRTC offer, starting the bot for a new connection.
+func (s *server) answerOffer(req rtc.Request, sessionID string) (*rtc.Answer, error) {
 	// An offer through the session proxy carries its session id; a direct one
 	// gets one minted, so the bot sees a stable identifier either way.
 	resolved := sessionID
 	if resolved == "" {
 		resolved = uuid.NewString()
 	}
-	answer, err := s.rtcHandler.HandleWebRequest(req, func(conn *rtc.Connection) error {
+	return s.rtcHandler.HandleWebRequest(req, func(conn *rtc.Connection) error {
 		args := &WebRTCRunnerArguments{
 			BaseArguments:    newRunnerArguments(req.RequestData, resolved),
 			WebRTCConnection: conn,
@@ -771,11 +741,6 @@ func (s *server) offer(w http.ResponseWriter, req rtc.Request, sessionID string)
 		s.runBotSession(args, resolved, true)
 		return nil
 	})
-	if err != nil {
-		writeRequestError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, answer)
 }
 
 // iceCandidate adds the ICE candidates a client trickled in.
@@ -785,7 +750,7 @@ func (s *server) iceCandidate(w http.ResponseWriter, req rtc.PatchRequest) {
 		writeRequestError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "success"})
+	writeJSON(w, http.StatusOK, map[string]any{keyStatus: "success"})
 }
 
 // proxyRequest serves /sessions/{session_id}/..., the way a hosted deployment
@@ -797,54 +762,240 @@ func (s *server) proxyRequest(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 	default:
+		w.Header().Set("Allow", "GET, POST, PUT, PATCH, DELETE")
 		writeDetail(w, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
 	s.mu.Lock()
 	activeSession, ok := s.activeSessions[sessionID]
 	s.mu.Unlock()
-	if !ok {
+	// A session /start registered with a null body is not ready either.
+	if !ok || string(activeSession) == "null" {
 		http.Error(w, "Invalid or not-yet-ready session_id", http.StatusNotFound)
 		return
 	}
 
 	if strings.HasSuffix(path, "api/offer") {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
+		// Any failure, in reading the request or in handling it, is a 400.
+		if err := s.proxyOffer(w, r, activeSession, sessionID); err != nil {
+			slog.Error("runner: failed to parse WebRTC request", "err", err)
 			http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-			return
 		}
-		switch r.Method {
-		case http.MethodPost:
-			var req rtc.Request
-			if err := json.Unmarshal(body, &req); err != nil || req.SDP == "" || req.Type == "" {
-				slog.Error("runner: failed to parse WebRTC request", "err", err)
-				http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-				return
-			}
-			// The client's own data, under either spelling, unless it carries
-			// nothing, in which case the body the session was started with.
-			var given struct {
-				Snake json.RawMessage `json:"request_data"`
-				Camel json.RawMessage `json:"requestData"` //nolint:tagliatelle // accepted from clients
-			}
-			_ = json.Unmarshal(body, &given)
-			req.RequestData = firstNonEmptyJSON(given.Snake, given.Camel, activeSession)
-			s.offer(w, req, sessionID)
-			return
-		case http.MethodPatch:
-			var req rtc.PatchRequest
-			if err := json.Unmarshal(body, &req); err != nil || req.PCID == "" {
-				slog.Error("runner: failed to parse WebRTC request", "err", err)
-				http.Error(w, "Invalid WebRTC request", http.StatusBadRequest)
-				return
-			}
-			s.iceCandidate(w, req)
-			return
-		}
+		return
 	}
 	slog.Info("runner: received request", "path", path)
 	w.WriteHeader(http.StatusOK)
+}
+
+// errInvalidWebRTCRequest reports a proxied signaling request whose fields
+// cannot be read.
+var errInvalidWebRTCRequest = errors.New("invalid WebRTC request")
+
+// proxyOffer serves the signaling of a proxied session: an offer (POST) or
+// trickled ICE candidates (PATCH). The body must be JSON whatever the method.
+// It is read as plain fields, with no validation beyond what using them
+// needs: a field missing or of a type that cannot be used is an error, as is
+// any error from handling the request. Any other method with a JSON body is
+// answered with an empty 200.
+func (s *server) proxyOffer(
+	w http.ResponseWriter, r *http.Request, activeSession json.RawMessage, sessionID string,
+) error {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
+	}
+	v, err := pytext.Loads(data)
+	if err != nil {
+		return err
+	}
+	if r.Method != http.MethodPost && r.Method != http.MethodPatch {
+		slog.Info("runner: received request", "path", r.PathValue("path"))
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+	fields, ok := v.(ordered.Object)
+	if !ok {
+		return fmt.Errorf("%w: the body is not an object", errInvalidWebRTCRequest)
+	}
+	if r.Method == http.MethodPatch {
+		return s.proxyICECandidates(w, fields)
+	}
+	req, err := proxiedOfferRequest(fields, data, activeSession)
+	if err != nil {
+		return err
+	}
+	answer, err := s.answerOffer(req, sessionID)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, answer)
+	return nil
+}
+
+// proxiedOfferRequest reads an offer from its fields: sdp and type are
+// required, pc_id and restart_pc optional, and the bot's request data is the
+// first of request_data, requestData and the body /start registered that
+// carries anything, or that body when none does.
+func proxiedOfferRequest(fields ordered.Object, data []byte, activeSession json.RawMessage) (rtc.Request, error) {
+	var req rtc.Request
+	for _, f := range []struct {
+		key string
+		to  *string
+	}{{"sdp", &req.SDP}, {"type", &req.Type}} {
+		v, present := fields.Get(f.key)
+		if !present {
+			return req, fmt.Errorf("%w: no %s", errInvalidWebRTCRequest, f.key)
+		}
+		text, isText := v.(string)
+		if !isText {
+			return req, fmt.Errorf("%w: %s is %s", errInvalidWebRTCRequest, f.key, pytext.Repr(v))
+		}
+		*f.to = text
+	}
+	pcID, err := proxiedPCID(fields)
+	if err != nil {
+		return req, err
+	}
+	req.PCID = pcID
+	restart, _ := fields.Get("restart_pc")
+	req.RestartPC = pytext.Truthy(restart)
+
+	req.RequestData = activeSession
+	for _, key := range []string{"request_data", "requestData"} {
+		if v, _ := fields.Get(key); pytext.Truthy(v) {
+			req.RequestData = rawField(data, key)
+			break
+		}
+	}
+	return req, nil
+}
+
+// proxiedPCID is the connection an offer names: none when pc_id is missing or
+// carries nothing, the string it holds, or, for a number or a boolean, an id
+// that names no connection. A list or an object cannot name one at all.
+func proxiedPCID(fields ordered.Object) (string, error) {
+	v, _ := fields.Get("pc_id")
+	switch id := v.(type) {
+	case string:
+		return id, nil
+	case []any, ordered.Object:
+		if pytext.Truthy(v) {
+			return "", fmt.Errorf("%w: pc_id is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+		}
+		return "", nil
+	default:
+		if !pytext.Truthy(v) {
+			return "", nil
+		}
+		return pytext.Repr(v), nil
+	}
+}
+
+// proxyICECandidates adds the candidates a proxied PATCH carries. pc_id is
+// required and must be a string to name a connection; candidates defaults to
+// none, and each must be an object with exactly candidate, sdp_mid and
+// sdp_mline_index. The candidates are added in order, so one whose values
+// cannot be used fails after those before it were added.
+func (s *server) proxyICECandidates(w http.ResponseWriter, fields ordered.Object) error {
+	pcIDValue, present := fields.Get("pc_id")
+	if !present {
+		return fmt.Errorf("%w: no pc_id", errInvalidWebRTCRequest)
+	}
+	items, err := proxiedCandidateItems(fields)
+	if err != nil {
+		return err
+	}
+	pcID, isText := pcIDValue.(string)
+	switch pcIDValue.(type) {
+	case []any, ordered.Object:
+		return fmt.Errorf("%w: pc_id is %s", errInvalidWebRTCRequest, pytext.Repr(pcIDValue))
+	}
+	if !isText {
+		// A number or a boolean names no connection.
+		pcID = pytext.Repr(pcIDValue)
+	}
+	var candidates []rtc.ICECandidate
+	var bad error
+	for _, item := range items {
+		c, err := proxiedCandidate(item)
+		if err != nil {
+			bad = err
+			break
+		}
+		candidates = append(candidates, c)
+	}
+	if err := s.rtcHandler.HandlePatchRequest(rtc.PatchRequest{PCID: pcID, Candidates: candidates}); err != nil {
+		return err
+	}
+	if bad != nil {
+		return bad
+	}
+	writeJSON(w, http.StatusOK, map[string]any{keyStatus: "success"})
+	return nil
+}
+
+// proxiedCandidateItems is what candidates holds: each item of a list, the
+// keys of an object, the characters of a string, or none when it is absent.
+// Only an item that is an object with exactly the three candidate fields can
+// be used.
+func proxiedCandidateItems(fields ordered.Object) ([]ordered.Object, error) {
+	v, present := fields.Get("candidates")
+	if !present {
+		return nil, nil
+	}
+	var n int
+	var list []any
+	switch c := v.(type) {
+	case []any:
+		list, n = c, len(c)
+	case ordered.Object:
+		n = len(c)
+	case string:
+		n = len(c)
+	default:
+		return nil, fmt.Errorf("%w: candidates is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	if list == nil {
+		return nil, fmt.Errorf("%w: candidates is %s", errInvalidWebRTCRequest, pytext.Repr(v))
+	}
+	items := make([]ordered.Object, 0, n)
+	for _, item := range list {
+		obj, ok := item.(ordered.Object)
+		if !ok || len(obj) != 3 {
+			return nil, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+		}
+		for _, key := range []string{"candidate", "sdp_mid", "sdp_mline_index"} {
+			if _, has := obj.Get(key); !has {
+				return nil, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+			}
+		}
+		items = append(items, obj)
+	}
+	return items, nil
+}
+
+// proxiedCandidate reads one trickled candidate. A candidate that carries
+// nothing is the end-of-candidates marker, whatever its media line fields;
+// any other must be a string, with a string sdp_mid and an integer
+// sdp_mline_index.
+func proxiedCandidate(item ordered.Object) (rtc.ICECandidate, error) {
+	candidate, _ := item.Get("candidate")
+	if !pytext.Truthy(candidate) {
+		return rtc.ICECandidate{}, nil
+	}
+	text, ok := candidate.(string)
+	mid, midOK := item.Get("sdp_mid")
+	midText, isText := mid.(string)
+	index, _ := item.Get("sdp_mline_index")
+	n, isInt := index.(json.Number)
+	line, err := strconv.ParseUint(string(n), 10, 16)
+	if !ok || !midOK || !isText || !isInt || err != nil {
+		return rtc.ICECandidate{}, fmt.Errorf("%w: candidate %s", errInvalidWebRTCRequest, pytext.Repr(item))
+	}
+	return rtc.ICECandidate{Candidate: text, SDPMid: midText, SDPMLineIndex: uint16(line)}, nil
 }
 
 // setupUnifiedStartRoute serves POST /start, which starts a session on the
@@ -860,7 +1011,7 @@ func (s *server) setupUnifiedStartRoute(mux *http.ServeMux) {
 		transports = slices.DeleteFunc(slices.Clone(transports), func(t string) bool {
 			return !transportRoutesEnabled(t)
 		})
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "transports": transports})
+		writeJSON(w, http.StatusOK, map[string]any{keyStatus: "ready", "transports": transports})
 	})
 	mux.HandleFunc("POST /start", s.start)
 }
@@ -895,14 +1046,20 @@ func readStartRequest(r *http.Request) (startRequest, bool) {
 	}
 	req.fields = fields
 	if _, present := fields.Get("body"); present {
-		var raw struct {
-			Body json.RawMessage `json:"body"`
-		}
-		if json.Unmarshal(data, &raw) == nil {
-			req.body = raw.Body
-		}
+		req.body = rawField(data, "body")
 	}
 	return req, true
+}
+
+// rawField is the JSON of the field key of the object data holds, as sent:
+// the last one when the key is repeated, as Python keeps it. The key is
+// matched exactly.
+func rawField(data []byte, key string) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		return nil
+	}
+	return fields[key]
 }
 
 // get returns the value of a field, or nil.
