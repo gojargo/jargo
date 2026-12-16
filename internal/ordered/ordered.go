@@ -28,6 +28,16 @@ func (o *Object) Set(key string, value any) {
 	*o = append(*o, Field{Key: key, Value: value})
 }
 
+// Get returns the value of key, and whether it is there.
+func (o Object) Get(key string) (any, bool) {
+	for _, f := range o {
+		if f.Key == key {
+			return f.Value, true
+		}
+	}
+	return nil, false
+}
+
 // Keys is the keys, in order.
 func (o Object) Keys() []string {
 	keys := make([]string, 0, len(o))

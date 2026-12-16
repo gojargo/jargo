@@ -29,6 +29,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo-web/prebuilt"
+	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/security"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/transport/whatsapp"
@@ -756,43 +758,69 @@ func (s *server) setupUnifiedStartRoute(mux *http.ServeMux) {
 	mux.HandleFunc("POST /start", s.start)
 }
 
-// startRequest is the body of POST /start.
+// startRequest is the body of POST /start, read field by field as JSON
+// decodes in Python, so a field of an unexpected type is taken for what its
+// value is rather than discarding the request.
 type startRequest struct {
-	Transport               string          `json:"transport"`
-	EnableDefaultICEServers bool            `json:"enableDefaultIceServers"` //nolint:tagliatelle // wire field
-	CreateDailyRoom         bool            `json:"createDailyRoom"`         //nolint:tagliatelle // wire field
-	Body                    json.RawMessage `json:"body"`
+	fields ordered.Object
+	// body is the body field as sent: absent is "{}", and null stays null.
+	body json.RawMessage
+}
+
+// readStartRequest reads the body of POST /start. A body that is not JSON
+// reads as an empty object; one that is JSON but not an object is reported as
+// not ok, since none of its fields can be read.
+func readStartRequest(r *http.Request) (startRequest, bool) {
+	req := startRequest{body: json.RawMessage("{}")}
+	data, err := io.ReadAll(r.Body)
+	var v any
+	if err == nil {
+		v, err = pytext.Loads(data)
+	}
+	if err != nil {
+		slog.Error("runner: failed to parse request body", "err", err)
+		return req, true
+	}
+	slog.Debug("runner: received request", "request", pytext.Str(v))
+	fields, ok := v.(ordered.Object)
+	if !ok {
+		return req, false
+	}
+	req.fields = fields
+	if _, present := fields.Get("body"); present {
+		var raw struct {
+			Body json.RawMessage `json:"body"`
+		}
+		if json.Unmarshal(data, &raw) == nil {
+			req.body = raw.Body
+		}
+	}
+	return req, true
+}
+
+// get returns the value of a field, or nil.
+func (r startRequest) get(key string) any {
+	v, _ := r.fields.Get(key)
+	return v
 }
 
 func (s *server) start(w http.ResponseWriter, r *http.Request) {
-	var req startRequest
-	if data, err := io.ReadAll(r.Body); err != nil || json.Unmarshal(data, &req) != nil {
-		slog.Error("runner: failed to parse request body", "err", err)
-		req = startRequest{}
-	}
-	slog.Debug("runner: received start request", "transport", req.Transport)
-	body := req.Body
-	if len(body) == 0 || string(body) == "null" {
-		body = json.RawMessage("{}")
-	}
-
-	t := s.requestedTransport(req)
-	if s.args.Transport != "" && t != s.args.Transport {
-		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
-			"Transport '%s' is not allowed. Server is configured for '%s' only (-t %s).",
-			t, s.args.Transport, s.args.Transport))
+	req, ok := readStartRequest(r)
+	if !ok {
+		// Its fields cannot be read, so the request fails as a server error.
+		internalServerError(w)
 		return
 	}
-	if !transportRoutesEnabled(t) {
-		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
-			"Transport '%s' is disabled in this runner environment. "+
-				"Check the startup banner for enabled transports.", t))
+	body := req.body
+
+	t, ok := s.allowedTransport(w, req)
+	if !ok {
 		return
 	}
 
 	switch {
 	case t == transportWebRTC:
-		s.startWebRTC(w, body, req.EnableDefaultICEServers)
+		s.startWebRTC(w, body, pytext.Truthy(req.get("enableDefaultIceServers")))
 	case t == transportLiveKit:
 		s.startLiveKit(w, body)
 	case isTelephony(t):
@@ -818,14 +846,51 @@ func (s *server) start(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// internalServerError answers a request that failed with an error the client
+// is not told about: a plain-text 500, as an unhandled exception gives.
+func internalServerError(w http.ResponseWriter) {
+	http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+}
+
+// allowedTransport is the transport a /start request is for, when the runner
+// allows it and can run it. Otherwise it answers the request and reports false.
+func (s *server) allowedTransport(w http.ResponseWriter, req startRequest) (string, bool) {
+	value := s.requestedTransport(req)
+	name := pytext.Str(value)
+	t, isName := value.(string)
+	if s.args.Transport != "" && (!isName || t != s.args.Transport) {
+		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+			"Transport '%s' is not allowed. Server is configured for '%s' only (-t %s).",
+			name, s.args.Transport, s.args.Transport))
+		return "", false
+	}
+	if !isName {
+		switch value.(type) {
+		case []any, ordered.Object:
+			// A list or an object cannot be looked up as a transport name.
+			internalServerError(w)
+		default:
+			writeDetail(w, http.StatusBadRequest, fmt.Sprintf("Unknown transport '%s'.", name))
+		}
+		return "", false
+	}
+	if !transportRoutesEnabled(t) {
+		writeDetail(w, http.StatusBadRequest, fmt.Sprintf(
+			"Transport '%s' is disabled in this runner environment. "+
+				"Check the startup banner for enabled transports.", t))
+		return "", false
+	}
+	return t, true
+}
+
 // requestedTransport is the transport a /start request is for: the one it
-// asks for, then the legacy Daily hint, then the one the runner was restricted
-// to, then WebRTC.
-func (s *server) requestedTransport(req startRequest) string {
+// asks for, as given, then the legacy Daily hint, then the one the runner was
+// restricted to, then WebRTC.
+func (s *server) requestedTransport(req startRequest) any {
 	switch {
-	case req.Transport != "":
-		return req.Transport
-	case req.CreateDailyRoom:
+	case req.get("transport") != nil:
+		return req.get("transport")
+	case pytext.Truthy(req.get("createDailyRoom")):
 		return transportDaily
 	case s.args.Transport != "":
 		return s.args.Transport
@@ -871,7 +936,7 @@ func (s *server) startLiveKit(w http.ResponseWriter, body json.RawMessage) {
 	url, apiKey, apiSecret, err := LiveKitCredentials()
 	if err != nil {
 		slog.Error("runner: start LiveKit session", "err", err)
-		writeDetail(w, http.StatusInternalServerError, err.Error())
+		internalServerError(w)
 		return
 	}
 	roomName := os.Getenv("LIVEKIT_ROOM_NAME")
@@ -882,7 +947,7 @@ func (s *server) startLiveKit(w http.ResponseWriter, body json.RawMessage) {
 	agentToken, userToken, err := GenerateSessionTokens(roomName, sessionID, apiKey, apiSecret)
 	if err != nil {
 		slog.Error("runner: mint LiveKit tokens", "err", err)
-		writeDetail(w, http.StatusInternalServerError, err.Error())
+		internalServerError(w)
 		return
 	}
 	args := &LiveKitRunnerArguments{

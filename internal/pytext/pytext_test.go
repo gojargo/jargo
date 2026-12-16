@@ -165,3 +165,38 @@ func TestIntAndDecimalDigits(t *testing.T) {
 		t.Errorf("ASCIIDigits = %q, want %q", got, "3.5 and x")
 	}
 }
+
+// Loads decodes as json.loads does, so Str writes the value as Python's str
+// does: keys in order with a repeated key's last value, integers as integers,
+// other numbers as floats.
+func TestLoadsAndStr(t *testing.T) {
+	cases := map[string]string{
+		`{"a":1,"b":2,"a":3}`:                   "{'a': 3, 'b': 2}",
+		`1e400`:                                 "inf",
+		`[1, 2.0, "x", null, true, {"k": 1e5}]`: "[1, 2.0, 'x', None, True, {'k': 100000.0}]",
+		`-0`:                                    "0",
+	}
+	for in, want := range cases {
+		v, err := pytext.Loads([]byte(in))
+		if err != nil || pytext.Str(v) != want {
+			t.Errorf("Str(Loads(%s)) = %q, %v, want %q", in, pytext.Str(v), err, want)
+		}
+	}
+	if _, err := pytext.Loads([]byte(`{} {}`)); err == nil {
+		t.Error("Loads accepted two values")
+	}
+}
+
+// Truthy is bool() of a decoded value.
+func TestTruthy(t *testing.T) {
+	cases := map[string]bool{
+		"0": false, "0.0": false, `""`: false, "[]": false, "{}": false, "null": false, "false": false,
+		"-0": false, "1": true, `"0"`: true, "[0]": true, `{"a": null}`: true, "0.5": true,
+	}
+	for in, want := range cases {
+		v, err := pytext.Loads([]byte(in))
+		if err != nil || pytext.Truthy(v) != want {
+			t.Errorf("Truthy(%s) = %v, %v, want %v", in, pytext.Truthy(v), err, want)
+		}
+	}
+}

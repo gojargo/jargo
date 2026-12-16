@@ -800,3 +800,86 @@ func TestRunServesUntilCanceled(t *testing.T) {
 		t.Fatal("Run did not return after cancel")
 	}
 }
+
+// postRaw posts a raw /start body and returns the status and response body.
+func (tr *testRunner) postRaw(t *testing.T, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, tr.srv.URL+"/start", strings.NewReader(body))
+	status, _, data := send(t, req)
+	return status, string(data)
+}
+
+// /start reads each field for what its value is, as a JSON object decoded in
+// Python and read with get: a field of an unexpected type does not discard the
+// request, flags are read by their truthiness, a transport that is not a name
+// is reported as it is written in Python, and a body that is not an object
+// fails as a server error.
+func TestStartReadsFieldsOfAnyType(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	cases := []struct {
+		body   string
+		status int
+		want   string
+	}{
+		{`{"transport": "webrtc", "enableDefaultIceServers": "yes"}`, http.StatusOK, "stun:stun.l.google.com"},
+		{`{"transport": "webrtc", "enableDefaultIceServers": 0}`, http.StatusOK, ""},
+		{`{"transport": 5}`, http.StatusBadRequest, "Unknown transport '5'."},
+		{`{"transport": 2.0}`, http.StatusBadRequest, "Unknown transport '2.0'."},
+		{`{"transport": true}`, http.StatusBadRequest, "Unknown transport 'True'."},
+		{`{"transport": ""}`, http.StatusBadRequest, "Unknown transport ''."},
+		{`{"transport": ["webrtc"]}`, http.StatusInternalServerError, "Internal Server Error"},
+		{`{"transport": null, "createDailyRoom": 1}`, http.StatusBadRequest, "disabled"},
+		{`["webrtc"]`, http.StatusInternalServerError, "Internal Server Error"},
+		{`not json`, http.StatusOK, "sessionId"},
+	}
+	for _, tc := range cases {
+		status, got := tr.postRaw(t, tc.body)
+		if status != tc.status || !strings.Contains(got, tc.want) {
+			t.Errorf("/start %s = %d %s, want %d with %q", tc.body, status, got, tc.status, tc.want)
+		}
+		if tc.want == "" && strings.Contains(got, "iceConfig") {
+			t.Errorf("/start %s = %s, want no ICE config", tc.body, got)
+		}
+	}
+
+	restricted := newTestRunner(t, &Args{Transport: "webrtc"})
+	if status, got := restricted.postRaw(t, `{"transport": {"b": 1, "a": 2}}`); status != http.StatusBadRequest ||
+		!strings.Contains(got, `Transport '{'b': 1, 'a': 2}' is not allowed`) {
+		t.Errorf("/start with an object transport = %d %s", status, got)
+	}
+}
+
+// The body is passed on as sent: missing is an empty object, and null stays
+// null.
+func TestStartKeepsTheBodyAsSent(t *testing.T) {
+	tr := newTestRunner(t, &Args{})
+	for body, want := range map[string]string{
+		`{"transport": "webrtc"}`:                     `{}`,
+		`{"transport": "webrtc", "body": null}`:       `null`,
+		`{"transport": "webrtc", "body": [1, 2]}`:     `[1, 2]`,
+		`{"transport": "webrtc", "body": {"a": 1.0}}`: `{"a": 1.0}`,
+	} {
+		_, got := tr.postRaw(t, body)
+		var res map[string]any
+		_ = json.Unmarshal([]byte(got), &res)
+		tr.s.mu.Lock()
+		stored := tr.s.activeSessions[str(res, keySessionID)]
+		tr.s.mu.Unlock()
+		if string(stored) != want {
+			t.Errorf("/start %s stored body %s, want %s", body, stored, want)
+		}
+	}
+}
+
+// A LiveKit session that cannot start (no credentials) fails as an unhandled
+// error does: a plain 500, without the reason.
+func TestStartLiveKitWithoutCredentialsIsAPlain500(t *testing.T) {
+	t.Setenv("LIVEKIT_URL", "")
+	t.Setenv("LIVEKIT_API_KEY", "")
+	t.Setenv("LIVEKIT_API_SECRET", "")
+	tr := newTestRunner(t, &Args{})
+	status, got := tr.postRaw(t, `{"transport": "livekit"}`)
+	if status != http.StatusInternalServerError || strings.TrimSpace(got) != "Internal Server Error" {
+		t.Fatalf("/start livekit = %d %q, want a plain 500", status, got)
+	}
+}

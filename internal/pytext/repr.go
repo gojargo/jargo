@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -184,6 +185,93 @@ func quote(s string) string {
 	}
 	b.WriteByte(q)
 	return b.String()
+}
+
+// Loads decodes a JSON document as Python's json.loads does: an object as an
+// ordered.Object, keeping its keys in order with a repeated key's last value
+// in its first place; a number with a fraction or an exponent as a float64
+// (infinite when it overflows); any other number as a json.Number holding the
+// int as Python writes it; arrays as []any.
+func Loads(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	v, err := loadValue(dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := dec.Token(); err == nil {
+		return nil, errExtraValue
+	}
+	return v, nil
+}
+
+func loadValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	switch t := tok.(type) {
+	case json.Delim:
+		if t == '[' {
+			list := []any{}
+			for dec.More() {
+				v, err := loadValue(dec)
+				if err != nil {
+					return nil, err
+				}
+				list = append(list, v)
+			}
+			_, err := dec.Token()
+			return list, err
+		}
+		obj := ordered.Object{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			v, err := loadValue(dec)
+			if err != nil {
+				return nil, err
+			}
+			obj.Set(key.(string), v) //nolint:forcetypeassert // an object key is always a string
+		}
+		_, err := dec.Token()
+		return obj, err
+	case json.Number:
+		if strings.ContainsAny(t.String(), ".eE") {
+			f, _ := strconv.ParseFloat(t.String(), 64)
+			return f, nil
+		}
+		// An int as Python writes it: "-0" is 0.
+		n, _ := new(big.Int).SetString(t.String(), 10)
+		return json.Number(n.String()), nil
+	default:
+		return t, nil
+	}
+}
+
+// Truthy is Python's bool(v) for a value Loads decoded: false for None,
+// False, zero, and an empty string, list or object.
+func Truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case json.Number:
+		return strings.TrimLeft(strings.TrimPrefix(x.String(), "-"), "0") != ""
+	case string:
+		return x != ""
+	case []any:
+		return len(x) > 0
+	case ordered.Object:
+		return len(x) > 0
+	default:
+		return true
+	}
 }
 
 // errExtraValue reports a JSON document holding more than one value.
