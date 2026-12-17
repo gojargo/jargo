@@ -97,6 +97,30 @@ func (YesNoQuestion) isQuestion()  {}
 func (ChoiceQuestion) isQuestion() {}
 func (ScoreQuestion) isQuestion()  {}
 
+// SameQuestion reports whether a and b are the same question: of the same
+// kind, with equal fields. A choice question's options are a mapping from
+// name to description, so two choice questions offering the same options in
+// a different order are the same question; a scale's levels keep their order.
+func SameQuestion(a, b Question) bool {
+	ca, aChoice := a.(ChoiceQuestion)
+	cb, bChoice := b.(ChoiceQuestion)
+	if !aChoice || !bChoice {
+		return reflect.DeepEqual(a, b)
+	}
+	return reflect.DeepEqual(ca.Instructions, cb.Instructions) &&
+		reflect.DeepEqual(optionMap(ca.Options), optionMap(cb.Options))
+}
+
+// optionMap is the options as a mapping from name to description, a name
+// given twice keeping its last description.
+func optionMap(options []Option) map[string]any {
+	m := make(map[string]any, len(options))
+	for _, o := range options {
+		m[o.Name] = o.Description
+	}
+	return m
+}
+
 // Has reports whether the question offers an option named name.
 func (q ChoiceQuestion) Has(name string) bool {
 	for _, o := range q.Options {

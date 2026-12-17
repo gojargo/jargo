@@ -50,16 +50,14 @@ type modelConfig struct {
 	Calibration *struct {
 		EmotionTemperature *float64 `json:"emotion_temperature"`
 		MoveTemperature    *float64 `json:"move_temperature"`
-		Sarcasm            *platt   `json:"sarcasm"`
+		Sarcasm            platt    `json:"sarcasm"`
 	} `json:"calibration"`
 	SarcasmTauRaw *float64 `json:"sarcasm_tau_raw"`
 }
 
-// platt is a calibration curve, sigmoid(a * logit(p) + b).
-type platt struct {
-	A float64 `json:"a"`
-	B float64 `json:"b"`
-}
+// platt is a calibration curve, sigmoid(a * logit(p) + b), by its "a" and "b"
+// parameters. A curve that is absent, null or empty is no curve.
+type platt map[string]float64
 
 // Model is the tone reader model, on the CPU.
 type Model struct {
@@ -69,7 +67,7 @@ type Model struct {
 	session            *onnxrt.Session
 	emotionTemperature float64
 	moveTemperature    float64
-	sarcasmCurve       *platt
+	sarcasmCurve       platt
 	sarcasmThreshold   float64
 }
 
@@ -224,6 +222,10 @@ func (m *Model) Tag(text, previous string) (Tags, error) {
 		intensity = "low"
 	}
 	rawSarcasm := softmax(outputs["sarcasm"], 1)[1]
+	sarcasm, err := calibrated(rawSarcasm, m.sarcasmCurve)
+	if err != nil {
+		return Tags{}, err
+	}
 	backchannel := softmax(outputs["backchannel"], 1)[1]
 	return Tags{
 		Emotion: EmotionTag{
@@ -239,7 +241,7 @@ func (m *Model) Tag(text, previous string) (Tags, error) {
 		},
 		Sarcasm: SarcasmTag{
 			Sarcastic:   rawSarcasm >= m.sarcasmThreshold,
-			Probability: pytext.Round(calibrated(rawSarcasm, m.sarcasmCurve), 4),
+			Probability: pytext.Round(sarcasm, 4),
 		},
 		Backchannel: BackchannelTag{
 			IsBackchannel: backchannel >= 0.5,
@@ -287,15 +289,24 @@ func probabilities(labels []string, probs []float64) []Probability {
 	return out
 }
 
-// calibrated is the chance the curve gives for p, or p without a curve.
-func calibrated(p float64, curve *platt) float64 {
-	if curve == nil {
-		return p
+// errSarcasmCurve reports a sarcasm calibration curve missing a parameter.
+var errSarcasmCurve = errors.New("the sarcasm calibration curve needs both \"a\" and \"b\"")
+
+// calibrated is the chance the curve gives for p, or p without a curve. A
+// curve missing its "a" or its "b" is an error.
+func calibrated(p float64, curve platt) (float64, error) {
+	if len(curve) == 0 {
+		return p, nil
+	}
+	a, okA := curve["a"]
+	b, okB := curve["b"]
+	if !okA || !okB {
+		return 0, fmt.Errorf("tone: %w: %v", errSarcasmCurve, map[string]float64(curve))
 	}
 	p = min(max(p, 1e-6), 1-1e-6)
-	z := curve.A*math.Log(p/(1-p)) + curve.B
+	z := a*math.Log(p/(1-p)) + b
 	if z >= 0 {
-		return 1 / (1 + math.Exp(-z))
+		return 1 / (1 + math.Exp(-z)), nil
 	}
-	return math.Exp(z) / (1 + math.Exp(z))
+	return math.Exp(z) / (1 + math.Exp(z)), nil
 }

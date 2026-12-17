@@ -5,6 +5,8 @@
 package pytext
 
 import (
+	"encoding/json"
+	"errors"
 	"math"
 	"math/big"
 	"strconv"
@@ -134,6 +136,80 @@ func Int(s string) (*big.Int, bool) {
 	n, ok := new(big.Int).SetString(ascii.String(), 10)
 	return n, ok
 }
+
+// ParseFloat is Python's float(s) for a string: a decimal number in any
+// script's digits, with an optional sign, white space around it and single
+// underscores between digits, or inf, infinity or nan in any case with an
+// optional sign. A number too large reads as an infinity, as float() reads
+// it. It reports false where float() raises ValueError, a hexadecimal number
+// included.
+func ParseFloat(s string) (float64, bool) {
+	s = strings.TrimFunc(ASCIIDigits(s), func(r rune) bool {
+		if r < utf8.RuneSelf {
+			return strings.ContainsRune(" \t\n\v\f\r", r)
+		}
+		return IsSpace(r)
+	})
+	body := strings.TrimLeft(s, "+-")
+	if len(s)-len(body) > 1 {
+		return 0, false
+	}
+	switch strings.ToLower(body) {
+	case "nan":
+		return math.NaN(), true
+	case "inf", "infinity":
+		if strings.HasPrefix(s, "-") {
+			return math.Inf(-1), true
+		}
+		return math.Inf(1), true
+	}
+	if strings.ContainsAny(body, "xXpP") || strings.Contains(body, "_") && !underscoresBetweenDigits(body) {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(strings.ReplaceAll(s, "_", ""), 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	return f, true
+}
+
+// FloatOf is Python's float(v) for a value decoded from JSON: a number as it
+// is (NaN and the infinities included), a string as ParseFloat reads it, and
+// True and False as 1 and 0. It reports false where float() raises, for None,
+// a list or a dict.
+func FloatOf(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case json.Number:
+		return ParseFloat(x.String())
+	case string:
+		return ParseFloat(x)
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
+	default:
+		return 0, false
+	}
+}
+
+// underscoresBetweenDigits reports whether every underscore of s sits between
+// two digits, the only place float() takes one.
+func underscoresBetweenDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] != '_' {
+			continue
+		}
+		if i == 0 || i == len(s)-1 || !isASCIIDigit(s[i-1]) || !isASCIIDigit(s[i+1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // ASCIIDigits writes the decimal digits of s, in any script, as 0 to 9 and
 // leaves every other character as it is, so strconv reads what int() and

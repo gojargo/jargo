@@ -217,6 +217,44 @@ func TestStructuredStateIsWrittenWithASCIIEscapes(t *testing.T) {
 	}
 }
 
+// A number the LLM writes is read as Python's float() reads it, NaN keeping
+// to 0 as min(1, max(0, nan)) does.
+func TestNumbersAreReadAsFloatReadsThem(t *testing.T) {
+	for _, tc := range []struct {
+		reply string
+		want  float64
+	}{
+		{`{"ok": {"probability": "nan"}}`, 0},
+		{`{"ok": {"probability": " 0.25 "}}`, 0.25},
+		{`{"ok": {"probability": "1_0"}}`, 1},
+		{`{"ok": {"probability": "-inf"}}`, 0},
+		{`{"ok": {"probability": true}}`, 1},
+	} {
+		c, _ := newClassifier(t, llmclassifier.Config{}, tc.reply)
+		got, err := c.YesNo(t.Context(), "state", yesNo("ok", "ok?"))
+		if err != nil {
+			t.Errorf("%s: %v", tc.reply, err)
+			continue
+		}
+		if got["ok"].Probability != tc.want {
+			t.Errorf("%s: probability = %v, want %v", tc.reply, got["ok"].Probability, tc.want)
+		}
+	}
+}
+
+// A question's name is written inside plain double quotes, as it is.
+func TestAQuestionNameIsQuotedAsItIs(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"say \"hi\"": {"probability": 1}}`)
+	if _, err := c.YesNo(t.Context(), "state", yesNo(`say "hi"`, "?")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Question "say "hi"": ?`, `"say "hi"": <answer to "say "hi"">`} {
+		if !strings.Contains(scripted.requests[0].message, want) {
+			t.Errorf("message =\n%s\nwant it to hold %s", scripted.requests[0].message, want)
+		}
+	}
+}
+
 func TestTheQuestionIsRenderedWithItsOptionsAndTheReplyShape(t *testing.T) {
 	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"which": {"choice": "a"}}`)
 	_, err := c.Choice(t.Context(), map[string]any{"assistant": "Where to?", "user": "japan"},

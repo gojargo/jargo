@@ -468,6 +468,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The LLM and Jev classifiers read the numbers in a reply as Python's
+  `float()` reads them, with the new `pytext.ParseFloat`: `nan`, `inf` and
+  `Infinity` in any case, underscores between digits (`1_000`), and digits
+  of any script. A NaN probability keeps to 0 in the LLM classifier, where it
+  was refused, and a choice written as `true` or `null` reads as `True` or
+  `None`.
+- The LLM classifier writes question names into its prompt inside plain double
+  quotes, as they are, where Go quoting escaped quotes and backslashes in
+  them.
+- The tone and voice classifiers recognise their own choice questions whatever
+  the order of the options, with the new `classifier.SameQuestion`.
+- The tone classifier treats an empty sarcasm calibration curve as no curve,
+  where it calibrated with 0 for both parameters and read 0.5 for every turn,
+  and refuses a curve missing one of its parameters.
 - The LLM and Zoom Decisions classifiers write structured state, instructions
   and option meanings into their requests as Python's
   `json.dumps(value, indent=2)` writes them: everything outside printable

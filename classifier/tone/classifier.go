@@ -13,7 +13,6 @@ package tone
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"sync"
 
 	"github.com/gojargo/jargo/classifier"
@@ -244,7 +243,7 @@ func modelQuestions(m model) []classifier.Named[classifier.Question] {
 // headOf is which of the model's questions this is, by name, and false if none.
 func headOf(own []classifier.Named[classifier.Question], q classifier.Question) (string, bool) {
 	for _, o := range own {
-		if reflect.DeepEqual(o.Question, q) {
+		if classifier.SameQuestion(o.Question, q) {
 			return o.Name, true
 		}
 	}

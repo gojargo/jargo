@@ -532,3 +532,24 @@ func TestAnEncodedFrameOfAnotherTypeIsAnError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestSameQuestionComparesOptionsInAnyOrder(t *testing.T) {
+	x, y := classifier.Option{Name: "x"}, classifier.Option{Name: "y", Description: "why"}
+	a := classifier.ChoiceQuestion{Instructions: "which?", Options: []classifier.Option{x, y}}
+	b := classifier.ChoiceQuestion{Instructions: "which?", Options: []classifier.Option{y, x}}
+	if !classifier.SameQuestion(a, b) {
+		t.Error("options in another order: not the same question")
+	}
+	b.Options[0].Description = "other"
+	if classifier.SameQuestion(a, b) {
+		t.Error("another description: the same question")
+	}
+	s1 := classifier.ScoreQuestion{Instructions: "how?", Levels: []any{"low", "high"}}
+	s2 := classifier.ScoreQuestion{Instructions: "how?", Levels: []any{"high", "low"}}
+	if classifier.SameQuestion(s1, s2) {
+		t.Error("levels in another order: the same question")
+	}
+	if classifier.SameQuestion(a, classifier.YesNoQuestion{Instructions: "which?"}) {
+		t.Error("another kind: the same question")
+	}
+}

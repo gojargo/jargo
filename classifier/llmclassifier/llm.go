@@ -188,7 +188,7 @@ func (c *Classifier) render(state any, questions []classifier.Named[classifier.Q
 	}
 	names := make([]string, 0, len(questions))
 	for _, q := range questions {
-		names = append(names, fmt.Sprintf("%q: <answer to %q>", q.Name, q.Name))
+		names = append(names, `"`+q.Name+`": <answer to "`+q.Name+`">`)
 	}
 	parts = append(parts, fmt.Sprintf("Reply with one JSON object of this shape: {%s}", strings.Join(names, ", ")))
 	return strings.Join(parts, "\n\n"), nil
@@ -219,7 +219,7 @@ func renderQuestion(name string, question classifier.Question) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{fmt.Sprintf("Question %q: %s", name, head)}, lines...), nil
+	return append([]string{`Question "` + name + `": ` + head}, lines...), nil
 }
 
 // renderYesNo writes what a yes and a no mean, when the question says, and the
@@ -358,9 +358,13 @@ func result(question classifier.Question, answer map[string]any) (classifier.Res
 		}
 		return classifier.YesNoResult{Probability: p}, nil
 	case classifier.ChoiceQuestion:
-		choice := str(answer["choice"])
+		choice := ""
+		if v, ok := answer["choice"]; ok {
+			choice = str(v)
+		}
 		if !q.Has(choice) {
-			return nil, fmt.Errorf("%w: the LLM chose %q, which is not an option", classifier.ErrClassifier, choice)
+			return nil, fmt.Errorf("%w: the LLM chose %s, which is not an option", classifier.ErrClassifier,
+				pytext.Repr(choice))
 		}
 		given, _ := answer["probabilities"].(map[string]any)
 		probabilities := make(map[string]float64, len(q.Options))
@@ -418,7 +422,7 @@ func unit(answer map[string]any, key string) (float64, error) {
 	if !ok {
 		return 0, fmt.Errorf("%w: the LLM's answer has no usable '%s'", classifier.ErrClassifier, key)
 	}
-	return math.Min(1, math.Max(0, v)), nil
+	return unitOf(v), nil
 }
 
 // clamp reads a number the LLM wrote, kept between 0 and 1; anything that is
@@ -428,33 +432,30 @@ func clamp(value any) float64 {
 	if !ok {
 		return 0
 	}
+	return unitOf(v)
+}
+
+// unitOf keeps v between 0 and 1 as min(1.0, max(0.0, v)) does in Python,
+// where NaN reads as 0.
+func unitOf(v float64) float64 {
+	if math.IsNaN(v) {
+		return 0
+	}
 	return math.Min(1, math.Max(0, v))
 }
 
-// toFloat reads a number the way the LLM may have written it: as a number, a
-// numeric string, or a boolean.
+// toFloat reads a number the way the LLM may have written it, as Python's
+// float() reads it: a number, a numeric string, or a boolean.
 func toFloat(value any) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, !math.IsNaN(v)
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return f, err == nil && !math.IsNaN(f)
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	default:
-		return 0, false
-	}
+	return pytext.FloatOf(value)
 }
 
-// str reads the choice the LLM wrote as text.
+// str reads the choice the LLM wrote as text, as Python's str() writes it:
+// null is None and a boolean True or False.
 func str(value any) string {
 	switch v := value.(type) {
-	case nil:
-		return ""
+	case nil, bool:
+		return pytext.Str(v)
 	case string:
 		return v
 	default:

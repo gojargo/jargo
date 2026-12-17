@@ -5,14 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // MaxChoiceOptions is the most options Jev takes in one choice question.
@@ -171,9 +170,12 @@ func fromJev(question classifier.Question, answer map[string]any) (classifier.Re
 		}
 		return classifier.YesNoResult{Probability: p}, nil
 	case classifier.ChoiceQuestion:
-		choice := text(answer["choice"])
+		choice := ""
+		if v, ok := answer["choice"]; ok {
+			choice = text(v)
+		}
 		if !q.Has(choice) {
-			return nil, fmt.Errorf("%w: Jev chose %q, which is not an option", classifier.ErrClassifier, choice)
+			return nil, fmt.Errorf("%w: Jev chose %s, which is not an option", classifier.ErrClassifier, pytext.Repr(choice))
 		}
 		probabilities, err := probabilitiesOf(answer, q.OptionNames())
 		if err != nil {
@@ -241,29 +243,18 @@ func probabilitiesOf(answer map[string]any, keys []string) (map[string]float64, 
 	return out, nil
 }
 
-// toFloat reads a number as Jev may have written it.
+// toFloat reads a number as Jev may have written it, as Python's float()
+// reads it.
 func toFloat(value any) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, !math.IsNaN(v)
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return f, err == nil
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	default:
-		return 0, false
-	}
+	return pytext.FloatOf(value)
 }
 
-// text reads the choice Jev wrote.
+// text reads the choice Jev wrote, as Python's str() writes it: null is None
+// and a boolean True or False.
 func text(value any) string {
 	switch v := value.(type) {
-	case nil:
-		return ""
+	case nil, bool:
+		return pytext.Str(v)
 	case string:
 		return v
 	default:

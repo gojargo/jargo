@@ -13,7 +13,6 @@ package voice
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -320,7 +319,7 @@ func questionOf(name string) classifier.Question {
 // none does.
 func (c *Classifier) head(m model, q classifier.Question) (string, error) {
 	for _, own := range Questions() {
-		if !reflect.DeepEqual(own.Question, q) {
+		if !classifier.SameQuestion(own.Question, q) {
 			continue
 		}
 		if !slices.Contains(m.Outputs(), own.Name) {

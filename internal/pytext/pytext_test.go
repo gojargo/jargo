@@ -273,3 +273,62 @@ func TestDumpsIndentASCIIFollowsPython(t *testing.T) {
 		}
 	}
 }
+
+// ParseFloat reads what float() reads; the cases are Python's own results.
+func TestParseFloatFollowsPython(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		ok   bool
+		repr string
+	}{
+		{"1", true, "1.0"},
+		{" 1.5 ", true, "1.5"},
+		{"+2", true, "2.0"},
+		{"-3.25", true, "-3.25"},
+		{"1_000", true, "1000.0"},
+		{"1__0", false, ""},
+		{"_1", false, ""},
+		{"1_", false, ""},
+		{"1_.5", false, ""},
+		{"1._5", false, ""},
+		{"nan", true, "nan"},
+		{"NaN", true, "nan"},
+		{"-nan", true, "nan"},
+		{"+nan", true, "nan"},
+		{"inf", true, "inf"},
+		{"-Infinity", true, "-inf"},
+		{"INF", true, "inf"},
+		{"infinit", false, ""}, //nolint:misspell // a truncated "infinity", which float() refuses
+		{"0x10", false, ""},
+		{"1e5", true, "100000.0"},
+		{"1E-3", true, "0.001"},
+		{".5", true, "0.5"},
+		{"5.", true, "5.0"},
+		{"1e400", true, "inf"},
+		{"-1e400", true, "-inf"},
+		{"", false, ""},
+		{" ", false, ""},
+		{"abc", false, ""},
+		{"1e", false, ""},
+		{"++1", false, ""},
+		{"+-1", false, ""},
+		{"١٢", true, "12.0"},
+		{"1.5\n", true, "1.5"},
+		{" 1", true, "1.0"},
+		{"1 2", false, ""},
+		{"1e1_0", true, "10000000000.0"},
+		{"0_0.0_1", true, "0.01"},
+	} {
+		got, ok := pytext.ParseFloat(tc.in)
+		if ok != tc.ok {
+			t.Errorf("ParseFloat(%q) ok = %v, want %v", tc.in, ok, tc.ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if repr := pytext.Float(got); repr != tc.repr {
+			t.Errorf("ParseFloat(%q) = %s, want %s", tc.in, repr, tc.repr)
+		}
+	}
+}
