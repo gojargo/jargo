@@ -768,6 +768,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dropped. `chat.Message` and `responses.InputItem` carry such a message in
   `Raw`. The chat adapter's developer-to-user conversion now applies to these
   messages too.
+- The OpenAI Responses adapter sends the input list in the API's own shape: a
+  message as its role and content, with no `"type": "message"`; a text part,
+  a message's content and a function output always carry their field, empty or
+  not; an assistant turn that calls tools as its function calls alone; and a
+  message of a role the API has no place for is left out rather than sent as a
+  user message.
 
 ### Added
 

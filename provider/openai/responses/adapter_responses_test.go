@@ -285,7 +285,7 @@ func TestToInputMessages(t *testing.T) {
 	if items[0].Role != RoleDeveloper || items[0].Content != "be brief" {
 		t.Errorf("item 0 = %+v, want the system prompt as a developer message", items[0])
 	}
-	if items[1].Type != ItemMessage || items[1].Role != "user" || items[1].Content != "hello" {
+	if items[1].Type != "" || items[1].Role != "user" || items[1].Content != "hello" {
 		t.Errorf("item 1 = %+v, want the user message", items[1])
 	}
 	if items[2].Role != "assistant" || items[2].Content != "hi there" {
@@ -310,7 +310,7 @@ func TestToInputToolTurn(t *testing.T) {
 	if len(items) != 4 {
 		t.Fatalf("items = %+v, want user, assistant text, function call, output", items)
 	}
-	if items[1].Type != ItemMessage || items[1].Content != "let me check" {
+	if items[1].Type != "" || items[1].Content != "let me check" {
 		t.Errorf("item 1 = %+v, want the assistant's text alongside the call", items[1])
 	}
 	if items[2].Type != ItemFuncCall || items[2].CallID != "call_1" || items[2].Name != "get_weather" {
@@ -321,6 +321,34 @@ func TestToInputToolTurn(t *testing.T) {
 	}
 	if items[3].Type != ItemFuncOutput || items[3].CallID != "call_1" || items[3].Output != "sunny" {
 		t.Errorf("item 3 = %+v, want the function output", items[3])
+	}
+}
+
+// TestToInputShape checks the whole input list: a message as its role and its
+// content, empty or not; a tool-call turn as its calls alone, its text left out;
+// a function output with its output, empty or not; and a message of a role the
+// API has no place for left out.
+func TestToInputShape(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{{Type: frames.ContentPartText}}})
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: "checking", ToolCalls: []frames.ToolCall{
+		{ID: "c1", Name: "now", Args: json.RawMessage(`{}`)},
+	}})
+	convo.AddToolResult(frames.ToolResult{ID: "c1"})
+	convo.AddMessage(frames.Message{Role: "narrator", Text: "meanwhile"})
+	convo.AddAssistantMessage("")
+
+	raw, err := json.Marshal(paramsOf(t, convo, adapter.Options{}).Input)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"role":"user","content":[{"type":"input_text","text":""}]},` +
+		`{"type":"function_call","call_id":"c1","name":"now","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"c1","output":""},` +
+		`{"role":"assistant","content":""}]`
+	if string(raw) != want {
+		t.Errorf("input = %s, want %s", raw, want)
 	}
 }
 
