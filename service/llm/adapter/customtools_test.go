@@ -8,6 +8,8 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/google/gemini"
 	"github.com/gojargo/jargo/provider/openai/chat"
+	"github.com/gojargo/jargo/provider/openai/realtime"
+	"github.com/gojargo/jargo/provider/openai/responses"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -107,5 +109,54 @@ func TestGeminiOmitsDeclarationsWithoutStandardTools(t *testing.T) {
 	}
 	if _, ok := tools[0]["functionDeclarations"]; ok {
 		t.Errorf("tools = %+v, want no empty declarations block", tools)
+	}
+}
+
+// TestOpenAIAdaptersAppendCustomToolsGivenAsPlainData checks a custom tool
+// written as plain data, as a toolset decoded from JSON holds it, is appended
+// after the standard tools exactly as it was given, by every OpenAI adapter.
+func TestOpenAIAdaptersAppendCustomToolsGivenAsPlainData(t *testing.T) {
+	schema := frames.ToolsSchema{
+		Standard: []frames.Tool{{Name: "get_weather"}},
+		Custom: map[frames.AdapterType][]any{
+			frames.AdapterTypeOpenAI: {map[string]any{"type": "tool_search"}},
+		},
+	}
+	encodedLast := func(t *testing.T, tools any) string {
+		t.Helper()
+		raw, err := json.Marshal(tools)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		var list []json.RawMessage
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("tools = %s, want the standard one and the custom one", raw)
+		}
+		return string(list[1])
+	}
+	for name, tools := range map[string]any{
+		"chat":      (&chat.Adapter{}).ToProviderToolsFormat(schema),
+		"responses": (&responses.Adapter{}).ToProviderToolsFormat(schema),
+		"realtime":  (&realtime.Adapter{}).ToProviderToolsFormat(schema),
+	} {
+		if got := encodedLast(t, tools); got != `{"type":"tool_search"}` {
+			t.Errorf("%s custom tool = %s, want it as it was given", name, got)
+		}
+	}
+}
+
+// TestRealtimeReadsCustomToolsWrittenForChat checks a custom tool written as
+// the chat adapter's own type reaches a realtime session too, so one toolset
+// serves every OpenAI API.
+func TestRealtimeReadsCustomToolsWrittenForChat(t *testing.T) {
+	schema := frames.ToolsSchema{Custom: map[frames.AdapterType][]any{
+		frames.AdapterTypeOpenAI: {chat.Tool{Raw: map[string]any{"type": "tool_search"}}},
+	}}
+	got := (&realtime.Adapter{}).ToProviderToolsFormat(schema)
+	if len(got) != 1 || got[0]["type"] != "tool_search" {
+		t.Errorf("realtime tools = %v, want the custom tool", got)
 	}
 }

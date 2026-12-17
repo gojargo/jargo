@@ -288,6 +288,17 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(t))
 }
 
+// UnmarshalJSON reads a tool given as plain data into Raw, so it is sent
+// exactly as it was given.
+func (t *Tool) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = Tool{Raw: raw}
+	return nil
+}
+
 // Function describes the tool a model may call.
 type Function struct {
 	Name        string          `json:"name"`

@@ -742,6 +742,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The OpenAI chat adapter sends an empty text part with its `text` field,
   which the API requires, and sends an assistant turn that only calls tools
   without an empty `content`.
+- A custom OpenAI tool given as plain data (a `map[string]any`, which is
+  how every toolset that crossed a bus arrives) is sent as it was given by the
+  chat, Responses and realtime adapters. It was rejected, and every OpenAI
+  custom tool of the toolset was left out of the request. A custom tool written
+  as `chat.Tool` now also reaches a realtime session.
 
 ### Added
 

@@ -9,6 +9,7 @@ import (
 	"github.com/gojargo/jargo/bus"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/provider/openai/chat"
 )
 
 // What it guards is that a frame crossing a bus that leaves the process arrives
@@ -88,6 +89,31 @@ func TestToolsSchemaPreservesCustomTools(t *testing.T) {
 	}
 	if _, present := entry["google_search"]; !present {
 		t.Errorf("the custom tool came back as %+v, want it to carry google_search", entry)
+	}
+}
+
+// TestOpenAICustomToolsReachTheAdapterAfterTheCrossing checks a custom tool
+// written as the chat adapter's own type, which crosses as plain data, is still
+// advertised by the adapter on the other side, exactly as it was written.
+func TestOpenAICustomToolsReachTheAdapterAfterTheCrossing(t *testing.T) {
+	c := frames.NewLLMContext("")
+	c.SetToolsSchema(frames.ToolsSchema{
+		Standard: []frames.Tool{standardTool()},
+		Custom: map[frames.AdapterType][]any{
+			frames.AdapterTypeOpenAI: {chat.Tool{Raw: map[string]any{"type": "web_search_preview"}}},
+		},
+	})
+
+	tools := (&chat.Adapter{}).ToProviderToolsFormat(contextRoundTrip(t, c).ToolsSchema())
+	if len(tools) != 2 {
+		t.Fatalf("tools = %+v, want the standard one and the custom one", tools)
+	}
+	raw, err := json.Marshal(tools[1])
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(raw) != `{"type":"web_search_preview"}` {
+		t.Errorf("custom tool = %s, want it as it was written", raw)
 	}
 }
 

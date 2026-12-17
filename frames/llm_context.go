@@ -107,8 +107,10 @@ const (
 // ever sent the custom tools written for its own format, so a conversation
 // carrying them is still usable with every other provider.
 //
-// Each custom tool must be the tool type its adapter's package defines. Not
-// every provider takes them: Anthropic has no custom tools, and anything under
+// A custom tool is the tool type its adapter's package defines, or plain data
+// in the provider's own JSON shape (a map[string]any, as a toolset decoded from
+// JSON holds it), which is sent as it is given. Not every provider takes them:
+// Anthropic has no custom tools, and anything under
 // a key it does not read is left out.
 type ToolsSchema struct {
 	Standard []Tool

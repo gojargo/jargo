@@ -230,6 +230,17 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(t))
 }
 
+// UnmarshalJSON reads a tool given as plain data into Raw, so it is sent
+// exactly as it was given.
+func (t *Tool) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = Tool{Raw: raw}
+	return nil
+}
+
 // Params is what one Responses call takes from the conversation: the input list,
 // the instructions carried beside it, and the tools to advertise.
 type Params struct {
