@@ -5,7 +5,6 @@ package bedrock
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -540,7 +540,7 @@ func imageItem(url string) (map[string]any, error) {
 	if !found {
 		return nil, fmt.Errorf("%w: %.40q", errNoImageType, url)
 	}
-	raw, err := base64.StdEncoding.DecodeString(data)
+	raw, err := pytext.B64Decode(data)
 	if err != nil {
 		return nil, fmt.Errorf("image data URL: %w", err)
 	}

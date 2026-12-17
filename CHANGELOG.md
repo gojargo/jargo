@@ -781,6 +781,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sends a native message held as plain data with string content with its text
   where it sent "(empty)"; and always sends a tool's description and its input
   schema's `properties` and `required`, empty or not.
+- Base64 in a data URL is decoded leniently, the way the reference decoder
+  does: a character outside the alphabet (a line break, a space) is skipped
+  rather than failing the conversion. This applies to the file resolver, to
+  the adapters' decoded file bytes, and to Bedrock's image data URLs.
 
 ### Added
 

@@ -157,6 +157,26 @@ func TestFileBase64ImageBecomesImageBlock(t *testing.T) {
 	}
 }
 
+// TestBase64WithLineBreaksIsDecoded checks base64 broken over lines, as MIME
+// wraps it, is decoded with the line breaks skipped, for an image data URL and
+// for a file alike, rather than failing the conversion.
+func TestBase64WithLineBreaksIsDecoded(t *testing.T) {
+	for name, part := range map[string]frames.ContentPart{
+		"image_url": {Type: frames.ContentPartImageURL, ImageURL: "data:image/png;base64,aGVs\r\nbG8="},
+		"file_base64": {Type: frames.ContentPartFileBase64, File: frames.ContentFile{
+			FileData: "data:image/png;base64,aGVs\nbG8=", Filename: "photo.png", MIMEType: "image/png",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := paramsOf(t, userParts(part), adapter.Options{})
+			got, _ := field(block(t, p.Messages[0], 0), "image", "source", "bytes").([]byte)
+			if string(got) != "hello" {
+				t.Errorf("bytes = %q, want %q", got, "hello")
+			}
+		})
+	}
+}
+
 func TestSupportsFileURLOnlyS3(t *testing.T) {
 	a := &Adapter{}
 	if !a.SupportsFileURL("s3://bucket/a.pdf", "application/pdf") {
