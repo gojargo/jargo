@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/gojargo/jargo/internal/ordered"
@@ -281,10 +282,21 @@ var errExtraValue = errors.New("pytext: more than one JSON value")
 // ensure_ascii=False) writes it: keys in their order, ", " and ": " between
 // items, a number with a fraction or an exponent as a float.
 func Dumps(raw []byte) (string, error) {
+	return dumps(raw, false)
+}
+
+// DumpsASCII rewrites a JSON document as Python's json.dumps(json.loads(raw))
+// writes it by default: as Dumps does, with every character outside printable
+// ASCII escaped as well.
+func DumpsASCII(raw []byte) (string, error) {
+	return dumps(raw, true)
+}
+
+func dumps(raw []byte, ascii bool) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var b strings.Builder
-	if err := dumpValue(&b, dec); err != nil {
+	if err := dumpValue(&b, dec, ascii); err != nil {
 		return "", err
 	}
 	if _, err := dec.Token(); err == nil {
@@ -293,16 +305,16 @@ func Dumps(raw []byte) (string, error) {
 	return b.String(), nil
 }
 
-func dumpValue(b *strings.Builder, dec *json.Decoder) error {
+func dumpValue(b *strings.Builder, dec *json.Decoder, ascii bool) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
 	switch t := tok.(type) {
 	case json.Delim:
-		return dumpContainer(b, dec, t)
+		return dumpContainer(b, dec, t, ascii)
 	case string:
-		b.WriteString(dumpString(t))
+		b.WriteString(dumpString(t, ascii))
 	case json.Number:
 		if strings.ContainsAny(t.String(), ".eE") {
 			f, err := t.Float64()
@@ -322,7 +334,7 @@ func dumpValue(b *strings.Builder, dec *json.Decoder) error {
 }
 
 // dumpContainer writes the object or array that open starts.
-func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim) error {
+func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim, ascii bool) error {
 	closing := json.Delim('}')
 	if open == '[' {
 		closing = ']'
@@ -337,10 +349,10 @@ func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim) error
 			if err != nil {
 				return err
 			}
-			b.WriteString(dumpString(key.(string))) //nolint:forcetypeassert // an object key is always a string
+			b.WriteString(dumpString(key.(string), ascii)) //nolint:forcetypeassert // an object key is always a string
 			b.WriteString(": ")
 		}
-		if err := dumpValue(b, dec); err != nil {
+		if err := dumpValue(b, dec, ascii); err != nil {
 			return err
 		}
 	}
@@ -351,35 +363,39 @@ func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim) error
 	return nil
 }
 
-// dumpString is a JSON string as json.dumps writes it without ensure_ascii:
-// only the quote, the backslash and control characters escaped.
-func dumpString(s string) string {
+// dumpString is a JSON string as json.dumps writes it. Without ascii (as with
+// ensure_ascii=False) only the quote, the backslash and control characters are
+// escaped; with it, every character outside printable ASCII is too, beyond the
+// basic plane as a surrogate pair.
+func dumpString(s string, ascii bool) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		case '\b':
-			b.WriteString(`\b`)
-		case '\f':
-			b.WriteString(`\f`)
+		if esc, ok := shortEscapes[r]; ok {
+			b.WriteString(esc)
+			continue
+		}
+		switch {
+		case r < 0x20, ascii && r >= 0x7f && r <= 0xffff:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		case ascii && r > 0xffff:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
 		default:
-			if r < 0x20 {
-				fmt.Fprintf(&b, `\u%04x`, r)
-			} else {
-				b.WriteRune(r)
-			}
+			b.WriteRune(r)
 		}
 	}
 	b.WriteByte('"')
 	return b.String()
+}
+
+// shortEscapes are the characters json.dumps writes as a two-character escape.
+var shortEscapes = map[rune]string{ //nolint:gochecknoglobals // a constant table
+	'"':  `\"`,
+	'\\': `\\`,
+	'\n': `\n`,
+	'\r': `\r`,
+	'\t': `\t`,
+	'\b': `\b`,
+	'\f': `\f`,
 }

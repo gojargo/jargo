@@ -323,7 +323,11 @@ func (b *Base) ProviderTools(tools []any) []any {
 }
 
 // CustomToolsFor reads the custom tools written for one format back as the tool
-// type that adapter defines, reporting a conversion failure for anything else.
+// type that adapter defines. A tool held as some other value, plain data such as
+// a map decoded from JSON being the usual one (it is how a toolset that crossed
+// a process boundary arrives), is read as T by way of its JSON form, so it is
+// sent as it was given. A value that does not read as T is reported as a
+// conversion failure.
 func CustomToolsFor[T any](schema frames.ToolsSchema, t frames.AdapterType) ([]T, error) {
 	raw := schema.CustomFor(t)
 	if len(raw) == 0 {
@@ -333,10 +337,16 @@ func CustomToolsFor[T any](schema frames.ToolsSchema, t frames.AdapterType) ([]T
 	for _, v := range raw {
 		tool, ok := v.(T)
 		if !ok {
-			var want T
-			return nil, &ConversionError{Cause: &customToolTypeError{
-				adapter: string(t), got: fmt.Sprintf("%T", v), want: fmt.Sprintf("%T", want),
-			}}
+			encoded, err := json.Marshal(v)
+			if err == nil {
+				err = json.Unmarshal(encoded, &tool)
+			}
+			if err != nil {
+				var want T
+				return nil, &ConversionError{Cause: &customToolTypeError{
+					adapter: string(t), got: fmt.Sprintf("%T", v), want: fmt.Sprintf("%T", want), err: err,
+				}}
+			}
 		}
 		out = append(out, tool)
 	}
@@ -349,12 +359,16 @@ type customToolTypeError struct {
 	adapter string
 	got     string
 	want    string
+	err     error
 }
 
 // Error implements error.
 func (e *customToolTypeError) Error() string {
-	return fmt.Sprintf("custom tool for %q holds %s, want %s", e.adapter, e.got, e.want)
+	return fmt.Sprintf("custom tool for %q holds %s, want %s: %v", e.adapter, e.got, e.want, e.err)
 }
+
+// Unwrap returns why the tool could not be read.
+func (e *customToolTypeError) Unwrap() error { return e.err }
 
 // ExtractInitialSystem reports the system prompt a provider should send beside
 // the conversation, and the messages to send with it.
@@ -372,9 +386,9 @@ func (b *Base) ExtractInitialSystem(
 		return system, msgs
 	}
 	if systemInstruction != "" {
-		b.warnOnce("both an instruction for this call and a system prompt on the conversation" +
-			" are set; using the instruction. The conversation's prompt is being sent as a user" +
-			" message so the provider is not given an empty conversation")
+		b.warnOnce("Both SystemInstruction and an initial system message in context are set." +
+			" Using SystemInstruction. The context system message is being converted to a user" +
+			" message to avoid sending an empty conversation history.")
 	}
 	return "", []frames.Message{{Role: frames.RoleUser, Text: system}}
 }
@@ -394,13 +408,16 @@ func (b *Base) ResolveSystemInstruction(
 ) string {
 	if fromContext != "" && systemInstruction != "" {
 		if discardContextSystem {
-			b.warnOnce("both an instruction for this call and a system prompt on the" +
-				" conversation are set; using the instruction")
+			// This provider takes the system instruction as a separate parameter,
+			// so only one of the two can be sent.
+			b.warnOnce("Both SystemInstruction and an initial system message in context are set." +
+				" Using SystemInstruction; the context system message is not sent to the model." +
+				" Move the prompt to SystemInstruction on the LLM service.")
 		} else {
-			b.warnOnce("both an instruction for this call and a system prompt on the" +
-				" conversation are set, which may be unintended. Both are being sent; consider" +
-				" giving system-level instructions on the conversation and keeping the call's" +
-				" instruction for supplementary guidance")
+			b.warnOnce("Both SystemInstruction and an initial system message in context are set," +
+				" which may be unintended. Keeping both, but consider using SystemInstruction for" +
+				" system-level instructions and developer messages in context for supplementary" +
+				" guidance.")
 		}
 	}
 	if systemInstruction != "" {

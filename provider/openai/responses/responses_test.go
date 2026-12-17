@@ -125,8 +125,8 @@ func TestContextPromptKeptBesideComposedInstruction(t *testing.T) {
 	if b["instructions"] != "from config\n\nAnswer in one sentence." {
 		t.Errorf("instructions = %q, want the composed instruction", b["instructions"])
 	}
-	want := `[{"content":"from context","role":"developer","type":"message"},` +
-		`{"content":"hi","role":"user","type":"message"}]`
+	want := `[{"content":"from context","role":"developer"},` +
+		`{"content":"hi","role":"user"}]`
 	if got := inputOf(t, b); got != want {
 		t.Errorf("input = %s, want %s", got, want)
 	}
@@ -156,7 +156,7 @@ func TestInferenceUsesTheServiceInstruction(t *testing.T) {
 	if b["instructions"] != "New system instruction" {
 		t.Errorf("instructions = %v, want the call's own", b["instructions"])
 	}
-	if got := inputOf(t, b); got != `[{"content":"Hello","role":"user","type":"message"}]` {
+	if got := inputOf(t, b); got != `[{"content":"Hello","role":"user"}]` {
 		t.Errorf("input = %s, want the user message alone", got)
 	}
 }
@@ -183,7 +183,7 @@ func TestInferenceOnAnEmptyConversation(t *testing.T) {
 			if _, ok := b["instructions"]; ok {
 				t.Errorf("instructions = %v, want none", b["instructions"])
 			}
-			want := `[{"content":"` + c.want + `","role":"developer","type":"message"}]`
+			want := `[{"content":"` + c.want + `","role":"developer"}]`
 			if got := inputOf(t, b); got != want {
 				t.Errorf("input = %s, want %s", got, want)
 			}

@@ -89,7 +89,7 @@ func TestContextPromptSentBesideTheInstruction(t *testing.T) {
 			t.Errorf("item 0 = %+v, want the conversation's prompt as a developer message", p.Input[0])
 		}
 	}
-	if got := warnings(); strings.Count(got, "Both are being sent") != 1 {
+	if got := warnings(); strings.Count(got, "Keeping both") != 1 {
 		t.Errorf("warnings = %q, want the conflict reported once", got)
 	}
 }
@@ -224,6 +224,48 @@ func TestLLMSpecificMessagePassthrough(t *testing.T) {
 	}
 }
 
+// TestLeadingSystemMessageWithInstructionWarns checks a conversation that opens
+// with a system message is reported in conflict with an instruction, as one
+// carrying its prompt in the system field is.
+func TestLeadingSystemMessageWithInstructionWarns(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "You are helpful."})
+	convo.AddUserMessage("Hello")
+	warnings := capturedWarnings(t)
+
+	p := paramsOf(t, convo, adapter.Options{SystemInstruction: "Be concise."})
+
+	if got := warnings(); !strings.Contains(got, "Keeping both") {
+		t.Errorf("warnings = %q, want the conflict reported", got)
+	}
+	if p.Instructions != "Be concise." || len(p.Input) != 2 {
+		t.Errorf("params = %+v, want the instruction beside both messages", p)
+	}
+}
+
+// TestNativeItemGivenAsPlainDataIsSentAsGiven checks an item written in this
+// format and held as plain data, as one that crossed a bus arrives, is sent
+// whole, and a reasoning item held that way is sent in the shape the API takes.
+func TestNativeItemGivenAsPlainDataIsSentAsGiven(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.NewLLMSpecificMessage(LLMSpecificID, map[string]any{
+		"type": "web_search_call", "id": "ws_1", "status": "completed",
+	}))
+	convo.AddMessage(frames.NewLLMSpecificMessage(LLMSpecificID, map[string]any{
+		"type": "reasoning", "id": "rs_1", "summary": []any{}, "status": "completed",
+	}))
+
+	raw, err := json.Marshal(paramsOf(t, convo, adapter.Options{}).Input)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"id":"ws_1","status":"completed","type":"web_search_call"},{"type":"reasoning","id":"rs_1","summary":[]}]`
+	if string(raw) != want {
+		t.Errorf("input = %s, want %s", raw, want)
+	}
+}
+
 // TestToInputMessages checks a plain conversation becomes message items, with
 // the system prompt as the developer message at their head.
 func TestToInputMessages(t *testing.T) {
@@ -243,7 +285,7 @@ func TestToInputMessages(t *testing.T) {
 	if items[0].Role != RoleDeveloper || items[0].Content != "be brief" {
 		t.Errorf("item 0 = %+v, want the system prompt as a developer message", items[0])
 	}
-	if items[1].Type != ItemMessage || items[1].Role != "user" || items[1].Content != "hello" {
+	if items[1].Type != "" || items[1].Role != "user" || items[1].Content != "hello" {
 		t.Errorf("item 1 = %+v, want the user message", items[1])
 	}
 	if items[2].Role != "assistant" || items[2].Content != "hi there" {
@@ -268,7 +310,7 @@ func TestToInputToolTurn(t *testing.T) {
 	if len(items) != 4 {
 		t.Fatalf("items = %+v, want user, assistant text, function call, output", items)
 	}
-	if items[1].Type != ItemMessage || items[1].Content != "let me check" {
+	if items[1].Type != "" || items[1].Content != "let me check" {
 		t.Errorf("item 1 = %+v, want the assistant's text alongside the call", items[1])
 	}
 	if items[2].Type != ItemFuncCall || items[2].CallID != "call_1" || items[2].Name != "get_weather" {
@@ -279,6 +321,50 @@ func TestToInputToolTurn(t *testing.T) {
 	}
 	if items[3].Type != ItemFuncOutput || items[3].CallID != "call_1" || items[3].Output != "sunny" {
 		t.Errorf("item 3 = %+v, want the function output", items[3])
+	}
+}
+
+// TestToInputShape checks the whole input list: a message as its role and its
+// content, empty or not; a tool-call turn as its calls alone, its text left out;
+// a function output with its output, empty or not; and a message of a role the
+// API has no place for left out.
+func TestToInputShape(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{{Type: frames.ContentPartText}}})
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: "checking", ToolCalls: []frames.ToolCall{
+		{ID: "c1", Name: "now", Args: json.RawMessage(`{}`)},
+	}})
+	convo.AddToolResult(frames.ToolResult{ID: "c1"})
+	convo.AddMessage(frames.Message{Role: "narrator", Text: "meanwhile"})
+	convo.AddAssistantMessage("")
+
+	raw, err := json.Marshal(paramsOf(t, convo, adapter.Options{}).Input)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"role":"user","content":[{"type":"input_text","text":""}]},` +
+		`{"type":"function_call","call_id":"c1","name":"now","arguments":"{}"},` +
+		`{"type":"function_call_output","call_id":"c1","output":""},` +
+		`{"role":"assistant","content":""}]`
+	if string(raw) != want {
+		t.Errorf("input = %s, want %s", raw, want)
+	}
+}
+
+// TestToInputMultipleToolCalls checks an assistant turn that made several calls
+// becomes one function_call item for each, in order.
+func TestToInputMultipleToolCalls(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
+		{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{"location": "SF"}`)},
+		{ID: "call_2", Name: "get_restaurant", Args: json.RawMessage(`{"location": "SF"}`)},
+	}})
+
+	items := paramsOf(t, convo, adapter.Options{}).Input
+	if len(items) != 2 || items[0].Name != "get_weather" || items[1].Name != "get_restaurant" {
+		t.Errorf("input = %+v, want the two calls in order", items)
 	}
 }
 
@@ -329,5 +415,28 @@ func TestToProviderToolsFormat(t *testing.T) {
 	}
 	if m["name"] != "get_weather" {
 		t.Errorf("tool name = %v, want it at the top level", m["name"])
+	}
+}
+
+// TestToProviderToolsFormatShape checks the whole function tool the Responses
+// API is sent: its parameters the object schema of its properties and required
+// parameters, and strict left to the API's default.
+func TestToProviderToolsFormatShape(t *testing.T) {
+	t.Parallel()
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
+		Name:        "get_weather",
+		Description: "Get the weather in a given location",
+		Parameters: json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"}},` +
+			`"required":["location"]}`),
+	}}})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"type":"function","name":"get_weather",` +
+		`"parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]},` +
+		`"strict":null,"description":"Get the weather in a given location"}]`
+	if string(raw) != want {
+		t.Errorf("tools = %s, want %s", raw, want)
 	}
 }

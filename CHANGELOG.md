@@ -438,6 +438,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The WebRTC camera receiver now holds 512 packets while it assembles a
   frame, as the screen share's already did, so a large camera keyframe is no
   longer dropped.
+- The warning logged when both the service's `SystemInstruction` and an
+  initial system message in the context are set uses the same wording for
+  every adapter, and advises keeping system-level instructions in
+  `SystemInstruction` and supplementary guidance in context developer
+  messages. The OpenAI chat and Responses adapters also report the conflict
+  for a context that opens with a system message.
+- **Breaking:** the OpenAI chat and Responses adapters advertise a standard
+  tool's parameters in the default function shape,
+  `{"type": "object", "properties": ..., "required": [...]}`, read from the
+  tool's `Parameters` schema: other top-level schema keys are no longer sent,
+  and a tool with no parameters is sent with an empty object schema rather
+  than none. The description is always sent. A Responses function tool also
+  carries `"strict": null` (`responses.Tool.Strict`). `frames.Tool` gains
+  `DefaultParameters`, `Properties` and `Required`.
 
 ### Fixed
 
@@ -735,6 +749,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Is 3 < 5 and 7 > 2?" or "a <= b" the signs are text, so the spoken words
   and the LLM text they map to no longer skip past them. The rule is decided
   in one place for every helper in `text/align`.
+- The OpenAI chat, Responses and realtime adapters log the conversation in
+  its universal form, so a file part is logged as the file it is rather than
+  as an empty text part, and an assistant tool-call turn carries no empty
+  content. `frames.Message.StandardForm` renders a message in that form.
+- The OpenAI chat adapter sends an empty text part with its `text` field,
+  which the API requires, and sends an assistant turn that only calls tools
+  without an empty `content`.
+- A custom OpenAI tool given as plain data (a `map[string]any`, which is
+  how every toolset that crossed a bus arrives) is sent as it was given by the
+  chat, Responses and realtime adapters. It was rejected, and every OpenAI
+  custom tool of the toolset was left out of the request. A custom tool written
+  as `chat.Tool` now also reaches a realtime session.
+- A message written in OpenAI's own format and held as plain data (as one that
+  crossed a bus arrives) is sent as it was given by the chat and Responses
+  adapters, list content and fields the adapter does not model included. A
+  chat message with list content failed to convert, and unmodeled fields were
+  dropped. `chat.Message` and `responses.InputItem` carry such a message in
+  `Raw`. The chat adapter's developer-to-user conversion now applies to these
+  messages too.
+- The OpenAI Responses adapter sends the input list in the API's own shape: a
+  message as its role and content, with no `"type": "message"`; a text part,
+  a message's content and a function output always carry their field, empty or
+  not; an assistant turn that calls tools as its function calls alone; and a
+  message of a role the API has no place for is left out rather than sent as a
+  user message.
+- The Anthropic adapter fails the conversion on a data URL with no payload
+  (no comma) where it sent an image or document with empty data; marks the
+  two most recent user messages for prompt caching whatever their last block
+  is, a document included, where it skipped such a message for an older one;
+  sends a native message held as plain data with string content with its text
+  where it sent "(empty)"; and always sends a tool's description and its input
+  schema's `properties` and `required`, empty or not.
+- Base64 in a data URL is decoded leniently, the way the reference decoder
+  does: a character outside the alphabet (a line break, a space) is skipped
+  rather than failing the conversion. This applies to the file resolver, to
+  the adapters' decoded file bytes, and to Bedrock's image data URLs.
+- The Gemini adapter fails the conversion on a data URL image with no payload
+  or with data that is not base64, and on input audio that is not base64, where
+  it sent them for Gemini to refuse; inline data is sent as the bytes it
+  decodes to. An image given by any other URL carries the MIME type its
+  extension names (required by Vertex AI), and one with none it can tell fails
+  the conversion. A native content whose parts were decoded from JSON is kept
+  rather than dropped as empty.
+- The Gemini adapter sends an assistant turn holding text beside its tool
+  calls as the function calls alone, fails the conversion on tool-call
+  arguments that are not a JSON object, names a tool result only after a call
+  made before it (`tool_call_result` otherwise), and, when only tool turns
+  remain, repeats the conversation's own prompt as a user message rather than
+  the call's instruction.
+- Gemini and Gemini Interactions function declarations always carry a
+  description and parameters, a tool with none getting an empty object schema,
+  and carry no top-level schema key beyond `type`, `properties` and
+  `required`.
+- The Gemini Interactions adapter fails the conversion on a data URL with no
+  payload where it sent an item with empty data.
+- The OpenAI Realtime adapter sends a lone user message made of parts with
+  each text part after a space, reporting any other part at error level,
+  where it sent empty text; and packs a longer history in the universal
+  message format the conversation stores, file parts and tool-call turns
+  included, rather than the chat-completions rendering.
+- The Nova Sonic adapter keeps a history message made of parts, with its
+  non-empty text parts joined by a space, where it dropped it; and writes a
+  tool's input schema text as Python's `json.dumps` does (declared key order,
+  its separators, non-ASCII escaped).
+- The Gemini Live adapter logs the contents a session is seeded with: its own
+  native messages, and tool calls as their text summaries.
+- The OpenAI Realtime (and Azure Realtime) and Gemini Live services log the
+  conversation when they seed a session, and render it for tracing with their
+  own adapter.
 
 ### Added
 

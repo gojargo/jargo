@@ -185,3 +185,31 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 		t.Errorf("tools = %v, want the built-in alone", got)
 	}
 }
+
+// TestMessagesForLoggingIsWhatTheSessionIsSent checks the logged contents are
+// the ones a session is seeded with: messages written for Gemini Live rather
+// than for Gemini, and a tool call as the text summary it is sent as.
+func TestMessagesForLoggingIsWhatTheSessionIsSent(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(adapter.CreateLLMSpecificMessage(&gemini.Adapter{}, map[string]any{
+		"role": "model", "parts": []map[string]any{{"text": "Gemini specific response"}},
+	}))
+	convo.AddMessage(adapter.CreateLLMSpecificMessage(&live.Adapter{}, map[string]any{
+		"role": "model", "parts": []map[string]any{{"text": "Gemini Live specific response"}},
+	}))
+	convo.AddUserMessage("What's the weather?")
+	convo.AddAssistantToolCall(frames.ToolCall{
+		ID: "c1", Name: "get_weather", Args: json.RawMessage(`{"location":"Paris"}`),
+	})
+
+	logged := (&live.Adapter{}).MessagesForLogging(convo)
+	if len(logged) != 3 {
+		t.Fatalf("logged = %v, want three contents", logged)
+	}
+	if got := partText(t, logged[0]); got != "Gemini Live specific response" {
+		t.Errorf("first = %q, want the Gemini Live content", got)
+	}
+	if got := partText(t, logged[2]); !strings.Contains(got, "[Called function get_weather") {
+		t.Errorf("last = %q, want the call as its text summary", got)
+	}
+}

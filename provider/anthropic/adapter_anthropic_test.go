@@ -193,7 +193,7 @@ func TestSystemInstructionReplacesTheContextPrompt(t *testing.T) {
 	if len(p.System) != 1 || p.System[0].Text != "Be concise." {
 		t.Errorf("system = %+v, want the call's instruction", p.System)
 	}
-	if got := warnings(); !strings.Contains(got, "using the instruction") {
+	if got := warnings(); !strings.Contains(got, "is not sent to the model") {
 		t.Errorf("warnings = %q, want the conflict reported", got)
 	}
 }

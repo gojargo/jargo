@@ -193,3 +193,42 @@ func TestTheSessionToolsAreSettledLikeARealtimeSessions(t *testing.T) {
 		}
 	})
 }
+
+// TestToolSchemaTextIsPythonJSON checks the input schema text is written as
+// json.dumps writes it: properties in their declared order and Python's
+// separators.
+func TestToolSchemaTextIsPythonJSON(t *testing.T) {
+	got := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
+		Name: "get_weather",
+		Parameters: json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"},` +
+			`"unit":{"type":"string"}},"required":["location"]}`),
+	}}})
+	spec, _ := got[0]["toolSpec"].(map[string]any)
+	input, _ := spec["inputSchema"].(map[string]any)
+	want := "{\"type\": \"object\", \"properties\": {\"location\": {\"type\": \"string\"}" +
+		", \"unit\": {\"type\": \"string\"}}" +
+		", \"required\": [\"location\"]}"
+	if input["json"] != want {
+		t.Errorf("schema = %v, want %s", input["json"], want)
+	}
+}
+
+// TestHistoryMessageOfPartsKeepsItsText checks a message made of parts is kept
+// in the history with its non-empty text parts joined by a space, a part of any
+// other kind left out.
+func TestHistoryMessageOfPartsKeepsItsText(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{
+		{Type: frames.ContentPartText, Text: "What is"},
+		{Type: frames.ContentPartText, Text: ""},
+		{Type: frames.ContentPartImageURL, ImageURL: "https://example.com/cat.jpg"},
+		{Type: frames.ContentPartText, Text: "the time?"},
+	}})
+	convo.AddAssistantMessage("Noon.")
+
+	p := params(t, convo, "")
+	want := []HistoryMessage{{Role: RoleUser, Text: "What is the time?"}, {Role: RoleAssistant, Text: "Noon."}}
+	if !reflect.DeepEqual(p.Messages, want) {
+		t.Errorf("history = %+v, want %+v", p.Messages, want)
+	}
+}

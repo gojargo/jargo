@@ -166,6 +166,23 @@ func TestBothSystemInstructionAndContextSystemWarns(t *testing.T) {
 	}
 }
 
+// TestLeadingSystemMessageWithInstructionWarns checks a conversation that opens
+// with a system message, rather than carrying its prompt in the system field,
+// is reported in conflict with an instruction the same way, and both are sent.
+func TestLeadingSystemMessageWithInstructionWarns(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "You are helpful."})
+	convo.AddUserMessage("Hello")
+	warnings := capturedWarnings(t)
+
+	p := paramsOf(t, convo, adapter.Options{SystemInstruction: "Be concise."})
+
+	if got := warnings(); !strings.Contains(got, "Keeping both") {
+		t.Errorf("warnings = %q, want the conflict reported", got)
+	}
+	wantRoles(t, p.Messages, RoleSystem, RoleSystem, RoleUser)
+}
+
 // TestDeveloperMessageWithInstructionDoesNotWarn checks the conflict is about
 // the system prompt alone: a developer message is not one, and carries no
 // instruction to clash with.
@@ -296,23 +313,55 @@ func TestToolCallEmptyArgsDefaults(t *testing.T) {
 	}
 }
 
+// weatherTool is the tool the tool format tests advertise.
+func weatherTool() frames.Tool {
+	return frames.Tool{
+		Name:        "get_weather",
+		Description: "Get the weather in a given location",
+		Parameters: json.RawMessage(`{"type":"object","properties":{` +
+			`"location":{"type":"string","description":"The city, e.g. San Francisco"},` +
+			`"format":{"type":"string","enum":["celsius","fahrenheit"],"description":"The temperature unit to use."}},` +
+			`"required":["location","format"]}`),
+	}
+}
+
 // TestToProviderToolsFormat checks an advertised tool reaches the request as an
-// OpenAI function tool with its schema passed through untouched.
+// OpenAI function tool, its parameters the object schema of its properties and
+// required parameters.
 func TestToProviderToolsFormat(t *testing.T) {
 	t.Parallel()
-	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
-		Name:        "get_weather",
-		Description: "Look up the weather",
-		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}}})
-	if len(out) != 1 {
-		t.Fatalf("want 1 tool, got %d", len(out))
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{weatherTool()}})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
 	}
-	if out[0].Type != toolTypeFunction || out[0].Function.Name != "get_weather" {
-		t.Errorf("tool shape wrong: %+v", out[0])
+	want := `[{"type":"function","function":{"name":"get_weather","description":"Get the weather in a given location",` +
+		`"parameters":{"type":"object","properties":{` +
+		`"location":{"type":"string","description":"The city, e.g. San Francisco"},` +
+		`"format":{"type":"string","enum":["celsius","fahrenheit"],"description":"The temperature unit to use."}},` +
+		`"required":["location","format"]}}}]`
+	if string(raw) != want {
+		t.Errorf("tools = %s, want %s", raw, want)
 	}
-	if string(out[0].Function.Parameters) != `{"type":"object"}` {
-		t.Errorf("parameters not passed through: %s", out[0].Function.Parameters)
+}
+
+// TestToolWithoutParametersStillDescribesAnObject checks a tool written with no
+// parameters, or with only some of the schema, is advertised with the whole
+// default shape, and that what else its schema carries is not sent.
+func TestToolWithoutParametersStillDescribesAnObject(t *testing.T) {
+	t.Parallel()
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{
+		{Name: "now"},
+		{Name: "add", Parameters: json.RawMessage(`{"type":"object","additionalProperties":false}`)},
+	}})
+	for _, tool := range out {
+		if got := string(tool.Function.Parameters); got != `{"type":"object","properties":{},"required":[]}` {
+			t.Errorf("%s parameters = %s, want the empty object schema", tool.Function.Name, got)
+		}
+	}
+	raw, _ := json.Marshal(out[0])
+	if !strings.Contains(string(raw), `"description":""`) {
+		t.Errorf("tool = %s, want its description sent even when empty", raw)
 	}
 }
 
@@ -360,6 +409,105 @@ func TestMessagesForLogging(t *testing.T) {
 	}
 	if got[1]["role"] != RoleUser || got[1]["content"] != "hello" {
 		t.Errorf("logged message 1 = %v, want the user message", got[1])
+	}
+}
+
+// TestNativeMessageGivenAsPlainDataIsSentAsGiven checks a message written in
+// this format and held as plain data, as one that crossed a bus arrives, is sent
+// whole: list content and fields this adapter does not model included.
+func TestNativeMessageGivenAsPlainDataIsSentAsGiven(t *testing.T) {
+	t.Parallel()
+	native := map[string]any{
+		"role":    "user",
+		"content": []any{map[string]any{"type": "text", "text": "hi"}},
+		"name":    "ada",
+	}
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.NewLLMSpecificMessage("openai", native))
+	convo.AddMessage(frames.NewLLMSpecificMessage("openai", map[string]any{"role": "developer", "content": "note"}))
+
+	p := paramsOf(t, convo, adapter.Options{ConvertDeveloperToUser: true})
+	raw, err := json.Marshal(p.Messages)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"content":[{"text":"hi","type":"text"}],"name":"ada","role":"user"},{"content":"note","role":"user"}]`
+	if string(raw) != want {
+		t.Errorf("messages = %s, want %s", raw, want)
+	}
+}
+
+// TestEmptyTextPartKeepsItsText checks a text part with no text still carries
+// the text field the API requires.
+func TestEmptyTextPartKeepsItsText(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(Message{Role: RoleUser, ContentParts: []ContentPart{TextPart(""), ImageURLPart("u")}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"content":[{"type":"text","text":""},{"type":"image_url","image_url":{"url":"u"}}],"role":"user"}`
+	if string(raw) != want {
+		t.Errorf("encoded %s, want %s", raw, want)
+	}
+}
+
+// TestToolCallMessageHasNoContent checks an assistant turn that only calls
+// tools is sent without a content key, as the conversation writes it, and that
+// one with text keeps it.
+func TestToolCallMessageHasNoContent(t *testing.T) {
+	t.Parallel()
+	call := frames.ToolCall{ID: "c1", Name: "now", Args: json.RawMessage(`{}`)}
+	msgs, err := ToMessages([]frames.Message{
+		{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{call}},
+		{Role: frames.RoleAssistant, Text: "checking", ToolCalls: []frames.ToolCall{call}},
+	}, false)
+	if err != nil {
+		t.Fatalf("ToMessages: %v", err)
+	}
+	var got []map[string]any
+	raw, _ := json.Marshal(msgs)
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := got[0]["content"]; ok {
+		t.Errorf("tool-call turn = %v, want no content key", got[0])
+	}
+	if got[1]["content"] != "checking" {
+		t.Errorf("tool-call turn with text = %v, want its content", got[1])
+	}
+}
+
+// TestMessagesForLoggingKeepsTheUniversalForm checks the log shows the
+// conversation as it is stored: a file part as a file part (its data elided),
+// and an assistant tool-call turn without a content key.
+func TestMessagesForLoggingKeepsTheUniversalForm(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{{
+		Type: frames.ContentPartFileBase64,
+		File: frames.ContentFile{
+			FileData: "data:application/pdf;base64,QUJD", Filename: "a.pdf", MIMEType: "application/pdf",
+		},
+	}}})
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
+		{ID: "c1", Name: "now", Args: json.RawMessage(`{"tz":"UTC"}`)},
+	}})
+
+	got := (&Adapter{}).MessagesForLogging(convo)
+	want := []map[string]any{
+		{"role": "user", "content": []any{map[string]any{
+			"type": "file_base64",
+			"file": map[string]any{
+				"file_data": "...", "filename": "a.pdf", "mime_type": "application/pdf",
+			},
+		}}},
+		{"role": "assistant", "tool_calls": []any{map[string]any{
+			"id": "c1", "type": "function",
+			"function": map[string]any{"name": "now", "arguments": `{"tz": "UTC"}`},
+		}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("logged %v, want %v", got, want)
 	}
 }
 

@@ -2,7 +2,6 @@ package adapter
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/files"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 //nolint:gochecknoglobals // sentinel errors
@@ -205,7 +205,7 @@ func (b *Base) DecodedFileBytes(f *frames.ContentFile) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w %q", errMalformedDataURL, truncate(f.FileData))
 	}
-	return base64.StdEncoding.DecodeString(encoded)
+	return pytext.B64Decode(encoded)
 }
 
 func truncate(s string) string {

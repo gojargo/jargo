@@ -51,6 +51,20 @@ type ContentPart struct {
 	File       *FilePart   `json:"file,omitempty"`
 }
 
+// MarshalJSON encodes the part. A text part always carries its text, empty or
+// not: the API requires the field.
+func (p ContentPart) MarshalJSON() ([]byte, error) {
+	if p.Type == ContentPartText {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{p.Type, p.Text})
+	}
+	// plain drops the method set, so marshaling it does not recurse.
+	type plain ContentPart
+	return json.Marshal(plain(p))
+}
+
 // FilePart is the file a file part holds, inline as a base64 data URL.
 type FilePart struct {
 	Filename string `json:"filename"`
@@ -180,15 +194,61 @@ type Message struct {
 	// endpoint that reads a field of its own is served without that field
 	// reaching the endpoints that would reject it.
 	Extra map[string]any `json:"-"`
+	// Raw is the message exactly as it was given, when it was read from plain
+	// data: a message written in this format and held as a map, as one that
+	// crossed a process boundary arrives. It is sent as it stands, with Role and
+	// Extra applied over it, so the fields this type does not model reach the
+	// API untouched. The modeled fields are filled from it for reading.
+	Raw map[string]any `json:"-"`
+}
+
+// UnmarshalJSON reads a message given as plain data. The whole message is kept
+// in Raw, and the modeled fields are filled from it as far as they read.
+func (m *Message) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var modeled struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCalls  []ToolCall      `json:"tool_calls"`
+		ToolCallID string          `json:"tool_call_id"`
+	}
+	// A field of another shape than the one modeled is left unread here; Raw
+	// still carries it.
+	_ = json.Unmarshal(data, &modeled)
+	out := Message{Role: modeled.Role, ToolCalls: modeled.ToolCalls, ToolCallID: modeled.ToolCallID, Raw: raw}
+	if json.Unmarshal(modeled.Content, &out.Content) != nil {
+		_ = json.Unmarshal(modeled.Content, &out.ContentParts)
+	}
+	*m = out
+	return nil
 }
 
 // MarshalJSON encodes the message, sending the content as parts when it has
-// them and merging Extra over the modeled fields.
+// them and merging Extra over the modeled fields. An assistant message that
+// carries tool calls and no content is sent without a content key, as the
+// conversation writes one.
 func (m Message) MarshalJSON() ([]byte, error) {
+	if m.Raw != nil {
+		out := maps.Clone(m.Raw)
+		out["role"] = m.Role
+		maps.Copy(out, m.Extra)
+		return json.Marshal(out)
+	}
 	// plain drops the method set, so marshaling it does not recurse.
 	type plain Message
+	var base any = plain(m)
+	if len(m.ToolCalls) > 0 && m.Content == "" && len(m.ContentParts) == 0 {
+		base = struct {
+			Role       string     `json:"role"`
+			ToolCalls  []ToolCall `json:"tool_calls"`
+			ToolCallID string     `json:"tool_call_id,omitempty"`
+		}{m.Role, m.ToolCalls, m.ToolCallID}
+	}
 	if len(m.Extra) == 0 && len(m.ContentParts) == 0 {
-		return json.Marshal(plain(m))
+		return json.Marshal(base)
 	}
 	over := map[string]any{}
 	if len(m.ContentParts) > 0 {
@@ -196,7 +256,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	// Extra is the explicit override, so it wins over the parts.
 	maps.Copy(over, m.Extra)
-	return MergeExtra(plain(m), over)
+	return MergeExtra(base, over)
 }
 
 // Parts returns the message's content as parts, whichever way it carries it. A
@@ -264,10 +324,21 @@ func (t Tool) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(t))
 }
 
+// UnmarshalJSON reads a tool given as plain data into Raw, so it is sent
+// exactly as it was given.
+func (t *Tool) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*t = Tool{Raw: raw}
+	return nil
+}
+
 // Function describes the tool a model may call.
 type Function struct {
 	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
+	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
@@ -323,24 +394,30 @@ func (a *Adapter) LLMInvocationParams(
 	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	system := convo.System()
-	// Only the conflict is resolved here, not the prompt's position: OpenAI
-	// carries the conversation's prompt in the messages either way.
-	instruction := a.ResolveSystemInstruction(system, opts.SystemInstruction, false)
-
 	msgs := convo.MessagesFor(a.IDForLLMSpecificMessages())
-	out := make([]Message, 0, len(msgs)+2)
-	if instruction != "" {
-		out = append(out, Message{Role: RoleSystem, Content: instruction})
-	}
-	if system != "" {
-		out = append(out, Message{Role: RoleSystem, Content: system})
-	}
 	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
 		return Params{}, err
 	}
 	converted, err := toMessages(msgs, opts.ConvertDeveloperToUser, a)
 	if err != nil {
 		return Params{}, err
+	}
+
+	// The conversation's prompt is its system field, or a system message it
+	// opens with. Only the conflict is resolved here, not the prompt's position:
+	// OpenAI carries the conversation's prompt in the messages either way.
+	initial := system
+	if initial == "" && len(converted) > 0 && converted[0].Role == RoleSystem && len(converted[0].ContentParts) == 0 {
+		initial = converted[0].Content
+	}
+	instruction := a.ResolveSystemInstruction(initial, opts.SystemInstruction, false)
+
+	var out []Message
+	if instruction != "" {
+		out = append(out, Message{Role: RoleSystem, Content: instruction})
+	}
+	if system != "" {
+		out = append(out, Message{Role: RoleSystem, Content: system})
 	}
 	out = append(out, converted...)
 
@@ -384,11 +461,7 @@ func toMessages(msgs []frames.Message, convertDeveloperToUser bool, files *Adapt
 		case len(m.ToolCalls) > 0:
 			out = append(out, assistantToolCalls(m))
 		default:
-			role := string(m.Role)
-			if convertDeveloperToUser && m.Role == frames.RoleDeveloper {
-				role = RoleUser
-			}
-			msg := Message{Role: role, Content: m.Text}
+			msg := Message{Role: string(m.Role), Content: m.Text}
 			if len(m.Content) > 0 {
 				msg.Content = ""
 				parts, err := contentParts(m.Content, files)
@@ -398,6 +471,15 @@ func toMessages(msgs []frames.Message, convertDeveloperToUser bool, files *Adapt
 				msg.ContentParts = parts
 			}
 			out = append(out, msg)
+		}
+	}
+	if convertDeveloperToUser {
+		// Every message is converted, one written in this format included: the
+		// endpoint has no developer role whoever wrote the message.
+		for i := range out {
+			if out[i].Role == RoleDeveloper {
+				out[i].Role = RoleUser
+			}
 		}
 	}
 	return out, nil
@@ -429,7 +511,7 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []Tool {
 			Function: Function{
 				Name:        t.Name,
 				Description: t.Description,
-				Parameters:  t.Parameters,
+				Parameters:  t.DefaultParameters(),
 			},
 		})
 	}
@@ -452,39 +534,23 @@ func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any 
 
 // UniversalMessagesForLogging renders the conversation for a log or a trace:
 // its system prompt and its messages for the provider named llm, with their
-// large values shortened (see frames.MessagesOptions). This format is the
-// universal one's own, so a universal message is rendered in it; a message
-// written in the provider's own format is rendered through its own encoding.
+// large values shortened (see frames.MessagesOptions). A universal message is
+// rendered in the universal format (see frames.Message.StandardForm), file parts
+// and all; a message written in the provider's own format is rendered through
+// its own encoding.
 //
 // It is exported for the adapters whose log shows the universal conversation
 // rather than what they send.
 func UniversalMessagesForLogging(convo *frames.LLMContext, llm string) []map[string]any {
 	var out []map[string]any
 	if system := convo.System(); system != "" {
-		out = append(out, asMaps([]Message{{Role: RoleSystem, Content: system}})...)
+		out = append(out, map[string]any{"role": RoleSystem, "content": system})
 	}
 	for _, m := range convo.MessagesFor(llm, frames.MessagesOptions{TruncateLargeValues: true}) {
-		if m.IsLLMSpecific() {
-			if native, ok := asMap(m.Native); ok {
-				out = append(out, native)
+		for _, v := range m.StandardForm() {
+			if got, ok := asMap(v); ok {
+				out = append(out, got)
 			}
-			continue
-		}
-		// A universal message always converts: only a native one can fail.
-		msgs, _ := ToMessages([]frames.Message{m}, false)
-		out = append(out, asMaps(msgs)...)
-	}
-	return out
-}
-
-// asMaps renders messages through their own encoding, so what is logged is the
-// shape that goes on the wire rather than a second rendering that could drift
-// from it.
-func asMaps(msgs []Message) []map[string]any {
-	out := make([]map[string]any, 0, len(msgs))
-	for _, m := range msgs {
-		if got, ok := asMap(m); ok {
-			out = append(out, got)
 		}
 	}
 	return out

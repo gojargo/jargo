@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/security"
 )
 
@@ -340,14 +341,7 @@ func decodeDataURL(url string) ([]byte, error) {
 	if !ok {
 		return nil, resolverError(nil, "malformed data URL: no base64 payload")
 	}
-	encoded = strings.Map(func(c rune) rune {
-		switch {
-		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/', c == '=':
-			return c
-		}
-		return -1
-	}, encoded)
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	data, err := pytext.B64Decode(encoded)
 	if err != nil {
 		return nil, resolverError(err, "malformed data URL")
 	}

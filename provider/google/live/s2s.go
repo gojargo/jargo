@@ -783,6 +783,8 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 		trigger = !gemini3
 	}
 
+	s.LogLLMConversationSetup(ctx, convo)
+
 	seed := params.Contents
 	if !gemini3 {
 		if role, _ := seed[len(seed)-1]["role"].(string); role != roleUser {
@@ -2150,4 +2152,16 @@ func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
 	f.IsRealtimeService = true
 	return f
+}
+
+// MessagesForLogging renders the conversation as the session receives it. It
+// implements llm.TraceRenderer.
+func (s *LLMService) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
+	return s.adapter.MessagesForLogging(convo)
+}
+
+// ToolsForLogging renders the toolset as the session receives it. It implements
+// llm.TraceRenderer.
+func (s *LLMService) ToolsForLogging(schema frames.ToolsSchema) []any {
+	return adapter.ToolsForLogging(&s.adapter, schema)
 }

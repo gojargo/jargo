@@ -60,6 +60,13 @@ func (a *Adapter) LLMInvocationParams(
 	return params, nil
 }
 
+// MessagesForLogging implements adapter.LLMAdapter. It renders the contents a
+// session is seeded with: the messages written for Gemini Live, with tool calls
+// and their results as the text they are sent as.
+func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
+	return a.ContentsForLogging(convo.System(), ConvertToolCallsToText(convo.MessagesFor(a.IDForLLMSpecificMessages())))
+}
+
 // ConvertToolCallsToText replaces each tool call and each tool result with a
 // text message describing it. Seeding a Gemini Live conversation with tool
 // calls, on a reconnect or a handoff from another worker, fails with a 1007

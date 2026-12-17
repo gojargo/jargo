@@ -625,6 +625,7 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	}
 
 	if setup {
+		s.LogLLMConversationSetup(ctx, convo)
 		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
 		if err != nil {
 			s.PushError(ctx, "openai realtime: converting the conversation", err)
@@ -1403,4 +1404,16 @@ const (
 type ConversationItemEvent struct {
 	ItemID string
 	Item   *protocol.ConversationItem
+}
+
+// MessagesForLogging renders the conversation as the session receives it. It
+// implements llm.TraceRenderer.
+func (s *LLMService) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
+	return s.adapter.MessagesForLogging(convo)
+}
+
+// ToolsForLogging renders the toolset as the session receives it. It implements
+// llm.TraceRenderer.
+func (s *LLMService) ToolsForLogging(schema frames.ToolsSchema) []any {
+	return adapter.ToolsForLogging(&s.adapter, schema)
 }

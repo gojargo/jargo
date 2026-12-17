@@ -8,15 +8,19 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"mime"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/provider/google/internal/wire"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
@@ -201,9 +205,15 @@ func (a *Adapter) ParamsFromMessages(
 	}
 	// A conversation of nothing but tool turns gives the model no prose to answer,
 	// and Gemini reads the system instruction as framing rather than as something
-	// to act on. Saying it again as a user message is what prompts a reply.
-	if system != "" && !hasProse(contents) {
-		contents = append(contents, textContent(roleUser, system))
+	// to act on. Saying it again as a user message is what prompts a reply. The
+	// prompt said again is the conversation's own when it has one, the
+	// instruction otherwise.
+	repeated := fromContext
+	if repeated == "" {
+		repeated = opts.SystemInstruction
+	}
+	if repeated != "" && !hasProse(contents) {
+		contents = append(contents, textContent(roleUser, repeated))
 	}
 	contents = dropEmpty(contents)
 	if opts.EnsureLastMessageIsUser {
@@ -223,7 +233,9 @@ func (a *Adapter) ParamsFromMessages(
 // for a part of an earlier model turn, which is put back on that part, or a
 // content already in Gemini's format, which is copied in as it stands.
 func (a *Adapter) toContents(msgs []frames.Message) ([]map[string]any, error) {
-	names := toolCallNames(msgs)
+	// Each result is named after a call made before it, the calls being recorded
+	// as the conversation is read.
+	names := make(map[string]string)
 	out := make([]map[string]any, 0, len(msgs))
 	var signatures []map[string]any
 	for _, m := range msgs {
@@ -242,15 +254,20 @@ func (a *Adapter) toContents(msgs []frames.Message) ([]map[string]any, error) {
 			// here on: signatures are put on its parts. It is copied whole so none
 			// of that reaches the conversation's own.
 			copied, _ := deepCopy(native).(map[string]any)
-			out = append(out, copied)
+			out = append(out, withPartMaps(copied))
 		case len(m.ToolResults) > 0:
 			out = append(out, map[string]any{
 				adapterKeyRole: roleUser, adapterKeyParts: toolResultParts(m.ToolResults, names),
 			})
 		case len(m.ToolCalls) > 0:
-			out = append(out, map[string]any{
-				adapterKeyRole: roleModel, adapterKeyParts: toolCallParts(m.Text, m.ToolCalls),
-			})
+			parts, err := toolCallParts(m.ToolCalls)
+			if err != nil {
+				return nil, &adapter.ConversionError{Cause: err}
+			}
+			for _, c := range m.ToolCalls {
+				names[c.ID] = c.Name
+			}
+			out = append(out, map[string]any{adapterKeyRole: roleModel, adapterKeyParts: parts})
 		default:
 			role := roleUser
 			if m.Role == frames.RoleAssistant {
@@ -528,6 +545,27 @@ func onlyPartsWith(c map[string]any, role, key string) bool {
 	return true
 }
 
+// withPartMaps returns a content written for Gemini with its parts in the form
+// this adapter builds them, a list of maps. A content decoded from JSON, as one
+// that crossed a process boundary arrives, holds them as a list of any, which
+// would otherwise read as no parts at all and drop the content from the request.
+func withPartMaps(content map[string]any) map[string]any {
+	list, ok := content[adapterKeyParts].([]any)
+	if !ok {
+		return content
+	}
+	parts := make([]map[string]any, 0, len(list))
+	for _, p := range list {
+		part, ok := p.(map[string]any)
+		if !ok {
+			return content
+		}
+		parts = append(parts, part)
+	}
+	content[adapterKeyParts] = parts
+	return content
+}
+
 // deepCopy copies the maps and slices of a content written for Gemini, so the
 // copy shares nothing that a conversion writes into. Anything else is a value
 // no conversion edits and is carried over as it stands.
@@ -579,14 +617,14 @@ func ensureLastMessageIsUser(contents []map[string]any) []map[string]any {
 func (a *Adapter) messageParts(content []frames.ContentPart) ([]map[string]any, error) {
 	parts := make([]map[string]any, 0, len(content))
 	for _, p := range content {
-		switch {
-		case p.Type == frames.ContentPartFileBase64:
+		switch p.Type {
+		case frames.ContentPartFileBase64:
 			data, err := a.DecodedFileBytes(&p.File)
 			if err != nil {
 				return nil, err
 			}
 			parts = append(parts, inlineDataPart(p.File.MIMEType, data))
-		case p.Type == frames.ContentPartFileURL:
+		case frames.ContentPartFileURL:
 			resolved, err := a.InlinedFileContent(a, &p.File)
 			if err != nil {
 				return nil, err
@@ -598,26 +636,70 @@ func (a *Adapter) messageParts(content []frames.ContentPart) ([]map[string]any, 
 				continue
 			}
 			parts = append(parts, inlineDataPart(p.File.MIMEType, resolved.Bytes))
-		case p.Type == frames.ContentPartImageURL && strings.HasPrefix(p.ImageURL, "data:"):
-			// A data URL reads "data:image/jpeg;base64,<data>", and the data is
-			// already the base64 the request carries.
-			header, data, _ := strings.Cut(p.ImageURL, ",")
-			mimeType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-			parts = append(parts, map[string]any{
-				keyInlineData: map[string]any{keyMIMEType: mimeType, keyData: data},
-			})
-		case p.Type == frames.ContentPartImageURL:
-			parts = append(parts, map[string]any{keyFileData: map[string]any{keyFileURI: p.ImageURL}})
-		case p.Type == frames.ContentPartInputAudio:
-			// The data is already the base64 the request carries.
-			parts = append(parts, map[string]any{
-				keyInlineData: map[string]any{keyMIMEType: "audio/wav", keyData: p.InputAudio.Data},
-			})
+		case frames.ContentPartImageURL:
+			part, err := imageURLPart(p.ImageURL)
+			if err != nil {
+				return nil, err
+			}
+			parts = append(parts, part)
+		case frames.ContentPartInputAudio:
+			data, err := pytext.B64Decode(p.InputAudio.Data)
+			if err != nil {
+				return nil, fmt.Errorf("input audio: %w", err)
+			}
+			parts = append(parts, inlineDataPart("audio/wav", data))
 		default:
 			parts = append(parts, map[string]any{adapterKeyText: p.Text})
 		}
 	}
 	return parts, nil
+}
+
+// imageURLPart converts an image given by URL. A data URL carries the image
+// itself and becomes inline data; any other URL becomes file data Gemini
+// fetches, with the MIME type its extension names.
+func imageURLPart(rawURL string) (map[string]any, error) {
+	if !strings.HasPrefix(rawURL, "data:") {
+		mimeType, err := guessMIMEType(rawURL)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{keyFileData: map[string]any{keyFileURI: rawURL, keyMIMEType: mimeType}}, nil
+	}
+	// A data URL reads "data:image/jpeg;base64,<data>".
+	header, encoded, found := strings.Cut(rawURL, ",")
+	if !found {
+		return nil, errNoDataURLPayload
+	}
+	mimeType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
+	data, err := pytext.B64Decode(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("image data URL: %w", err)
+	}
+	return inlineDataPart(mimeType, data), nil
+}
+
+// errNoDataURLPayload is a data URL with no comma, so with no payload.
+var errNoDataURLPayload = errors.New("data URL has no payload") //nolint:gochecknoglobals // a sentinel error
+
+// errUnknownMIMEType is a file URL whose MIME type cannot be told from it.
+//
+//nolint:gochecknoglobals // a sentinel error
+var errUnknownMIMEType = errors.New("failed to determine mime type for file")
+
+// guessMIMEType tells the MIME type of the file at a URL from the extension of
+// its path, which Gemini requires beside the URL. A URL with none it can tell is
+// an error rather than a part Gemini would refuse.
+func guessMIMEType(rawURL string) (string, error) {
+	path := rawURL
+	if u, err := url.Parse(rawURL); err == nil {
+		path = u.Path
+	}
+	mimeType, _, _ := strings.Cut(mime.TypeByExtension(strings.ToLower(filepath.Ext(path))), ";")
+	if mimeType == "" {
+		return "", fmt.Errorf("%w: %s", errUnknownMIMEType, rawURL)
+	}
+	return strings.TrimSpace(mimeType), nil
 }
 
 // inlineDataPart builds an inline data part carrying data, base64-encoded as the
@@ -659,36 +741,30 @@ func dropEmpty(contents []map[string]any) []map[string]any {
 	return out
 }
 
-// toolCallNames maps each tool call in the conversation to the name it was made
-// with, so a result can be named after the call it answers rather than after
-// whatever it happens to carry itself.
-func toolCallNames(msgs []frames.Message) map[string]string {
-	names := make(map[string]string)
-	for _, m := range msgs {
-		for _, c := range m.ToolCalls {
-			names[c.ID] = c.Name
-		}
-	}
-	return names
-}
-
-// toolCallParts renders an assistant turn's optional preamble and tool calls as
-// Gemini parts.
-func toolCallParts(text string, calls []frames.ToolCall) []map[string]any {
-	parts := make([]map[string]any, 0, len(calls)+1)
-	if text != "" {
-		parts = append(parts, map[string]any{adapterKeyText: text})
-	}
+// toolCallParts renders an assistant turn's tool calls as Gemini parts.
+//
+// Any text the model spoke alongside the calls is dropped. It was already
+// pushed downstream to be spoken and is committed as an assistant message of
+// its own when the turn ends, so keeping it here too would say it twice.
+//
+// The arguments of a call must be a JSON object, which is what a functionCall
+// takes; anything else fails the conversion.
+func toolCallParts(calls []frames.ToolCall) ([]map[string]any, error) {
+	parts := make([]map[string]any, 0, len(calls))
 	for _, c := range calls {
 		args := c.Args
 		if len(args) == 0 {
 			args = json.RawMessage("{}")
 		}
+		var obj map[string]any
+		if err := json.Unmarshal(args, &obj); err != nil {
+			return nil, fmt.Errorf("tool call %s to %s: arguments: %w", c.ID, c.Name, err)
+		}
 		parts = append(parts, map[string]any{
 			keyFunctionCall: map[string]any{adapterKeyID: c.ID, adapterKeyName: c.Name, "args": args},
 		})
 	}
-	return parts
+	return parts, nil
 }
 
 // toolResultParts renders tool outputs as Gemini functionResponse parts. Each
@@ -708,14 +784,11 @@ func toolResultParts(results []frames.ToolResult, names map[string]string) []map
 	return parts
 }
 
-// toolResultName names a result after the call it answers, falling back to the
-// name recorded on the result itself and then to a placeholder.
+// toolResultName names a result after the call it answers, made earlier in the
+// conversation, and with a placeholder when there is none.
 func toolResultName(r frames.ToolResult, names map[string]string) string {
-	if name, ok := names[r.ID]; ok && name != "" {
+	if name, ok := names[r.ID]; ok && r.ID != "" {
 		return name
-	}
-	if r.Name != "" {
-		return r.Name
 	}
 	return unnamedToolResult
 }
@@ -751,13 +824,11 @@ func (a *Adapter) FunctionDeclarations(tools []frames.Tool) []map[string]any {
 	decls := make([]map[string]any, 0, len(tools))
 	adapted := map[string][]string{}
 	for _, t := range tools {
-		d := map[string]any{adapterKeyName: t.Name}
-		if t.Description != "" {
-			d["description"] = t.Description
-		}
 		notes := map[string]bool{}
-		if params := geminiParameters(t.Parameters, notes); params != nil {
-			d["parameters"] = params
+		d := map[string]any{
+			adapterKeyName: t.Name,
+			"description":  t.Description,
+			"parameters":   geminiParameters(t.DefaultParameters(), notes),
 		}
 		for note := range notes {
 			adapted[note] = append(adapted[note], t.Name)
@@ -772,9 +843,6 @@ func (a *Adapter) FunctionDeclarations(tools []frames.Tool) []map[string]any {
 // Gemini accepts, recording each kind of adaptation made in notes. On a parse
 // error the raw schema passes through unchanged.
 func geminiParameters(raw json.RawMessage, notes map[string]bool) any {
-	if len(raw) == 0 {
-		return nil
-	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var schema map[string]any
@@ -912,7 +980,16 @@ func (a *Adapter) warnSchemaAdaptations(adapted map[string][]string) {
 
 // MessagesForLogging implements adapter.LLMAdapter.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.invocationParams(convo, adapter.Options{})
+	return a.ContentsForLogging(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()))
+}
+
+// ContentsForLogging converts a system prompt and the messages written for this
+// provider into contents, as ParamsFromMessages does, with the opaque and bulky
+// values elided for a log. It is what MessagesForLogging runs on the
+// conversation's own messages, and what an adapter built on this one runs on
+// messages it has reworked first.
+func (a *Adapter) ContentsForLogging(contextSystem string, messages []frames.Message) []map[string]any {
+	params, err := a.ParamsFromMessages(contextSystem, messages, adapter.Options{})
 	if err != nil {
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -311,6 +312,25 @@ func TestImageInput(t *testing.T) {
 			map[string]any{"type": "image", "mime_type": "image/png", "data": data},
 		},
 	}})
+}
+
+// TestDataURLWithoutPayloadRaisesConversionError checks a data URL with no
+// comma, so with no data, fails the conversion for an image and a file alike.
+func TestDataURLWithoutPayloadRaisesConversionError(t *testing.T) {
+	for name, part := range map[string]frames.ContentPart{
+		"image_url": {Type: frames.ContentPartImageURL, ImageURL: "data:image/png;base64"},
+		"file_base64": {Type: frames.ContentPartFileBase64, File: frames.ContentFile{
+			FileData: "data:application/pdf;base64", MIMEType: "application/pdf",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			convo := contextOf(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{part}})
+			_, err := (&Adapter{}).LLMInvocationParams(t.Context(), convo, adapter.Options{})
+			if _, ok := errors.AsType[*adapter.ConversionError](err); !ok || !errors.Is(err, errNoDataURLPayload) {
+				t.Errorf("err = %v, want a conversion error for the missing payload", err)
+			}
+		})
+	}
 }
 
 // TestImageURLInput checks an image given by URL is sent by its URI.
