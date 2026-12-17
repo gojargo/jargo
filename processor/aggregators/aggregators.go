@@ -2196,6 +2196,15 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 		return nil
 	}
 
+	if fr.FunctionName != started.FunctionName {
+		// A result naming another function than the call in progress does not
+		// answer that call.
+		slog.WarnContext(ctx, "tool result does not match the call in progress, ignoring it",
+			"processor", a.Name(), "tool", fr.FunctionName, "tool_call_id", fr.ToolCallID,
+			"in_progress", started.FunctionName)
+		return nil
+	}
+
 	groupID := started.GroupID
 	props := fr.Properties
 	if props.Final() {

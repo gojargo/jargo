@@ -49,6 +49,15 @@ type Observer struct {
 	// pipeline is running.
 	paramsMu sync.Mutex
 	params   ObserverParams
+	// ignoredSources are the processors whose frames the observer passes over:
+	// a set of its own, started from params.IgnoredSources, so adding or
+	// removing one changes this observer alone.
+	ignoredSources map[processor.Processor]struct{}
+
+	// systemLogsMu guards systemLogs, the sink sending the process's log to
+	// the client while SystemLogsEnabled is on, until Cleanup removes it.
+	systemLogsMu sync.Mutex
+	systemLogs   *systemLogSink
 
 	// transformMu guards the rewrites below, which can be registered and
 	// removed while the pipeline runs.
@@ -264,6 +273,11 @@ type ObserverParams struct {
 	// leaves out the same text types as bot output. Only sent to clients of
 	// protocol 2.2.0 or later. Off by default.
 	TTSRawTextEnabled bool
+	// SystemLogsEnabled sends the server's log to the client, each record
+	// logged anywhere in the process at debug level and above as a system-log
+	// message, from when the observer is built until its Cleanup. Off by
+	// default: the log is the whole process's, not this session's alone.
+	SystemLogsEnabled bool
 	// AudioLevelPeriod is how often an audio level is reported while it is
 	// enabled. Nil uses 150 ms, and zero reports every audio frame. Audio
 	// arrives far more often than a meter can usefully be redrawn, and measuring
@@ -303,13 +317,34 @@ func NewObserver(sink *Processor) *Observer {
 // what params allows.
 func NewObserverWithParams(sink *Processor, params ObserverParams) *Observer {
 	o := &Observer{
-		sink:   sink,
-		params: params,
+		sink:           sink,
+		params:         params,
+		ignoredSources: make(map[processor.Processor]struct{}, len(params.IgnoredSources)),
+	}
+	for _, source := range params.IgnoredSources {
+		o.ignoredSources[source] = struct{}{}
 	}
 	for _, t := range params.BotOutputTransforms {
 		o.AddBotOutputTransformer(t)
 	}
+	if params.SystemLogsEnabled {
+		o.systemLogs = addSystemLogSink(o.send)
+	}
 	return o
+}
+
+// Cleanup removes the observer's system-log sink, if it added one. It can run
+// more than once: an observer removed from a worker and added back is cleaned
+// up on removal and again when the worker stops.
+func (o *Observer) Cleanup(context.Context) error {
+	o.systemLogsMu.Lock()
+	s := o.systemLogs
+	o.systemLogs = nil
+	o.systemLogsMu.Unlock()
+	if s != nil {
+		removeSystemLogSink(s)
+	}
+	return nil
 }
 
 // ObserverFactory builds the observer that sends through sink and reports what
@@ -441,7 +476,7 @@ func (o *Observer) OnPushFrame(data processor.FramePushed) {
 		return
 	}
 	for _, msg := range o.messagesFor(f) {
-		o.sink.Send(msg)
+		o.send(msg)
 	}
 }
 
@@ -457,7 +492,7 @@ func (o *Observer) handledAsPerceived(data processor.FramePushed) bool {
 	case *frames.TranscriptionFrame, *frames.InterimTranscriptionFrame:
 		if o.transcriptionRead(data.Frame, data) {
 			for _, msg := range o.messagesFor(data.Frame) {
-				o.sink.Send(msg)
+				o.send(msg)
 			}
 		}
 		return true
@@ -592,9 +627,7 @@ func (o *Observer) enabled(pick func(ObserverParams) *bool) bool {
 func (o *Observer) AddIgnoredSource(source processor.Processor) {
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	if !slices.Contains(o.params.IgnoredSources, source) {
-		o.params.IgnoredSources = append(o.params.IgnoredSources, source)
-	}
+	o.ignoredSources[source] = struct{}{}
 }
 
 // RemoveIgnoredSource undoes an AddIgnoredSource. Removing one that was never
@@ -602,8 +635,7 @@ func (o *Observer) AddIgnoredSource(source processor.Processor) {
 func (o *Observer) RemoveIgnoredSource(source processor.Processor) {
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	o.params.IgnoredSources = slices.DeleteFunc(o.params.IgnoredSources,
-		func(p processor.Processor) bool { return p == source })
+	delete(o.ignoredSources, source)
 }
 
 // ignores reports whether frames from source are passed over in silence.
@@ -613,7 +645,8 @@ func (o *Observer) ignores(source processor.Processor) bool {
 	}
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	return slices.Contains(o.params.IgnoredSources, source)
+	_, ok := o.ignoredSources[source]
+	return ok
 }
 
 // vadUserSpeakingEnabled reports whether the raw VAD speaking signal is exposed.
@@ -864,4 +897,15 @@ func (p *Processor) sendContext() context.Context {
 	return context.Background()
 }
 
-var _ processor.Observer = (*Observer)(nil)
+// send hands msg to the processor the observer sends through. An observer
+// built without one sends nothing.
+func (o *Observer) send(msg Message) {
+	if o.sink != nil {
+		o.sink.Send(msg)
+	}
+}
+
+var (
+	_ processor.Observer        = (*Observer)(nil)
+	_ processor.CleanupObserver = (*Observer)(nil)
+)

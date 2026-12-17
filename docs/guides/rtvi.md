@@ -114,7 +114,7 @@ bot's response, is not sent them.
 | `send-text` | Client sends text instead of speech. |
 | `raw-audio` / `raw-audio-batch` | Client sends audio it captured itself: 16-bit PCM, base64-encoded, with its `sampleRate` and `numChannels`. A malformed one gets an `error-response`, and a batch with a bad chunk pushes none of its audio. |
 | `disconnect-bot` | Client hangs up; the pipeline ends gracefully. |
-| `llm-function-call-result` | Result of a tool the client ran for the bot. |
+| `llm-function-call-result` | Result of a function the client runs for the bot. The bot accepts it only for a running call to a function registered with the LLM service's `RegisterClientFunction`, and ignores any other result. |
 | `client-message` → `server-response` | Anything else the client asks, and the answer. |
 | `server-message` | Anything else the bot tells the client, unprompted. |
 | `flow-node-entered` | The bot's conversation flow (the `flows` package) entered a node: the `node`, the `previous_node` it left, the `function` whose call moved it there, their `metadata` and `function_metadata` and, for a node of a subflow, the `parent` node that runs the subflow. A field with no value is left out. Sent to clients of protocol 2.4.0 or later. In the pipeline it is a `rtvi.FlowNodeEnteredFrame`. |
@@ -209,7 +209,26 @@ observer := rtvi.NewObserverWithParams(proc, params)
 ```
 
 The levels are `disabled` (no event at all), `none`, `name`, `arguments`
-(the name and the arguments, but no result) and `full`. The raw
+(the name and the arguments, but no result) and `full`.
+
+### Functions the client runs
+
+When the state a tool acts on lives in the client (a game, a native app, a
+page), register the tool with the LLM service's `RegisterClientFunction`
+instead of a handler. The client receives each call as
+`llm-function-call-in-progress` with its name and arguments, whatever the report
+level says, and answers with `llm-function-call-result`:
+
+```go
+err := llmService.RegisterClientFunction("get_location", llm.ClientFunctionConfig{})
+```
+
+Only such calls can be answered by the client: a result for a call the server
+runs, for an unknown call, or for one that has already timed out or been
+interrupted is ignored. A `ResultHandler` in the config checks or transforms
+the client's answer before it settles the call.
+
+The raw
 VAD speaking events are off by default in the same way, under
 `VADUserSpeakingEnabled`.
 

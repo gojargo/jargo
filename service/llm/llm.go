@@ -263,6 +263,9 @@ type registryItem struct {
 	// missing marks the entry built for a call nothing claims, which answers it
 	// with the missing-function handler.
 	missing bool
+	// clientFunction marks a function the client executes, registered with
+	// RegisterClientFunction.
+	clientFunction bool
 	// direct is the direct function the handler runs, when an advertised direct
 	// function registered it. Whether the toolset changed the handler is read
 	// from the function it wraps.
@@ -526,6 +529,9 @@ type Base struct {
 	// hold up the frames queued behind it, including the speech that covers the
 	// wait.
 	callsMu sync.Mutex
+	// clientCalls are the client function calls waiting for the client's
+	// answer, by tool call id.
+	clientCalls map[string]*clientCall
 	// calls are the calls in flight, in the order they started.
 	calls       []*functionCall
 	callsCtx    context.Context
@@ -1691,6 +1697,8 @@ func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir proc
 		b.handleUserTurnResponseCancel(ctx)
 	case *frames.LLMContextSummaryRequestFrame:
 		b.handleSummaryRequest(ctx, fr)
+	case *frames.ClientFunctionCallResultFrame:
+		b.handleClientFunctionCallResult(ctx, fr)
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
 	case *frames.LLMUpdateSettingsFrame:
@@ -2144,6 +2152,7 @@ func (b *Base) launchFunctionCall(call *functionCall) *tasks.Task {
 // it to the conversation, then dispatches it to its handler.
 func (b *Base) runFunctionCall(ctx context.Context, call *functionCall) {
 	item := b.resolveFunctionCall(ctx, call)
+	defer b.forgetClientCall(call.toolCallID)
 
 	slog.DebugContext(ctx, "calling function", "service", b.Name(),
 		"function", call.name, "tool_call_id", call.toolCallID)
@@ -2210,10 +2219,15 @@ func (b *Base) broadcastFunctionCallInProgress(ctx context.Context, call *functi
 	b.callsMu.Lock()
 	call.inProgressSent = true
 	b.callsMu.Unlock()
+	if item.clientFunction {
+		b.awaitClientAnswer(call.toolCallID)
+	}
 	if err := b.BroadcastFrame(ctx, func() frames.Frame {
-		return frames.NewFunctionCallInProgressFrame(
+		f := frames.NewFunctionCallInProgressFrame(
 			call.toolCallID, call.name, call.args, item.cancelOnInterruption, call.groupID,
 		)
+		f.ClientFunction = item.clientFunction
+		return f
 	}); err != nil {
 		return err
 	}
@@ -2358,6 +2372,9 @@ func (b *Base) broadcastFunctionCallCanceled(
 		f.RunLLM = runLLM
 		return f
 	})
+	// A call canceled before its task started never reaches the task's
+	// cleanup, so its client answer is forgotten here.
+	b.forgetClientCall(call.toolCallID)
 	if !call.item.cancelOnInterruption {
 		_ = b.BroadcastFrame(ctx, func() frames.Frame {
 			return frames.NewBackgroundWorkFinishedFrame(call.toolCallID)

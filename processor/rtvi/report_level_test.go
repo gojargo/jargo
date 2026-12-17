@@ -396,3 +396,90 @@ func TestObserverIntermediateResultLeavesTheCallRunning(t *testing.T) {
 		}
 	})
 }
+
+// clientCall is the in-progress frame of a call the client runs.
+func clientCall(args string) *frames.FunctionCallInProgressFrame {
+	f := frames.NewFunctionCallInProgressFrame("client_call", "get_location", json.RawMessage(args), true, "g1")
+	f.ClientFunction = true
+	return f
+}
+
+// inProgressData is the payload of every llm-function-call-in-progress message
+// sent, by tool call id.
+func inProgressData(t *testing.T, msgs []rtvi.Message) map[string]rtvi.LLMFunctionCallData {
+	t.Helper()
+	out := map[string]rtvi.LLMFunctionCallData{}
+	for i, m := range msgs {
+		if m.Type == rtvi.TypeLLMFunctionCall {
+			d := callData(t, msgs, i)
+			out[d.ToolCallID] = d
+		}
+	}
+	return out
+}
+
+// A call the client runs is how the client receives it, so it carries its name
+// and arguments whatever the report level, where a server call keeps to it.
+func TestAClientFunctionCallIsSentInFullAtTheDefaultLevel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		msgs := observerHarness(t, levels(rtvi.ReportNone),
+			clientCall(`{"precise":true}`),
+			frames.NewFunctionCallInProgressFrame(
+				"server_call", "verify_identity", json.RawMessage(`{"pin":"1234"}`), true, "g1"),
+		)
+		got := inProgressData(t, msgs)
+		if len(got) != 2 {
+			t.Fatalf("in-progress messages = %+v, want two", msgs)
+		}
+		if d := got["client_call"]; d.FunctionName != "get_location" || string(d.Arguments) != `{"precise":true}` {
+			t.Errorf("client call = %+v, want its name and arguments", d)
+		}
+		if d := got["server_call"]; d.FunctionName != "" || d.Arguments != nil {
+			t.Errorf("server call = %+v, want only its id", d)
+		}
+	})
+}
+
+func TestAClientFunctionCallIsSentEvenWhenReportingIsDisabled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		msgs := observerHarness(t, levels(rtvi.ReportDisabled), clientCall(`{}`))
+		got := inProgressData(t, msgs)
+		if d, ok := got["client_call"]; len(msgs) != 1 || !ok || d.FunctionName != "get_location" ||
+			string(d.Arguments) != `{}` {
+			t.Fatalf("messages = %+v, want the client call with its name and arguments", msgs)
+		}
+	})
+}
+
+func TestAClientFunctionCallAtFullLevelReportsItsResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := rtvi.ObserverParams{
+			FunctionCallReportLevel: map[string]rtvi.FunctionCallReportLevel{"get_location": rtvi.ReportFull},
+		}
+		msgs := observerHarness(t, params,
+			clientCall(`{"precise":true}`),
+			frames.NewFunctionCallResultFrame("client_call", "get_location", json.RawMessage(`{"precise":true}`),
+				`{"city":"Lisbon"}`),
+		)
+		if len(msgs) != 2 {
+			t.Fatalf("messages = %+v, want in-progress and stopped", msgs)
+		}
+		if d := inProgressData(t, msgs)["client_call"]; d.FunctionName != "get_location" ||
+			string(d.Arguments) != `{"precise":true}` {
+			t.Errorf("in progress = %+v", d)
+		}
+		var stopped *rtvi.LLMFunctionCallStoppedData
+		for _, m := range msgs {
+			if d, ok := m.Data.(rtvi.LLMFunctionCallStoppedData); ok {
+				stopped = &d
+			}
+		}
+		if stopped == nil || stopped.ToolCallID != "client_call" || stopped.Canceled ||
+			stopped.FunctionName != "get_location" {
+			t.Fatalf("stopped = %+v", stopped)
+		}
+		if raw, _ := json.Marshal(stopped.Result); string(raw) != `{"city":"Lisbon"}` {
+			t.Errorf("stopped result = %s, want the city", raw)
+		}
+	})
+}

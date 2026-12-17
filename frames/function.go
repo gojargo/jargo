@@ -67,6 +67,11 @@ type FunctionCallInProgressFrame struct {
 	// GroupID is shared by every call the model requested in one response, so the
 	// aggregator can tell when the last of them completes.
 	GroupID string
+	// ClientFunction reports that the client executes the call: the function
+	// was registered with the LLM service's RegisterClientFunction. Whatever
+	// speaks the client's protocol sends the client the call's name, id and
+	// arguments, and returns its answer as a ClientFunctionCallResultFrame.
+	ClientFunction bool
 }
 
 // NewFunctionCallInProgressFrame builds a FunctionCallInProgressFrame.
@@ -177,6 +182,31 @@ func NewFunctionCallCancelFrame(toolCallID, name string) *FunctionCallCancelFram
 		BaseSystemFrame: NewBaseSystemFrame("FunctionCallCancelFrame"),
 		ToolCallID:      toolCallID,
 		FunctionName:    name,
+	}
+}
+
+// ClientFunctionCallResultFrame is the client's result for a function call it
+// executes.
+//
+// It answers a call whose FunctionCallInProgressFrame has ClientFunction set,
+// and is pushed toward the LLM service by whatever received the client's
+// answer. The service settles the call with Result only if ToolCallID is a
+// client function call it is still waiting on; any other result is ignored,
+// so a client can't answer a call the server runs.
+type ClientFunctionCallResultFrame struct {
+	BaseSystemFrame
+	// ToolCallID identifies the call this result answers.
+	ToolCallID string
+	// Result is the function's result.
+	Result string
+}
+
+// NewClientFunctionCallResultFrame builds a ClientFunctionCallResultFrame.
+func NewClientFunctionCallResultFrame(toolCallID, result string) *ClientFunctionCallResultFrame {
+	return &ClientFunctionCallResultFrame{
+		BaseSystemFrame: NewBaseSystemFrame("ClientFunctionCallResultFrame"),
+		ToolCallID:      toolCallID,
+		Result:          result,
 	}
 }
 

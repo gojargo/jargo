@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
@@ -272,8 +273,8 @@ func serverMessageFor(f frames.Frame) (Message, bool) {
 			slog.Warn("RTVI server response names no client message, dropping it")
 			return Message{}, false
 		}
-		if fr.Error != "" {
-			return ErrorResponse(fr.ClientMsg.MsgID, fr.Error), true
+		if fr.Error != nil {
+			return ErrorResponse(fr.ClientMsg.MsgID, *fr.Error), true
 		}
 		return ServerResponse(fr.ClientMsg.MsgID, fr.ClientMsg.Type, fr.Data), true
 	default:
@@ -313,9 +314,16 @@ func (o *Observer) functionCallMessagesFor(f frames.Frame) ([]Message, bool) {
 		}
 		return msgs, true
 	case *frames.FunctionCallInProgressFrame:
-		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)
-		})
+		level := o.reportLevelFor(fr.FunctionName)
+		if fr.ClientFunction && level != ReportArguments && level != ReportFull {
+			// The in-progress message is how the client receives a call it
+			// runs, so it carries at least the name and arguments.
+			level = ReportArguments
+		}
+		if level == ReportDisabled {
+			return nil, true
+		}
+		return []Message{LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)}, true
 	case *frames.FunctionCallResultFrame:
 		// An intermediate result leaves the call running, so only the final one
 		// stops it.
@@ -394,7 +402,7 @@ func (o *Observer) userInputMessages(f frames.Frame) ([]Message, bool) {
 	case *SendTextFrame:
 		d = UserInputData{
 			Text: fr.Text, InputType: UserInputChat, Timestamp: frames.NowTimestamp(), Final: true,
-			MsgID: fr.MsgID,
+			MsgID: &fr.MsgID,
 		}
 		// The sender of a chat message is known only to some transports.
 		if fr.UserID != "" {
@@ -546,10 +554,22 @@ func lastUserText(convo *frames.LLMContext) (string, bool) {
 		return "", false
 	}
 	last := msgs[len(msgs)-1]
-	if last.Role != frames.RoleUser || last.Text == "" {
+	// A message carrying tool results is the tool's, not the user's, in the
+	// universal format.
+	if last.Role != frames.RoleUser || last.IsLLMSpecific() || len(last.ToolResults) > 0 {
 		return "", false
 	}
-	return last.Text, true
+	if last.Content == nil {
+		return last.Text, true
+	}
+	// Content parts are joined by their text, an empty text part included.
+	texts := make([]string, 0, len(last.Content))
+	for _, p := range last.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " "), true
 }
 
 // llmTextMessages maps the text the model streams: each token as it arrives,
@@ -944,7 +964,7 @@ func (p *Processor) handleMessage(ctx context.Context, in Incoming, userID strin
 		}
 		return p.handleAudioBuffer(ctx, in.ID, d.Base64AudioBatch, d.SampleRate, d.NumChannels)
 	default:
-		slog.Debug("unhandled RTVI message", "type", in.Type)
+		slog.Warn("unsupported RTVI message type", "type", in.Type)
 		return p.send(ctx, ErrorResponse(in.ID, "Unsupported type "+in.Type))
 	}
 }
@@ -984,17 +1004,18 @@ func (p *Processor) handleClientMessage(ctx context.Context, in Incoming) error 
 // handleFunctionCallResult delivers the result of a tool the client ran on the
 // bot's behalf.
 //
-// A tool call the bot cannot run itself is reported to the client, which runs it
-// and sends the result back here. The result frame goes downstream to the
-// assistant aggregator, which fills in the placeholder the call left in the
-// conversation, exactly as a result produced in-process does.
+// A call to a function the client runs is reported to the client, which runs
+// it and sends the result back here. The result goes downstream to the LLM
+// service as a ClientFunctionCallResultFrame, which the service accepts only
+// for a call to a function registered with RegisterClientFunction that it is
+// still waiting on.
 func (p *Processor) handleFunctionCallResult(ctx context.Context, in Incoming) error {
 	d, err := ParseFunctionCallResultData(in.Data)
 	if err != nil {
 		slog.Warn("invalid RTVI llm-function-call-result", "err", err)
 		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
-	f := frames.NewFunctionCallResultFrame(d.ToolCallID, d.FunctionName, d.Arguments, d.ResultText())
+	f := frames.NewClientFunctionCallResultFrame(d.ToolCallID, d.ResultText())
 	return p.PushFrame(ctx, f, processor.Downstream)
 }
 
@@ -1073,17 +1094,22 @@ func (p *Processor) sendOnLoop(ctx context.Context, msg Message) error {
 // now (see transport.Params.AudioInStreamOnStart) opens its source here; one
 // that was already streaming does nothing.
 func (p *Processor) handleClientReady(ctx context.Context, in Incoming) error {
+	// Data that cannot be read leaves the version unknown, which is what the
+	// client is told below.
 	d, err := ParseClientReadyData(in.Data)
 	if err != nil {
-		slog.Warn("invalid RTVI client-ready data, treating the version as unknown", "err", err)
 		d = ClientReadyData{About: AboutClientData{Library: unknownLibrary}}
 	}
 	slog.Debug("RTVI client-ready", "id", in.ID, "version", d.Version, "client", d.About.Library)
 
-	version, complaint := p.negotiate(d.Version)
-	p.mu.Lock()
-	p.clientVersion = version
-	p.mu.Unlock()
+	// Only a version that reads as three numbers replaces the one negotiated
+	// before: an unknown or unreadable one leaves it as it was.
+	version, parsed, complaint := p.negotiate(d.Version)
+	if parsed {
+		p.mu.Lock()
+		p.clientVersion = version
+		p.mu.Unlock()
+	}
 
 	if complaint != "" {
 		slog.Warn("RTVI client version", "err", complaint)
@@ -1112,9 +1138,10 @@ func (p *Processor) SetClientReady(ctx context.Context) error {
 }
 
 // SetBotReady marks the bot ready and sends the bot-ready, answering the
-// client's client-ready. about describes the bot; nil describes it as this
-// library and its version. It may be called from any goroutine.
-func (p *Processor) SetBotReady(ctx context.Context, about *AboutClientData) error {
+// client's client-ready. about describes the bot with whatever keys it cares to
+// send; an empty one describes it as this library and its version. It may be
+// called from any goroutine.
+func (p *Processor) SetBotReady(ctx context.Context, about map[string]any) error {
 	p.mu.Lock()
 	id, version := p.clientReadyID, p.clientVersion
 	p.mu.Unlock()
@@ -1171,20 +1198,20 @@ func (p *Processor) capabilities() *capabilities.BotCapabilities {
 // complaint to send back, which is empty when there is nothing to complain
 // about. An unreadable or absent version leaves the parsed version at zero,
 // which is no generation at all and so takes the bot-ready's own version.
-func (p *Processor) negotiate(declared string) ([3]int, string) {
+func (p *Processor) negotiate(declared string) (version [3]int, parsed bool, complaint string) {
 	const mayNotWork = " Compatibility issues may occur."
 	if declared == "" {
-		return [3]int{}, "Client version unknown." + mayNotWork
+		return [3]int{}, false, "Client version unknown." + mayNotWork
 	}
 	version, ok := parseProtocolVersion(declared)
 	if !ok {
-		return [3]int{}, "Invalid client version format (" + declared + ")." + mayNotWork
+		return [3]int{}, false, "Invalid client version format (" + declared + ")." + mayNotWork
 	}
 	switch version[0] {
 	case protocolMajor(), LegacySupportedMajor:
-		return version, ""
+		return version, true, ""
 	default:
-		return version, "RTVI version " + declared + " is not compatible with server protocol " +
+		return version, true, "RTVI version " + declared + " is not compatible with server protocol " +
 			ProtocolVersion + "." + mayNotWork
 	}
 }
@@ -1285,14 +1312,17 @@ func (p *Processor) handleSendFile(ctx context.Context, in Incoming) error {
 		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
 	slog.DebugContext(ctx, "handling a file from RTVI", "format", d.File.Format, "type", d.File.Source.Type)
+	// Bytes that do not decode are a failure to carry the message out, not an
+	// invalid message: the message task answers it.
 	fileFrame, err := sentFileFrame(d)
 	if err != nil {
-		slog.Warn("invalid RTVI send-file", "err", err)
-		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
+		return err
 	}
 
+	// Unlike a send-text, nothing is appended to the context here, so there is
+	// no commit to wait for: the bot is interrupted and the file follows.
 	if d.RunImmediately() {
-		if err := p.interruptAndSettle(ctx); err != nil {
+		if err := p.BroadcastInterruption(ctx); err != nil {
 			return err
 		}
 	}
@@ -1331,8 +1361,13 @@ func sentFileFrame(d SendFileData) (frames.Frame, error) {
 	if !strings.HasPrefix(d.File.Format, "image/") {
 		return userFileFrame(d, source, frames.FileSourceBytes, runLLM), nil
 	}
-	_, encoded, _ := strings.Cut(source, "base64,")
-	image, err := base64.StdEncoding.DecodeString(encoded)
+	_, encoded, ok := strings.Cut(source, "base64,")
+	if !ok {
+		return nil, errNoBase64
+	}
+	// Decoded leniently, as base64.b64decode does: a line break or a space in
+	// the bytes is skipped.
+	image, err := pytext.B64Decode(encoded)
 	if err != nil {
 		return nil, err
 	}

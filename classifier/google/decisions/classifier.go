@@ -12,12 +12,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gojargo/jargo/audio"
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // MaxChoiceOptions is the most options the Decisions API takes in one choice
@@ -440,39 +440,13 @@ func text(value any) (string, error) {
 		return s, nil
 	}
 	data, err := ordered.Marshal(value)
-	if err != nil {
-		return "", fmt.Errorf("%w: cannot write %T as JSON: %w", classifier.ErrClassifier, value, err)
-	}
-	var b strings.Builder
-	inString, escaped := false, false
-	for len(data) > 0 {
-		r, size := utf8.DecodeRune(data)
-		data = data[size:]
-		switch {
-		case inString && escaped:
-			escaped = false
-		case inString && r == '\\':
-			escaped = true
-		case r == '"':
-			inString = !inString
-		case !inString && (r == ',' || r == ':'):
-			b.WriteRune(r)
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x7f {
-			b.WriteRune(r)
-			continue
-		}
-		// Outside ASCII: escaped as UTF-16 code units.
-		if r > 0xffff {
-			r -= 0x10000
-			fmt.Fprintf(&b, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
-		} else {
-			fmt.Fprintf(&b, `\u%04x`, r)
+	if err == nil {
+		var s string
+		if s, err = pytext.DumpsASCII(data); err == nil {
+			return s, nil
 		}
 	}
-	return b.String(), nil
+	return "", fmt.Errorf("%w: cannot write %T as JSON: %w", classifier.ErrClassifier, value, err)
 }
 
 var _ classifier.Classifier = (*Classifier)(nil)

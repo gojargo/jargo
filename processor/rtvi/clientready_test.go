@@ -170,6 +170,37 @@ func TestClientReadyReportsAMissingVersion(t *testing.T) {
 // TestClientReadyStartsAudioWhateverTheVersion checks the handshake's other half
 // happens regardless: a version complaint is advice, not a refusal, so the
 // client is heard.
+// An unreadable version leaves the one negotiated before in place, as a
+// missing one does.
+func TestAnUnreadableVersionKeepsTheVersionNegotiatedBefore(t *testing.T) {
+	for _, second := range []string{"2.x", ""} {
+		t.Run(second, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				_, _ = clientReady(t, c, "1.2.0")
+
+				msg := rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-2"}
+				if second != "" {
+					msg.Data = map[string]any{"version": second}
+				}
+				c.send(t, msg)
+				deadline := time.After(3 * time.Second)
+				for complained := false; !complained; {
+					select {
+					case m := <-c.out:
+						complained = m.Type == rtvi.TypeErrorResponse && m.ID == "req-2"
+					case <-deadline:
+						t.Fatal("the version was never complained about")
+					}
+				}
+				if got := c.proc.ClientVersion(); got != [3]int{1, 2, 0} {
+					t.Errorf("ClientVersion() = %v, want the earlier 1.2.0", got)
+				}
+			})
+		})
+	}
+}
+
 func TestClientReadyStartsAudioWhateverTheVersion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newClient(t)
@@ -177,6 +208,15 @@ func TestClientReadyStartsAudioWhateverTheVersion(t *testing.T) {
 			Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1",
 			Data: rtvi.ClientReadyData{Version: "0.3.0"},
 		})
+		await[*frames.InputTransportStartAudioStreamingFrame](t, c)
+	})
+}
+
+// A client-ready without data still starts the input audio.
+func TestClientReadyWithoutDataStartsAudio(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		c.send(t, rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1"})
 		await[*frames.InputTransportStartAudioStreamingFrame](t, c)
 	})
 }
@@ -191,8 +231,23 @@ func TestBotReadyDescribesTheBot(t *testing.T) {
 		if !ok || d.About == nil {
 			t.Fatalf("bot-ready data = %+v, want a description of the bot", ready.Data)
 		}
-		if d.About.Library != rtvi.LibraryName {
-			t.Errorf("about.library = %q, want %q", d.About.Library, rtvi.LibraryName)
+		if d.About["library"] != rtvi.LibraryName {
+			t.Errorf("about.library = %v, want %q", d.About["library"], rtvi.LibraryName)
+		}
+		// The version is always said, even by a build that carries none.
+		if _, ok := d.About["library_version"]; !ok {
+			t.Errorf("about = %v, want a library_version", d.About)
+		}
+	})
+}
+
+// An empty about is described as this library, as no about is.
+func TestBotReadyWithAnEmptyAboutDescribesThisLibrary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := rtvi.BotReady("req-1", rtvi.ProtocolVersion, map[string]any{})
+		d, ok := m.Data.(rtvi.BotReadyData)
+		if !ok || d.About["library"] != rtvi.LibraryName {
+			t.Errorf("bot-ready data = %+v, want this library", m.Data)
 		}
 	})
 }

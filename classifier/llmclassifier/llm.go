@@ -3,11 +3,13 @@
 //
 // Every question about a state goes to the LLM in one out-of-pipeline call,
 // through the service's RunInference. The LLM is asked for one JSON object with
-// an answer per question, and the object is parsed into results.
+// an answer per question, and the object is parsed into results. Images go to
+// the LLM with the questions, so they need an LLM that can see them.
 package llmclassifier
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/validate"
 	llmservice "github.com/gojargo/jargo/service/llm"
 )
@@ -107,10 +110,14 @@ func (c *Classifier) Model() string {
 	return ""
 }
 
+// SupportsImages reports that questions can come with images. The LLM must be
+// able to see them.
+func (c *Classifier) SupportsImages() bool { return true }
+
 // AskQuestions implements classifier.Asker, answering the questions in one LLM
 // call. The call reports no token usage.
 func (c *Classifier) AskQuestions(
-	ctx context.Context, state any, questions []classifier.Named[classifier.Question], _ []classifier.Input,
+	ctx context.Context, state any, questions []classifier.Named[classifier.Question], inputs []classifier.Input,
 ) (map[string]classifier.Result, *frames.LLMTokenUsage, error) {
 	prompt, err := c.render(state, questions)
 	if err != nil {
@@ -121,7 +128,7 @@ func (c *Classifier) AskQuestions(
 		return nil, nil, fmt.Errorf("%w: cannot write the reply schema: %w", classifier.ErrClassifier, err)
 	}
 	convo := frames.NewLLMContext("")
-	convo.AddUserMessage(prompt)
+	convo.AddMessage(message(prompt, inputs))
 
 	callCtx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
@@ -187,7 +194,7 @@ func (c *Classifier) render(state any, questions []classifier.Named[classifier.Q
 	}
 	names := make([]string, 0, len(questions))
 	for _, q := range questions {
-		names = append(names, fmt.Sprintf("%q: <answer to %q>", q.Name, q.Name))
+		names = append(names, `"`+q.Name+`": <answer to "`+q.Name+`">`)
 	}
 	parts = append(parts, fmt.Sprintf("Reply with one JSON object of this shape: {%s}", strings.Join(names, ", ")))
 	return strings.Join(parts, "\n\n"), nil
@@ -218,7 +225,7 @@ func renderQuestion(name string, question classifier.Question) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	return append([]string{fmt.Sprintf("Question %q: %s", name, head)}, lines...), nil
+	return append([]string{`Question "` + name + `": ` + head}, lines...), nil
 }
 
 // renderYesNo writes what a yes and a no mean, when the question says, and the
@@ -357,9 +364,13 @@ func result(question classifier.Question, answer map[string]any) (classifier.Res
 		}
 		return classifier.YesNoResult{Probability: p}, nil
 	case classifier.ChoiceQuestion:
-		choice := str(answer["choice"])
+		choice := ""
+		if v, ok := answer["choice"]; ok {
+			choice = str(v)
+		}
 		if !q.Has(choice) {
-			return nil, fmt.Errorf("%w: the LLM chose %q, which is not an option", classifier.ErrClassifier, choice)
+			return nil, fmt.Errorf("%w: the LLM chose %s, which is not an option", classifier.ErrClassifier,
+				pytext.Repr(choice))
 		}
 		given, _ := answer["probabilities"].(map[string]any)
 		probabilities := make(map[string]float64, len(q.Options))
@@ -396,12 +407,40 @@ func result(question classifier.Question, answer map[string]any) (classifier.Res
 	}
 }
 
-// text writes a value for the LLM: a string as is, structured data as JSON.
+// message is the message the LLM answers: any images, then the state and the
+// questions. Without images it is plain text.
+func message(prompt string, inputs []classifier.Input) frames.Message {
+	var content []frames.ContentPart
+	for _, in := range inputs {
+		if img, ok := in.(classifier.Image); ok {
+			content = append(content, frames.ContentPart{Type: frames.ContentPartImageURL, ImageURL: dataURL(img)})
+		}
+	}
+	if len(content) == 0 {
+		return frames.Message{Role: frames.RoleUser, Text: prompt}
+	}
+	content = append(content, frames.ContentPart{Type: frames.ContentPartText, Text: prompt})
+	return frames.Message{Role: frames.RoleUser, Content: content}
+}
+
+// dataURL is the image as a base64 data URL.
+func dataURL(img classifier.Image) string {
+	return "data:" + img.ContentType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
+}
+
+// text writes a value for the LLM: a string as is, structured data as JSON
+// indented by two spaces, with everything outside ASCII escaped, as Python's
+// json.dumps(value, indent=2) writes it. A map is written with its keys
+// sorted, as Go encodes one; a struct or an ordered value keeps its order.
 func text(value any) (string, error) {
 	if s, ok := value.(string); ok {
 		return s, nil
 	}
-	return ordered.Indent(value)
+	raw, err := ordered.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return pytext.DumpsIndentASCII(raw, 2)
 }
 
 // unit reads the number the LLM wrote under key, kept between 0 and 1.
@@ -410,7 +449,7 @@ func unit(answer map[string]any, key string) (float64, error) {
 	if !ok {
 		return 0, fmt.Errorf("%w: the LLM's answer has no usable '%s'", classifier.ErrClassifier, key)
 	}
-	return math.Min(1, math.Max(0, v)), nil
+	return unitOf(v), nil
 }
 
 // clamp reads a number the LLM wrote, kept between 0 and 1; anything that is
@@ -420,33 +459,30 @@ func clamp(value any) float64 {
 	if !ok {
 		return 0
 	}
+	return unitOf(v)
+}
+
+// unitOf keeps v between 0 and 1 as min(1.0, max(0.0, v)) does in Python,
+// where NaN reads as 0.
+func unitOf(v float64) float64 {
+	if math.IsNaN(v) {
+		return 0
+	}
 	return math.Min(1, math.Max(0, v))
 }
 
-// toFloat reads a number the way the LLM may have written it: as a number, a
-// numeric string, or a boolean.
+// toFloat reads a number the way the LLM may have written it, as Python's
+// float() reads it: a number, a numeric string, or a boolean.
 func toFloat(value any) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, !math.IsNaN(v)
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		return f, err == nil && !math.IsNaN(f)
-	case bool:
-		if v {
-			return 1, true
-		}
-		return 0, true
-	default:
-		return 0, false
-	}
+	return pytext.FloatOf(value)
 }
 
-// str reads the choice the LLM wrote as text.
+// str reads the choice the LLM wrote as text, as Python's str() writes it:
+// null is None and a boolean True or False.
 func str(value any) string {
 	switch v := value.(type) {
-	case nil:
-		return ""
+	case nil, bool:
+		return pytext.Str(v)
 	case string:
 		return v
 	default:

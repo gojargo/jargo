@@ -65,6 +65,25 @@ func TestAssistantAggregatorWritesToolTurn(t *testing.T) {
 	})
 }
 
+// A result naming another function than the call in progress under its id
+// does not answer that call.
+func TestAFunctionCallResultForAnotherFunctionIsIgnored(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		drainAssistant(t, convo,
+			inProgress("1", "verify_identity", json.RawMessage(`{}`)),
+			frames.NewFunctionCallResultFrame("1", "get_location", json.RawMessage(`{}`), `{"verified": true}`),
+			frames.NewFunctionCallResultFrame("1", "verify_identity", json.RawMessage(`{}`), `{"verified": false}`),
+		)
+
+		msgs := convo.Messages()
+		last := msgs[len(msgs)-1]
+		if len(last.ToolResults) != 1 || last.ToolResults[0].Content != `{"verified": false}` {
+			t.Fatalf("last message = %+v, want the verify_identity result", last)
+		}
+	})
+}
+
 // TestAssistantAggregatorAnswersCallBeforeItReports checks the window that used
 // to hold an invalid conversation: between the model requesting a tool and the
 // tool reporting, the call must already have a message answering it, so an

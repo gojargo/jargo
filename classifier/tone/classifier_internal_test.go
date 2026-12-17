@@ -273,3 +273,36 @@ func TestTheModelDownloadsItsFilesFromTheReaderFolder(t *testing.T) {
 		t.Errorf("downloaded %+v", seen)
 	}
 }
+
+// A question is the model's own whatever the order of its options.
+func TestAQuestionIsTheModelsOwnInAnyOptionOrder(t *testing.T) {
+	own := ownQuestions(t, setUp(t, &fakeModel{}))
+	for _, o := range own {
+		q, ok := o.Question.(classifier.ChoiceQuestion)
+		if !ok {
+			continue
+		}
+		reordered := q
+		reordered.Options = slices.Clone(q.Options)
+		slices.Reverse(reordered.Options)
+		if head, found := headOf(own, reordered); !found || head != o.Name {
+			t.Errorf("%s with its options reversed: head = %q, %v", o.Name, head, found)
+		}
+	}
+}
+
+// An empty calibration curve is no curve; a curve missing a parameter is an
+// error.
+func TestAnEmptySarcasmCurveIsNoCurve(t *testing.T) {
+	for _, curve := range []platt{nil, {}} {
+		if got, err := calibrated(0.3, curve); err != nil || got != 0.3 {
+			t.Errorf("calibrated(0.3, %v) = %v, %v, want 0.3", curve, got, err)
+		}
+	}
+	if got, err := calibrated(0.5, platt{"a": 1, "b": 0}); err != nil || got != 0.5 {
+		t.Errorf("calibrated(0.5, a=1 b=0) = %v, %v, want 0.5", got, err)
+	}
+	if _, err := calibrated(0.3, platt{"a": 1}); err == nil {
+		t.Error("calibrated with no b: err = nil")
+	}
+}

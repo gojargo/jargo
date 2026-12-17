@@ -82,7 +82,7 @@ func TestTextFromTheClientIsAcknowledgedAsUserInput(t *testing.T) {
 		if d.Text != "Hello." || d.InputType != UserInputChat || !d.Final {
 			t.Errorf("data = %+v, want the text as final chat", d)
 		}
-		if d.MsgID != "msg-1" || d.UserID != nil {
+		if d.MsgID == nil || *d.MsgID != "msg-1" || d.UserID != nil {
 			t.Errorf("data = %+v, want msg-1 from nobody named", d)
 		}
 		encoded, err := json.Marshal(o.sent[0])
@@ -101,12 +101,47 @@ func TestTextFromTheClientIsAcknowledgedAsUserInput(t *testing.T) {
 	})
 }
 
+func TestTextWithAnEmptyIDIsAcknowledgedWithThatID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := userInputObserver(DefaultObserverParams())
+		o.push(NewSendTextFrame("", "Hello.", ""))
+
+		encoded, err := json.Marshal(o.sent[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wire struct {
+			Data map[string]any `json:"data"`
+		}
+		if err := json.Unmarshal(encoded, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := wire.Data["msg_id"]; !ok || id != "" {
+			t.Errorf("wire data %v, want msg_id \"\"", wire.Data)
+		}
+	})
+}
+
+func TestATranscriptionCarriesNoMsgID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := userInputObserver(DefaultObserverParams())
+		o.push(frames.NewTranscriptionFrame("Hello.", "user", "now"))
+
+		for _, m := range o.sent {
+			if d, ok := m.Data.(UserInputData); ok && d.MsgID != nil {
+				t.Errorf("user-input %+v carries a msg_id", d)
+			}
+		}
+	})
+}
+
 func TestTextFromAKnownSenderIsAcknowledgedWithTheirID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := userInputObserver(DefaultObserverParams())
 		o.push(NewSendTextFrame("msg-1", "Hello.", "user"))
 
-		if d, _ := o.sent[0].Data.(UserInputData); d.MsgID != "msg-1" || d.UserID == nil || *d.UserID != "user" {
+		d, _ := o.sent[0].Data.(UserInputData)
+		if d.MsgID == nil || *d.MsgID != "msg-1" || d.UserID == nil || *d.UserID != "user" {
 			t.Errorf("data = %+v, want msg-1 from user", d)
 		}
 	})
@@ -157,6 +192,47 @@ func TestAMarkerReportWithoutTextCarriesRawAndMarkers(t *testing.T) {
 			if !strings.Contains(string(raw), want) {
 				t.Errorf("wire %s, want %s", raw, want)
 			}
+		}
+	})
+}
+
+// Off by default, a config frame turns the LLM's sideband markers on while
+// the pipeline runs, and one that leaves the setting unset leaves it on.
+func TestLLMMarkersAreEnabledAtRuntime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := NewObserverWithParams(nil, DefaultObserverParams())
+		marker := frames.NewLLMMarkerResponseFrame("● Hi", "●", "", nil)
+		types := func() []string {
+			var out []string
+			for _, m := range o.messagesFor(marker) {
+				out = append(out, m.Type)
+			}
+			return out
+		}
+		if got := types(); len(got) != 0 {
+			t.Fatalf("sent %v by default, want nothing", got)
+		}
+		on := true
+		o.applyConfig(NewConfigureObserverFrame(nil, nil, &on))
+		if got := types(); !slices.Equal(got, []string{TypeBotLLMMarker}) {
+			t.Fatalf("sent %v once enabled, want bot-llm-marker", got)
+		}
+		o.applyConfig(NewConfigureObserverFrame(nil, nil, nil))
+		if got := types(); !slices.Equal(got, []string{TypeBotLLMMarker}) {
+			t.Errorf("sent %v after an unset field, want bot-llm-marker still", got)
+		}
+	})
+}
+
+// The context aggregator's marker frame is not the report: the report comes
+// once per response, when it ends.
+func TestTheMarkerFrameItselfIsNotSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultObserverParams()
+		params.BotLLMMarkerEnabled = true
+		o := NewObserverWithParams(nil, params)
+		if got := o.messagesFor(frames.NewLLMMarkerFrame("●")); len(got) != 0 {
+			t.Errorf("sent %+v, want nothing", got)
 		}
 	})
 }

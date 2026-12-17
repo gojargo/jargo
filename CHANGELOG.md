@@ -12,6 +12,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The RTVI processor no longer turns `llm-function-call-result` into a
+  `FunctionCallResultFrame`. A tool the client runs has to be registered with
+  `RegisterClientFunction`, or its results are ignored.
+- **Breaking:** `rtvi.Processor.SetBotReady` and `rtvi.BotReady` take the
+  bot's `about` as a `map[string]any`, so a bot describes itself with any
+  keys it likes, and `rtvi.BotReadyData.About` is that map. An empty one is
+  described as this library, and the default always carries
+  `library_version`, empty for a build that records no version. Pass
+  `map[string]any{"library": ..., "library_version": ...}` where an
+  `*rtvi.AboutClientData` was passed.
+- **Breaking:** `rtvi.ServerResponseFrame.Error` is a `*string`, so a refusal
+  with an empty reason is still sent as an error-response. Build refusals
+  with `rtvi.NewServerErrorResponseFrame` as before.
+- **Breaking:** `rtvi.UserInputData.MsgID` is a `*string`: it is set, an empty
+  id included, for chat, and nil for anything else. A send-text with an empty
+  id is acknowledged with `"msg_id": ""`, where the field was left out.
 - **Breaking:** `text.ExpandNumbers` takes options and cuts off at
   `text.DefaultDigitCutoff` (2025) by default. Use
   `text.ExpandNumbers(text.WithDigitCutoff(n))` where `text.ExpandNumbers(n)`
@@ -455,6 +471,63 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Security: an RTVI client could settle any function call, a server-side
+  one included, by sending `llm-function-call-result` with its tool call id.
+  The processor now pushes a `ClientFunctionCallResultFrame`, which the LLM
+  service accepts only for a running call to a function registered with
+  `RegisterClientFunction`; any other client result is ignored with a
+  warning. The assistant aggregator also ignores a result whose function name
+  does not match the call in progress under its id.
+- The LLM and Jev classifiers read the numbers in a reply as Python's
+  `float()` reads them, with the new `pytext.ParseFloat`: `nan`, `inf` and
+  `Infinity` in any case, underscores between digits (`1_000`), and digits
+  of any script. A NaN probability keeps to 0 in the LLM classifier, where it
+  was refused, and a choice written as `true` or `null` reads as `True` or
+  `None`.
+- The LLM classifier writes question names into its prompt inside plain double
+  quotes, as they are, where Go quoting escaped quotes and backslashes in
+  them.
+- The tone and voice classifiers recognise their own choice questions whatever
+  the order of the options, with the new `classifier.SameQuestion`.
+- The tone classifier treats an empty sarcasm calibration curve as no curve,
+  where it calibrated with 0 for both parameters and read 0.5 for every turn,
+  and refuses a curve missing one of its parameters.
+- The LLM and Zoom Decisions classifiers write structured state, instructions
+  and option meanings into their requests as Python's
+  `json.dumps(value, indent=2)` writes them: everything outside printable
+  ASCII escaped (DEL included, which Zoom sent raw, and any non-ASCII
+  character, which the LLM classifier sent raw), floats in their Python form
+  (`1e-07`) and empty containers as `[]` and `{}`. Google Decisions writes
+  numbers the same way.
+- `classifier.FileFromFrame` decodes base64 leniently, skipping spaces and
+  line breaks, and refuses a data URL with no data, where it decoded the
+  whole string.
+- An RTVI observer keeps the processors it ignores in a set of its own, so
+  `AddIgnoredSource` and `RemoveIgnoredSource` no longer change the
+  caller's `ObserverParams.IgnoredSources` or another observer built from
+  the same params. An observer built without a processor to send through
+  sends nothing, where it panicked on its first message.
+- RTVI `user-llm-text` reports a user message made of content parts (a file
+  or an image with a question) by the text of its parts, and an empty user
+  message as empty text, where both were left unreported. A message carrying
+  tool results is not reported as the user's.
+- An RTVI client-ready whose version is missing or unreadable leaves the
+  protocol version negotiated before in place, where it reset it to 0.0.0,
+  and no longer logs a warning of its own beside the complaint sent to the
+  client. Each part of the version is read as an integer the way the client
+  SDKs' reference server reads it, so `"+2.1.0"` is 2.1.0. An unsupported
+  client message type is logged as a warning.
+- RTVI send-file decodes image bytes leniently, skipping line breaks and
+  spaces, and answers an image data URL with no base64 content with an
+  error-response, where it pushed an empty image. A file source whose
+  `type` is neither `"bytes"` nor `"url"` makes the message invalid, and
+  a file the client wants answered right away interrupts the bot without
+  waiting for the pipeline to flush, as nothing is appended to the context
+  before it.
+- RTVI bot-ready, server-response and error-response always carry `"id"`,
+  an empty one included, as the protocol requires. An answer to a client
+  message with `"id": ""`, or a bot-ready sent before any client-ready, left
+  it out.
 - The runner's `/start` reads each field for what its value is, so a field of
   an unexpected type no longer discards the whole request, and the body
   reaches the bot as sent. LiveKit credential and token failures are a plain
@@ -821,6 +894,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `llm.Base.RegisterClientFunction` registers a function the client
+  executes. Its calls go out with `FunctionCallInProgressFrame.ClientFunction`
+  set, and the service waits for the new `frames.ClientFunctionCallResultFrame`
+  answering the call, which can go through an optional `ResultHandler`. The
+  RTVI observer sends such calls with their name and arguments whatever the
+  report level, even when reporting is disabled.
+- The Jev classifier takes images: `SupportsImages` is true, and each PNG or
+  JPEG image goes to Jev as an asset under a fresh reference, with the
+  references placed ahead of the state as `{"images": [...], "state": ...}`
+  and the `TypeSafe-Danger-Zone-Images: true` header set. Any other image
+  type is refused before a request is sent. `jev.Client.Ask` takes the
+  assets as optional `jev.NamedAsset` values.
+- The LLM classifier takes images: `SupportsImages` is true, and each image
+  goes to the LLM as a base64 data URL part before the text of the state and
+  the questions. A question without images is still sent as plain text.
+- `rtvi.ObserverParams.SystemLogsEnabled` sends the server's log to the
+  client as system-log messages: every record logged anywhere in the process
+  at debug level and above, from when the observer is built until its
+  `Cleanup`, which can run more than once. While an observer with it on
+  exists, the default logger's handler also feeds those observers, and the
+  default logger is put back as it was once the last one is cleaned up.
+  `rtvi.SystemLog` and `rtvi.TypeSystemLog` build and name the message.
 - `text.OpenEmphasisRuns`, `text.IsUnambiguousSentenceEnding` and
   `text.ReplaceMatch`.
 - `text.NewPronunciationTransformFromPattern` builds a pronunciation

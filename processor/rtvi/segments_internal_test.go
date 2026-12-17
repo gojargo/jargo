@@ -302,6 +302,21 @@ func TestABackchannelSpokenInOnePieceIsKeptFromOlderClients(t *testing.T) {
 	})
 }
 
+func TestABackchannelIsKeptFromTheClientWhenSkipped(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := newSegmentObserver()
+		o.params.SkipTextTypes = append(o.params.SkipTextTypes, frames.TextTypeBackchannel)
+		o.connectClient([3]int{2, 4, 0})
+		backchannel := statusSegment("Mm-hmm.", frames.TextTypeBackchannel)
+		o.push(backchannel)
+		o.push(word("Mm-hmm.", backchannel))
+
+		if len(o.sent) != 0 {
+			t.Fatalf("sent %+v, want nothing of a skipped backchannel", o.sent)
+		}
+	})
+}
+
 func TestASegmentAfterABackchannelIsSentToOlderClients(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		o := newSegmentObserver()

@@ -2,6 +2,7 @@ package llmclassifier_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -24,6 +25,7 @@ import (
 
 type request struct {
 	message     string
+	content     []frames.ContentPart
 	instruction string
 	schema      json.RawMessage
 }
@@ -41,7 +43,8 @@ func (s *scriptedLLM) RunInference(
 	defer s.mu.Unlock()
 	msgs := convo.Messages()
 	s.requests = append(s.requests, request{
-		message: msgs[len(msgs)-1].Text, instruction: opts.SystemInstruction, schema: opts.ResponseSchema,
+		message: msgs[len(msgs)-1].Text, content: msgs[len(msgs)-1].Content,
+		instruction: opts.SystemInstruction, schema: opts.ResponseSchema,
 	})
 	reply := s.replies[0]
 	s.replies = s.replies[1:]
@@ -197,6 +200,61 @@ func TestSeveralQuestionsGoInOneCall(t *testing.T) {
 	mood, ok2 := results["mood"].(classifier.ScoreResult)
 	if !ok1 || !ok2 || greeting.Probability != 0.9 || mood.Score != 0 {
 		t.Fatalf("got %+v", results)
+	}
+}
+
+// Structured state is written as json.dumps(state, indent=2) writes it,
+// everything outside ASCII escaped.
+func TestStructuredStateIsWrittenWithASCIIEscapes(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"which": {"choice": "a"}}`)
+	_, err := c.Choice(t.Context(), map[string]any{"user": "Zoë", "turns": []any{}},
+		choice("which", classifier.ChoiceQuestion{
+			Instructions: "which?",
+			Options:      []classifier.Option{{Name: "a"}, {Name: "b"}},
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\n  \"turns\": [],\n  \"user\": \"Zo\\u00eb\"\n}"; !strings.Contains(scripted.requests[0].message, want) {
+		t.Errorf("message =\n%s\nwant it to hold\n%s", scripted.requests[0].message, want)
+	}
+}
+
+// A number the LLM writes is read as Python's float() reads it, NaN keeping
+// to 0 as min(1, max(0, nan)) does.
+func TestNumbersAreReadAsFloatReadsThem(t *testing.T) {
+	for _, tc := range []struct {
+		reply string
+		want  float64
+	}{
+		{`{"ok": {"probability": "nan"}}`, 0},
+		{`{"ok": {"probability": " 0.25 "}}`, 0.25},
+		{`{"ok": {"probability": "1_0"}}`, 1},
+		{`{"ok": {"probability": "-inf"}}`, 0},
+		{`{"ok": {"probability": true}}`, 1},
+	} {
+		c, _ := newClassifier(t, llmclassifier.Config{}, tc.reply)
+		got, err := c.YesNo(t.Context(), "state", yesNo("ok", "ok?"))
+		if err != nil {
+			t.Errorf("%s: %v", tc.reply, err)
+			continue
+		}
+		if got["ok"].Probability != tc.want {
+			t.Errorf("%s: probability = %v, want %v", tc.reply, got["ok"].Probability, tc.want)
+		}
+	}
+}
+
+// A question's name is written inside plain double quotes, as it is.
+func TestAQuestionNameIsQuotedAsItIs(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"say \"hi\"": {"probability": 1}}`)
+	if _, err := c.YesNo(t.Context(), "state", yesNo(`say "hi"`, "?")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`Question "say "hi"": ?`, `"say "hi"": <answer to "say "hi"">`} {
+		if !strings.Contains(scripted.requests[0].message, want) {
+			t.Errorf("message =\n%s\nwant it to hold %s", scripted.requests[0].message, want)
+		}
 	}
 }
 
@@ -468,5 +526,42 @@ func TestANamedClassifierReportsMetricsUnderItsName(t *testing.T) {
 	data := metricsOf(t, c)
 	if c.Name() != "voicemail" || data[0].MetricsProcessor() != "voicemail" {
 		t.Fatalf("name = %q, metrics under %q; want voicemail", c.Name(), data[0].MetricsProcessor())
+	}
+}
+
+func TestImagesGoToTheLLMBeforeTheQuestions(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{},
+		`{"red": {"probability": 0.9}}`, `{"red": {"probability": 0.9}}`)
+	image := classifier.Image{Data: []byte("jpeg bytes"), ContentType: classifier.ImageJPEG}
+	if !c.SupportsImages() {
+		t.Fatal("SupportsImages = false")
+	}
+
+	results, err := c.YesNo(t.Context(), "A camera frame.", yesNo("red", "is there a red circle?"), image, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.YesNo(t.Context(), "No frame.", yesNo("red", "is there a red circle?")); err != nil {
+		t.Fatal(err)
+	}
+
+	if results["red"].Probability != 0.9 {
+		t.Errorf("probability = %v, want 0.9", results["red"].Probability)
+	}
+	withImages, withoutImages := scripted.requests[0], scripted.requests[1]
+	url := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("jpeg bytes"))
+	if len(withImages.content) != 3 {
+		t.Fatalf("content = %+v, want two images and the text", withImages.content)
+	}
+	for _, p := range withImages.content[:2] {
+		if p.Type != frames.ContentPartImageURL || p.ImageURL != url {
+			t.Errorf("image part = %+v, want %s", p, url)
+		}
+	}
+	if p := withImages.content[2]; p.Type != frames.ContentPartText || !strings.Contains(p.Text, "A camera frame.") {
+		t.Errorf("text part = %+v", p)
+	}
+	if withoutImages.content != nil || !strings.Contains(withoutImages.message, "No frame.") {
+		t.Errorf("without images: content = %+v, text = %q, want plain text", withoutImages.content, withoutImages.message)
 	}
 }

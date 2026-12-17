@@ -5,10 +5,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // Questions and answers between the classifier types and the question and
@@ -167,29 +167,20 @@ func scoreFromWire(q classifier.ScoreQuestion, answer map[string]any) (classifie
 }
 
 // text is a value as text for Zoom: a string as is, structured data as JSON
-// indented by two spaces, with everything outside ASCII escaped.
+// indented by two spaces, with everything outside printable ASCII escaped, as
+// Python's json.dumps(value, indent=2) writes it.
 func text(value any) (string, error) {
 	if s, ok := value.(string); ok {
 		return s, nil
 	}
-	indented, err := ordered.Indent(value)
-	if err != nil {
-		return "", fmt.Errorf("%w: cannot write %T as JSON: %w", classifier.ErrClassifier, value, err)
-	}
-	var b strings.Builder
-	for _, r := range indented {
-		switch {
-		case r < utf8.RuneSelf:
-			b.WriteRune(r)
-		case r > 0xffff:
-			// Outside the basic plane: escaped as two UTF-16 code units.
-			r -= 0x10000
-			fmt.Fprintf(&b, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
-		default:
-			fmt.Fprintf(&b, `\u%04x`, r)
+	raw, err := ordered.Marshal(value)
+	if err == nil {
+		var s string
+		if s, err = pytext.DumpsIndentASCII(raw, 2); err == nil {
+			return s, nil
 		}
 	}
-	return b.String(), nil
+	return "", fmt.Errorf("%w: cannot write %T as JSON: %w", classifier.ErrClassifier, value, err)
 }
 
 // number reads the number Zoom wrote under key, or an error if it wrote none.

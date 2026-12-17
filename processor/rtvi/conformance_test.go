@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
 	"reflect"
 	"runtime"
@@ -47,7 +48,6 @@ import (
 //nolint:gochecknoglobals // fixed tables, read only
 var (
 	unimplementedServerMessages = map[string]string{
-		"system-log":        "the server does not forward its log to the client",
 		"llm-function-call": "deprecated in favor of llm-function-call-in-progress, which the server sends",
 		"ui-command":        "the server has no UI worker to drive the client's UI",
 		"ui-job-group":      "the server has no UI worker to report job groups",
@@ -57,9 +57,7 @@ var (
 		"ui-snapshot":         "the server has no UI worker to take the client's UI snapshots",
 		"ui-cancel-job-group": "the server has no UI worker whose job groups a client cancels",
 	}
-	unimplementedSettings = map[string]string{
-		"system_logs_enabled": "the server does not send system-log",
-	}
+	unimplementedSettings = map[string]string{}
 )
 
 // lenient is what the server accepts although the document forbids it, and
@@ -87,6 +85,10 @@ func onUnlessOff(p *bool) bool { return p == nil || *p }
 //
 //nolint:gochecknoglobals,staticcheck // fixed table, read only; the deprecated setting is still honored
 var observerSwitches = map[string]observerSwitch{
+	"system_logs_enabled": {
+		func(p *rtvi.ObserverParams, on bool) { p.SystemLogsEnabled = on },
+		func(p rtvi.ObserverParams) bool { return p.SystemLogsEnabled },
+	},
 	"metrics_enabled": {
 		func(p *rtvi.ObserverParams, on bool) { p.MetricsEnabled = &on },
 		func(p rtvi.ObserverParams) bool { return onUnlessOff(p.MetricsEnabled) },
@@ -717,6 +719,7 @@ func runSession(t *testing.T, clientVersion string, params rtvi.ObserverParams) 
 		map[string]any{"version": clientVersion, "about": map[string]any{"library": "conformance-test"}}, "ready")
 	s.waitFor(rtvi.TypeBotReady)
 	s.receive("not-a-message-type", nil, "unknown")
+	slog.Info("a line of the server's log")
 	s.push(frames.NewErrorFrame("The LLM service failed"))
 	if err := s.proc.SendServerMessage(ctx, map[string]any{"event": "order-updated"}); err != nil {
 		t.Fatal(err)

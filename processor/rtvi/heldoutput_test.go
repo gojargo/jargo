@@ -67,6 +67,27 @@ func TestAnInterruptionDropsQueuedTextWhoseSpeechItCutOff(t *testing.T) {
 	})
 }
 
+// TestATranscriptSpokenWithoutATTSServiceWaitsForTheBotToSpeak checks text
+// spoken without a TTS service in the pipeline, as a speech-to-speech model
+// speaks it, is held until the bot speaks, and dropped when an interruption
+// cut off its speech before it started.
+func TestATranscriptSpokenWithoutATTSServiceWaitsForTheBotToSpeak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		msgs := outputHarness(t, rtvi.DefaultObserverParams(), "",
+			frames.NewTTSTextFrame("Let me check.", frames.TextTypeSentence), frames.NewInterruptionFrame(),
+			frames.NewTTSTextFrame("Here it is.", frames.TextTypeSentence), speaking())
+
+		if got := sentTexts(msgs); !slices.Equal(got, []string{"Here it is."}) {
+			t.Fatalf("sent %q, want only the text after the interruption", got)
+		}
+		started := slices.IndexFunc(msgs, func(m rtvi.Message) bool { return m.Type == rtvi.TypeBotStartedSpeaking })
+		output := slices.IndexFunc(msgs, func(m rtvi.Message) bool { return m.Type == rtvi.TypeBotOutput })
+		if started < 0 || output < started {
+			t.Errorf("bot-output at %d, bot-started-speaking at %d: want the text held until the bot spoke", output, started)
+		}
+	})
+}
+
 // TestAnInterruptionKeepsQueuedTextWhoseSpeechItCannotCutOff checks text for
 // uninterruptible speech, whose audio still plays, is kept.
 func TestAnInterruptionKeepsQueuedTextWhoseSpeechItCannotCutOff(t *testing.T) {

@@ -265,6 +265,25 @@ func TestNonRTVIMessageIsIgnored(t *testing.T) {
 	})
 }
 
+// TestAMessageThatIsNotAnObjectIsIgnored checks a client can send any JSON
+// value, but only an object can be an RTVI message: anything else draws no
+// answer.
+func TestAMessageThatIsNotAnObjectIsIgnored(t *testing.T) {
+	for _, raw := range []string{`["hello"]`, `"hello"`, `1`, `null`} {
+		t.Run(raw, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				c.sendRaw(raw)
+				select {
+				case msg := <-c.out:
+					t.Errorf("%s drew a %s", raw, msg.Type)
+				case <-time.After(500 * time.Millisecond):
+				}
+			})
+		})
+	}
+}
+
 // TestDisconnectBotEndsTheWorker checks the client can hang up: the pipeline is
 // ended gracefully, so what is in flight finishes rather than being cut.
 func TestDisconnectBotEndsTheWorker(t *testing.T) {
@@ -279,10 +298,11 @@ func TestDisconnectBotEndsTheWorker(t *testing.T) {
 	})
 }
 
-// TestFunctionCallResultReachesTheConversation checks a tool the client ran on
-// the bot's behalf lands as an ordinary result frame, so the aggregator fills in
-// the placeholder the call left exactly as it would for a result produced here.
-func TestFunctionCallResultReachesTheConversation(t *testing.T) {
+// TestFunctionCallResultPushesAClientFunctionCallResultFrame checks a tool the
+// client ran on the bot's behalf goes to the LLM service as the client's
+// answer, which the service accepts only for a client function call it is
+// waiting on.
+func TestFunctionCallResultPushesAClientFunctionCallResultFrame(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newClient(t)
 		c.send(t, rtvi.Message{
@@ -295,12 +315,9 @@ func TestFunctionCallResultReachesTheConversation(t *testing.T) {
 			},
 		})
 
-		got := await[*frames.FunctionCallResultFrame](t, c)
-		if got.ToolCallID != "call-1" || got.FunctionName != "get_location" {
-			t.Fatalf("result = call %q tool %q, want call-1 / get_location", got.ToolCallID, got.FunctionName)
-		}
-		if string(got.Arguments) != `{"precision":"city"}` {
-			t.Errorf("args = %s, want the arguments the call was made with", got.Arguments)
+		got := await[*frames.ClientFunctionCallResultFrame](t, c)
+		if got.ToolCallID != "call-1" {
+			t.Fatalf("result = call %q, want call-1", got.ToolCallID)
 		}
 		if got.Result != `{"city":"Lyon"}` {
 			t.Errorf("result = %q, want the object's JSON text", got.Result)
@@ -320,7 +337,7 @@ func TestFunctionCallResultUnwrapsAStringResult(t *testing.T) {
 				Arguments: json.RawMessage(`{}`), Result: json.RawMessage(`"bonjour"`),
 			},
 		})
-		if got := await[*frames.FunctionCallResultFrame](t, c); got.Result != "bonjour" {
+		if got := await[*frames.ClientFunctionCallResultFrame](t, c); got.Result != "bonjour" {
 			t.Errorf("result = %q, want the string unquoted", got.Result)
 		}
 	})

@@ -96,12 +96,30 @@ const (
 )
 
 // Message is the RTVI message envelope. Outgoing event messages omit id; bot-ready
-// and responses echo the request id.
+// and responses echo the request id, an empty one included.
 type Message struct {
 	Label string `json:"label"`
 	Type  string `json:"type"`
 	ID    string `json:"id,omitempty"`
 	Data  any    `json:"data,omitempty"`
+}
+
+// MarshalJSON implements json.Marshaler. An answer to a client request
+// (bot-ready, server-response, error-response) always carries its id, as the
+// protocol requires, even when the client's id was empty.
+func (m Message) MarshalJSON() ([]byte, error) {
+	type plain Message
+	switch m.Type {
+	case TypeBotReady, TypeServerResponse, TypeErrorResponse:
+		return json.Marshal(struct {
+			Label string `json:"label"`
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Data  any    `json:"data,omitempty"`
+		}{m.Label, m.Type, m.ID, m.Data})
+	default:
+		return json.Marshal(plain(m))
+	}
 }
 
 // newMessage builds a Message with the RTVI label.
@@ -217,7 +235,8 @@ type SendFileOptions struct {
 // FileSource is where a sent file's content is: its base64 bytes, or a URL.
 // Exactly one of Bytes and URL is set.
 type FileSource struct {
-	// Type is "bytes" or "url".
+	// Type is "bytes" or "url"; absent, it is the one the field given implies.
+	// Any other type makes the message invalid.
 	Type string `json:"type,omitempty"`
 	// Bytes is the file's content, base64-encoded.
 	Bytes *string `json:"bytes,omitempty"`
@@ -287,6 +306,11 @@ func ParseSendFileData(raw json.RawMessage) (SendFileData, error) {
 	if d.File.Source.Bytes == nil && d.File.Source.URL == nil {
 		return SendFileData{}, errNoFileSource
 	}
+	switch d.File.Source.Type {
+	case "", "bytes", "url":
+	default:
+		return SendFileData{}, errFileSourceType
+	}
 	return d, nil
 }
 
@@ -296,6 +320,8 @@ var (
 	errNoFile                  = errors.New("file: field required")
 	errNoFileFormat            = errors.New("file.format: field required")
 	errNoFileSource            = errors.New("file.source: bytes or url required")
+	errFileSourceType          = errors.New("file.source.type: input should be 'bytes' or 'url'")
+	errNoBase64                = errors.New("image data URL has no base64 content")
 	errNoButtons               = errors.New("buttons: at least one key required")
 	errBadButton               = errors.New("buttons: a key is one of 0-9, * and #")
 	errArgumentsNotObject      = errors.New("arguments: must be an object")
@@ -423,8 +449,9 @@ func parseAboutClientData(raw json.RawMessage) (AboutClientData, error) {
 // BotReadyData is the payload of a bot-ready message: the protocol version the
 // session settled on, what the bot is, and what it does.
 type BotReadyData struct {
-	Version string           `json:"version"`
-	About   *AboutClientData `json:"about,omitempty"`
+	Version string `json:"version"`
+	// About describes the bot, with whatever keys the bot cares to send.
+	About map[string]any `json:"about,omitempty"`
 	// Capabilities is what the bot does in this session (media sent and
 	// received, metrics), so the client can show only the UI that applies. A
 	// field the bot cannot determine is left out. Added in protocol 2.2.0.
@@ -432,16 +459,16 @@ type BotReadyData struct {
 }
 
 // BotReady builds a bot-ready message in reply to the client-ready with id,
-// declaring version and describing the bot with about. A nil about describes
-// this library.
-func BotReady(id, version string, about *AboutClientData) Message {
+// declaring version and describing the bot with about. An empty about
+// describes this library and its version.
+func BotReady(id, version string, about map[string]any) Message {
 	return botReady(id, version, about, nil)
 }
 
 // botReady is BotReady also saying what the bot does, when caps is set.
-func botReady(id, version string, about *AboutClientData, caps *capabilities.BotCapabilities) Message {
-	if about == nil {
-		about = &AboutClientData{Library: LibraryName, LibraryVersion: LibraryVersion()}
+func botReady(id, version string, about map[string]any, caps *capabilities.BotCapabilities) Message {
+	if len(about) == 0 {
+		about = map[string]any{"library": LibraryName, "library_version": LibraryVersion()}
 	}
 	return newMessage(TypeBotReady, id, BotReadyData{Version: version, About: about, Capabilities: caps})
 }
@@ -976,8 +1003,9 @@ type UserInputData struct {
 	// is nil, and left out, unless the transport knows the sender, such as
 	// LiveKit.
 	UserID *string `json:"user_id,omitempty"`
-	// MsgID is, for chat, the id of the client's send-text message.
-	MsgID string `json:"msg_id,omitempty"`
+	// MsgID is, for chat, the id of the client's send-text message, an empty
+	// one included. It is nil, and left out, for anything else.
+	MsgID *string `json:"msg_id,omitempty"`
 	// Perception is, for a transcription, how the user said it, when it comes
 	// with a reading. Part of expressive conversation (alpha).
 	Perception []UserPerceptionSignal `json:"perception,omitempty"`

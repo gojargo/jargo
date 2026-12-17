@@ -40,6 +40,40 @@ func TestBotReadyJSON(t *testing.T) {
 	})
 }
 
+func TestAnswersCarryAnEmptyID(t *testing.T) {
+	for _, m := range []rtvi.Message{
+		rtvi.BotReady("", rtvi.ProtocolVersion, nil),
+		rtvi.ServerResponse("", "set-theme", nil),
+		rtvi.ErrorResponse("", "Unsupported type x"),
+	} {
+		raw, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := got["id"]; !ok || id != "" {
+			t.Errorf("%s = %s, want \"id\": \"\"", m.Type, raw)
+		}
+	}
+}
+
+func TestEventsCarryNoID(t *testing.T) {
+	raw, err := json.Marshal(rtvi.BotLLMText("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got["id"]; ok {
+		t.Errorf("bot-llm-text = %s carries an id", raw)
+	}
+}
+
 func TestUserTranscriptionJSON(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		raw, _ := json.Marshal(rtvi.UserTranscription("hello", "user-1", "ts", true))
