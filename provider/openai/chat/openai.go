@@ -412,7 +412,7 @@ func (a *Adapter) LLMInvocationParams(
 	}
 	instruction := a.ResolveSystemInstruction(initial, opts.SystemInstruction, false)
 
-	out := make([]Message, 0, len(converted)+2)
+	var out []Message
 	if instruction != "" {
 		out = append(out, Message{Role: RoleSystem, Content: instruction})
 	}
