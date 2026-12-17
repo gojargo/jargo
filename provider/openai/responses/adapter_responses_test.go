@@ -373,3 +373,26 @@ func TestToProviderToolsFormat(t *testing.T) {
 		t.Errorf("tool name = %v, want it at the top level", m["name"])
 	}
 }
+
+// TestToProviderToolsFormatShape checks the whole function tool the Responses
+// API is sent: its parameters the object schema of its properties and required
+// parameters, and strict left to the API's default.
+func TestToProviderToolsFormatShape(t *testing.T) {
+	t.Parallel()
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
+		Name:        "get_weather",
+		Description: "Get the weather in a given location",
+		Parameters: json.RawMessage(`{"type":"object","properties":{"location":{"type":"string"}},` +
+			`"required":["location"]}`),
+	}}})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"type":"function","name":"get_weather",` +
+		`"parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]},` +
+		`"strict":null,"description":"Get the weather in a given location"}]`
+	if string(raw) != want {
+		t.Errorf("tools = %s, want %s", raw, want)
+	}
+}

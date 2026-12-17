@@ -313,23 +313,55 @@ func TestToolCallEmptyArgsDefaults(t *testing.T) {
 	}
 }
 
+// weatherTool is the tool the tool format tests advertise.
+func weatherTool() frames.Tool {
+	return frames.Tool{
+		Name:        "get_weather",
+		Description: "Get the weather in a given location",
+		Parameters: json.RawMessage(`{"type":"object","properties":{` +
+			`"location":{"type":"string","description":"The city, e.g. San Francisco"},` +
+			`"format":{"type":"string","enum":["celsius","fahrenheit"],"description":"The temperature unit to use."}},` +
+			`"required":["location","format"]}`),
+	}
+}
+
 // TestToProviderToolsFormat checks an advertised tool reaches the request as an
-// OpenAI function tool with its schema passed through untouched.
+// OpenAI function tool, its parameters the object schema of its properties and
+// required parameters.
 func TestToProviderToolsFormat(t *testing.T) {
 	t.Parallel()
-	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{{
-		Name:        "get_weather",
-		Description: "Look up the weather",
-		Parameters:  json.RawMessage(`{"type":"object"}`),
-	}}})
-	if len(out) != 1 {
-		t.Fatalf("want 1 tool, got %d", len(out))
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{weatherTool()}})
+	raw, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
 	}
-	if out[0].Type != toolTypeFunction || out[0].Function.Name != "get_weather" {
-		t.Errorf("tool shape wrong: %+v", out[0])
+	want := `[{"type":"function","function":{"name":"get_weather","description":"Get the weather in a given location",` +
+		`"parameters":{"type":"object","properties":{` +
+		`"location":{"type":"string","description":"The city, e.g. San Francisco"},` +
+		`"format":{"type":"string","enum":["celsius","fahrenheit"],"description":"The temperature unit to use."}},` +
+		`"required":["location","format"]}}}]`
+	if string(raw) != want {
+		t.Errorf("tools = %s, want %s", raw, want)
 	}
-	if string(out[0].Function.Parameters) != `{"type":"object"}` {
-		t.Errorf("parameters not passed through: %s", out[0].Function.Parameters)
+}
+
+// TestToolWithoutParametersStillDescribesAnObject checks a tool written with no
+// parameters, or with only some of the schema, is advertised with the whole
+// default shape, and that what else its schema carries is not sent.
+func TestToolWithoutParametersStillDescribesAnObject(t *testing.T) {
+	t.Parallel()
+	out := (&Adapter{}).ToProviderToolsFormat(frames.ToolsSchema{Standard: []frames.Tool{
+		{Name: "now"},
+		{Name: "add", Parameters: json.RawMessage(`{"type":"object","additionalProperties":false}`)},
+	}})
+	for _, tool := range out {
+		if got := string(tool.Function.Parameters); got != `{"type":"object","properties":{},"required":[]}` {
+			t.Errorf("%s parameters = %s, want the empty object schema", tool.Function.Name, got)
+		}
+	}
+	raw, _ := json.Marshal(out[0])
+	if !strings.Contains(string(raw), `"description":""`) {
+		t.Errorf("tool = %s, want its description sent even when empty", raw)
 	}
 }
 

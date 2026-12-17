@@ -178,29 +178,14 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []map[string]an
 // functionFormat renders a tool as a Realtime function: its name, description,
 // and the object schema of its parameters.
 func functionFormat(t frames.Tool) map[string]any {
-	var params struct {
-		Properties map[string]any `json:"properties"`
-		Required   []string       `json:"required"`
-	}
-	if len(t.Parameters) > 0 {
-		if err := json.Unmarshal(t.Parameters, &params); err != nil {
-			slog.Error("a tool's parameters are not a JSON object schema", "tool", t.Name, "err", err)
-		}
-	}
-	if params.Properties == nil {
-		params.Properties = map[string]any{}
-	}
-	if params.Required == nil {
-		params.Required = []string{}
-	}
 	return map[string]any{
 		"type":        toolTypeFunction,
 		"name":        t.Name,
 		"description": t.Description,
 		"parameters": map[string]any{
 			"type":       "object",
-			"properties": params.Properties,
-			"required":   params.Required,
+			"properties": t.Properties(),
+			"required":   t.Required(),
 		},
 	}
 }

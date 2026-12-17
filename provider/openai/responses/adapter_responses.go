@@ -242,10 +242,13 @@ const LLMSpecificID = "openai_responses"
 // implements itself, which this schema has no place for, is carried whole in
 // Raw.
 type Tool struct {
-	Type        string          `json:"type"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Type       string          `json:"type"`
+	Name       string          `json:"name"`
+	Parameters json.RawMessage `json:"parameters"`
+	// Strict is whether the API holds the call's arguments to the parameters
+	// schema. Nil, sent as null, leaves the API's default.
+	Strict      *bool  `json:"strict"`
+	Description string `json:"description"`
 	// Raw is the tool exactly as the provider takes it, and replaces the modeled
 	// fields entirely when set. It is how a provider-native tool (a hosted search
 	// tool, say, which the model runs itself rather than calling back for) is
@@ -425,7 +428,7 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []Tool {
 			Type:        toolTypeFunction,
 			Name:        t.Name,
 			Description: t.Description,
-			Parameters:  t.Parameters,
+			Parameters:  t.DefaultParameters(),
 		})
 	}
 	custom, err := adapter.CustomToolsFor[Tool](schema, frames.AdapterTypeOpenAI)

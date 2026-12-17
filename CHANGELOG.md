@@ -444,6 +444,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `SystemInstruction` and supplementary guidance in context developer
   messages. The OpenAI chat and Responses adapters also report the conflict
   for a context that opens with a system message.
+- **Breaking:** the OpenAI chat and Responses adapters advertise a standard
+  tool's parameters in the default function shape,
+  `{"type": "object", "properties": ..., "required": [...]}`, read from the
+  tool's `Parameters` schema: other top-level schema keys are no longer sent,
+  and a tool with no parameters is sent with an empty object schema rather
+  than none. The description is always sent. A Responses function tool also
+  carries `"strict": null` (`responses.Tool.Strict`). `frames.Tool` gains
+  `DefaultParameters`, `Properties` and `Required`.
 
 ### Fixed
 

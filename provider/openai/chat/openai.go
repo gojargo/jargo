@@ -338,7 +338,7 @@ func (t *Tool) UnmarshalJSON(data []byte) error {
 // Function describes the tool a model may call.
 type Function struct {
 	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
+	Description string          `json:"description"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
@@ -511,7 +511,7 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []Tool {
 			Function: Function{
 				Name:        t.Name,
 				Description: t.Description,
-				Parameters:  t.Parameters,
+				Parameters:  t.DefaultParameters(),
 			},
 		})
 	}
