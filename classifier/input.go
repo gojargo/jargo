@@ -1,7 +1,6 @@
 package classifier
 
 import (
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/imageenc"
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // ErrInvalidInput reports an input that cannot be built as given: an image
@@ -141,11 +141,15 @@ func FileFromFrame(frame frames.FileRawData) (File, error) {
 	}
 	encoded := frame.File
 	if strings.HasPrefix(encoded, "data:") {
-		if _, after, ok := strings.Cut(encoded, ","); ok {
-			encoded = after
+		_, after, ok := strings.Cut(encoded, ",")
+		if !ok {
+			return File{}, fmt.Errorf("%w: File data URL has no data", ErrInvalidInput)
 		}
+		encoded = after
 	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	// Decoded leniently, as base64.b64decode does: bytes outside the alphabet,
+	// such as spaces and line breaks, are skipped.
+	data, err := pytext.B64Decode(encoded)
 	if err != nil {
 		return File{}, fmt.Errorf("%w: File data is not base64: %w", ErrInvalidInput, err)
 	}

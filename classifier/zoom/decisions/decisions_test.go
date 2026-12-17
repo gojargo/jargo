@@ -878,6 +878,17 @@ func TestStructuredTextEscapesWhatIsOutsideASCII(t *testing.T) {
 	}
 }
 
+// DEL is outside printable ASCII too, as json.dumps escapes it.
+func TestStructuredTextEscapesDEL(t *testing.T) {
+	got, err := text([]any{"a\x7fb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "[\n  \"a\\u007fb\"\n]"; got != want {
+		t.Fatalf("text = %s\nwant %s", got, want)
+	}
+}
+
 func TestAPredicateAnswerIsAYesNoResult(t *testing.T) {
 	got, err := resultFromWire("agreed", classifier.YesNoQuestion{Instructions: "?"},
 		answerOf(t, `{"type": "predicate", "name": "agreed", "probability": 0.8}`))

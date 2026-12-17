@@ -220,3 +220,56 @@ func TestParseInt(t *testing.T) {
 		}
 	}
 }
+
+// DumpsIndentASCII writes what json.dumps(value, indent=2) writes; the cases
+// are Python's own output.
+func TestDumpsIndentASCIIFollowsPython(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`{"name": "Zo\u00eb", "n": 1, "f": 1.5, "small": 1e-07, ` +
+			`"list": [1, 2, {"a": []}], "empty": {}, "none": null, "t": true}`, `{
+  "name": "Zo\u00eb",
+  "n": 1,
+  "f": 1.5,
+  "small": 1e-07,
+  "list": [
+    1,
+    2,
+    {
+      "a": []
+    }
+  ],
+  "empty": {},
+  "none": null,
+  "t": true
+}`},
+		{`[]`, `[]`},
+		{`{}`, `{}`},
+		{`[{"x": "\ud83d\ude00"}, "\u007f", "tab\t"]`, `[
+  {
+    "x": "\ud83d\ude00"
+  },
+  "\u007f",
+  "tab\t"
+]`},
+		{`{"nested": {"deep": {"k": [1.0, 2.25]}}}`, `{
+  "nested": {
+    "deep": {
+      "k": [
+        1.0,
+        2.25
+      ]
+    }
+  }
+}`},
+		{`"plain"`, `"plain"`},
+		{`3`, `3`},
+	} {
+		got, err := pytext.DumpsIndentASCII([]byte(tc.in), 2)
+		if err != nil {
+			t.Fatalf("DumpsIndentASCII(%s): %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("DumpsIndentASCII(%s) =\n%s\nwant\n%s", tc.in, got, tc.want)
+		}
+	}
+}

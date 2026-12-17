@@ -20,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/classifier"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ordered"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/internal/validate"
 	llmservice "github.com/gojargo/jargo/service/llm"
 )
@@ -396,12 +397,19 @@ func result(question classifier.Question, answer map[string]any) (classifier.Res
 	}
 }
 
-// text writes a value for the LLM: a string as is, structured data as JSON.
+// text writes a value for the LLM: a string as is, structured data as JSON
+// indented by two spaces, with everything outside ASCII escaped, as Python's
+// json.dumps(value, indent=2) writes it. A map is written with its keys
+// sorted, as Go encodes one; a struct or an ordered value keeps its order.
 func text(value any) (string, error) {
 	if s, ok := value.(string); ok {
 		return s, nil
 	}
-	return ordered.Indent(value)
+	raw, err := ordered.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return pytext.DumpsIndentASCII(raw, 2)
 }
 
 // unit reads the number the LLM wrote under key, kept between 0 and 1.

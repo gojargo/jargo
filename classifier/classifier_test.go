@@ -268,6 +268,29 @@ func TestAFileFromAFrameOfBytesDecodesItsDataURL(t *testing.T) {
 	}
 }
 
+// The data is decoded as base64.b64decode decodes it: a space or a line break
+// in it is skipped.
+func TestAFileFromAFrameDecodesWrappedBase64(t *testing.T) {
+	file, err := classifier.FileFromFrame(frames.FileRawData{
+		File: "data:application/pdf;base64,JVBERi0x LjQ=", Type: frames.FileSourceBytes, Format: "application/pdf",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(file.Data) != "%PDF-1.4" {
+		t.Errorf("data = %q, want %%PDF-1.4", file.Data)
+	}
+}
+
+func TestAFileFromAFrameRefusesADataURLWithoutData(t *testing.T) {
+	_, err := classifier.FileFromFrame(frames.FileRawData{
+		File: "data:application/pdf;base64", Type: frames.FileSourceBytes, Format: "application/pdf",
+	})
+	if !errors.Is(err, classifier.ErrInvalidInput) {
+		t.Errorf("err = %v, want ErrInvalidInput", err)
+	}
+}
+
 func TestAFileFromAFrameOfAURLKeepsTheURL(t *testing.T) {
 	file, err := classifier.FileFromFrame(frames.FileRawData{
 		File: "https://example.com/invoice.pdf", Type: frames.FileSourceURL, Format: "application/pdf",

@@ -292,11 +292,30 @@ func DumpsASCII(raw []byte) (string, error) {
 	return dumps(raw, true)
 }
 
+// DumpsIndentASCII rewrites a JSON document as Python's
+// json.dumps(json.loads(raw), indent=indent) writes it: as DumpsASCII does,
+// with each item of a non-empty object or array on a line of its own,
+// indented by indent spaces a level, and "," after an item rather than ", ".
+func DumpsIndentASCII(raw []byte, indent int) (string, error) {
+	return dumpsWith(raw, dumpStyle{ascii: true, indent: strings.Repeat(" ", indent), pretty: true})
+}
+
+// dumpStyle is how json.dumps is called: ensure_ascii, and indent when pretty.
+type dumpStyle struct {
+	ascii  bool
+	pretty bool
+	indent string
+}
+
 func dumps(raw []byte, ascii bool) (string, error) {
+	return dumpsWith(raw, dumpStyle{ascii: ascii})
+}
+
+func dumpsWith(raw []byte, style dumpStyle) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var b strings.Builder
-	if err := dumpValue(&b, dec, ascii); err != nil {
+	if err := dumpValue(&b, dec, style, 0); err != nil {
 		return "", err
 	}
 	if _, err := dec.Token(); err == nil {
@@ -305,16 +324,16 @@ func dumps(raw []byte, ascii bool) (string, error) {
 	return b.String(), nil
 }
 
-func dumpValue(b *strings.Builder, dec *json.Decoder, ascii bool) error {
+func dumpValue(b *strings.Builder, dec *json.Decoder, style dumpStyle, level int) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
 	}
 	switch t := tok.(type) {
 	case json.Delim:
-		return dumpContainer(b, dec, t, ascii)
+		return dumpContainer(b, dec, t, style, level)
 	case string:
-		b.WriteString(dumpString(t, ascii))
+		b.WriteString(dumpString(t, style.ascii))
 	case json.Number:
 		if strings.ContainsAny(t.String(), ".eE") {
 			f, err := t.Float64()
@@ -333,15 +352,27 @@ func dumpValue(b *strings.Builder, dec *json.Decoder, ascii bool) error {
 	return nil
 }
 
-// dumpContainer writes the object or array that open starts.
-func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim, ascii bool) error {
+// dumpContainer writes the object or array that open starts, at level deep.
+// Indented, an empty one is written as "{}" or "[]", as json.dumps writes it.
+func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim, style dumpStyle, level int) error {
 	closing := json.Delim('}')
 	if open == '[' {
 		closing = ']'
 	}
 	b.WriteRune(rune(open))
-	for i := 0; dec.More(); i++ {
-		if i > 0 {
+	newline := func(level int) {
+		b.WriteByte('\n')
+		b.WriteString(strings.Repeat(style.indent, level))
+	}
+	i := 0
+	for ; dec.More(); i++ {
+		switch {
+		case style.pretty && i > 0:
+			b.WriteByte(',')
+			newline(level + 1)
+		case style.pretty:
+			newline(level + 1)
+		case i > 0:
 			b.WriteString(", ")
 		}
 		if open == '{' {
@@ -349,15 +380,18 @@ func dumpContainer(b *strings.Builder, dec *json.Decoder, open json.Delim, ascii
 			if err != nil {
 				return err
 			}
-			b.WriteString(dumpString(key.(string), ascii)) //nolint:forcetypeassert // an object key is always a string
+			b.WriteString(dumpString(key.(string), style.ascii)) //nolint:forcetypeassert // an object key is always a string
 			b.WriteString(": ")
 		}
-		if err := dumpValue(b, dec, ascii); err != nil {
+		if err := dumpValue(b, dec, style, level+1); err != nil {
 			return err
 		}
 	}
 	if _, err := dec.Token(); err != nil {
 		return err
+	}
+	if style.pretty && i > 0 {
+		newline(level)
 	}
 	b.WriteRune(rune(closing))
 	return nil

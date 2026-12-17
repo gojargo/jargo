@@ -200,6 +200,23 @@ func TestSeveralQuestionsGoInOneCall(t *testing.T) {
 	}
 }
 
+// Structured state is written as json.dumps(state, indent=2) writes it,
+// everything outside ASCII escaped.
+func TestStructuredStateIsWrittenWithASCIIEscapes(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"which": {"choice": "a"}}`)
+	_, err := c.Choice(t.Context(), map[string]any{"user": "Zoë", "turns": []any{}},
+		choice("which", classifier.ChoiceQuestion{
+			Instructions: "which?",
+			Options:      []classifier.Option{{Name: "a"}, {Name: "b"}},
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "{\n  \"turns\": [],\n  \"user\": \"Zo\\u00eb\"\n}"; !strings.Contains(scripted.requests[0].message, want) {
+		t.Errorf("message =\n%s\nwant it to hold\n%s", scripted.requests[0].message, want)
+	}
+}
+
 func TestTheQuestionIsRenderedWithItsOptionsAndTheReplyShape(t *testing.T) {
 	c, scripted := newClassifier(t, llmclassifier.Config{}, `{"which": {"choice": "a"}}`)
 	_, err := c.Choice(t.Context(), map[string]any{"assistant": "Where to?", "user": "japan"},

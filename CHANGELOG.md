@@ -468,6 +468,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The LLM and Zoom Decisions classifiers write structured state, instructions
+  and option meanings into their requests as Python's
+  `json.dumps(value, indent=2)` writes them: everything outside printable
+  ASCII escaped (DEL included, which Zoom sent raw, and any non-ASCII
+  character, which the LLM classifier sent raw), floats in their Python form
+  (`1e-07`) and empty containers as `[]` and `{}`. Google Decisions writes
+  numbers the same way.
+- `classifier.FileFromFrame` decodes base64 leniently, skipping spaces and
+  line breaks, and refuses a data URL with no data, where it decoded the
+  whole string.
 - An RTVI observer keeps the processors it ignores in a set of its own, so
   `AddIgnoredSource` and `RemoveIgnoredSource` no longer change the
   caller's `ObserverParams.IgnoredSources` or another observer built from
