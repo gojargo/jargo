@@ -3,6 +3,9 @@ package rtvi
 import (
 	"testing"
 	"testing/synctest"
+
+	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 )
 
 // A runtime reconfiguration changes the observer it reaches, not the params
@@ -30,4 +33,32 @@ func TestConfigLeavesTheCallersParamsAlone(t *testing.T) {
 			t.Errorf("a later observer's params = %+v, want the caller's settings", next.params)
 		}
 	})
+}
+
+// Each observer keeps its ignored sources to itself: changing one observer's
+// leaves the caller's params and every other observer built from them alone.
+func TestIgnoredSourcesAreTheObserversOwn(t *testing.T) {
+	a, b := processor.NewIdentityFilter("A"), processor.NewIdentityFilter("B")
+	params := DefaultObserverParams()
+	params.IgnoredSources = []processor.Processor{a, b}
+	first, second := NewObserverWithParams(nil, params), NewObserverWithParams(nil, params)
+
+	first.RemoveIgnoredSource(a)
+	first.AddIgnoredSource(processor.NewIdentityFilter("C"))
+
+	if first.ignores(a) {
+		t.Error("the observer still ignores the source it stopped ignoring")
+	}
+	if !second.ignores(a) || !second.ignores(b) {
+		t.Error("another observer's change reached this one")
+	}
+	if len(params.IgnoredSources) != 2 || params.IgnoredSources[0] != a || params.IgnoredSources[1] != b {
+		t.Errorf("params.IgnoredSources = %v, want the caller's list untouched", params.IgnoredSources)
+	}
+}
+
+// An observer with nothing to send through sends nothing, rather than failing.
+func TestAnObserverWithoutASinkSendsNothing(t *testing.T) {
+	o := NewObserver(nil)
+	o.OnPushFrame(processor.FramePushed{Frame: frames.NewBotStartedSpeakingFrame(), FirstPush: true})
 }

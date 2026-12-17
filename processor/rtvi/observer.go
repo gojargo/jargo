@@ -49,6 +49,10 @@ type Observer struct {
 	// pipeline is running.
 	paramsMu sync.Mutex
 	params   ObserverParams
+	// ignoredSources are the processors whose frames the observer passes over:
+	// a set of its own, started from params.IgnoredSources, so adding or
+	// removing one changes this observer alone.
+	ignoredSources map[processor.Processor]struct{}
 
 	// transformMu guards the rewrites below, which can be registered and
 	// removed while the pipeline runs.
@@ -303,8 +307,12 @@ func NewObserver(sink *Processor) *Observer {
 // what params allows.
 func NewObserverWithParams(sink *Processor, params ObserverParams) *Observer {
 	o := &Observer{
-		sink:   sink,
-		params: params,
+		sink:           sink,
+		params:         params,
+		ignoredSources: make(map[processor.Processor]struct{}, len(params.IgnoredSources)),
+	}
+	for _, source := range params.IgnoredSources {
+		o.ignoredSources[source] = struct{}{}
 	}
 	for _, t := range params.BotOutputTransforms {
 		o.AddBotOutputTransformer(t)
@@ -441,7 +449,7 @@ func (o *Observer) OnPushFrame(data processor.FramePushed) {
 		return
 	}
 	for _, msg := range o.messagesFor(f) {
-		o.sink.Send(msg)
+		o.send(msg)
 	}
 }
 
@@ -457,7 +465,7 @@ func (o *Observer) handledAsPerceived(data processor.FramePushed) bool {
 	case *frames.TranscriptionFrame, *frames.InterimTranscriptionFrame:
 		if o.transcriptionRead(data.Frame, data) {
 			for _, msg := range o.messagesFor(data.Frame) {
-				o.sink.Send(msg)
+				o.send(msg)
 			}
 		}
 		return true
@@ -592,9 +600,7 @@ func (o *Observer) enabled(pick func(ObserverParams) *bool) bool {
 func (o *Observer) AddIgnoredSource(source processor.Processor) {
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	if !slices.Contains(o.params.IgnoredSources, source) {
-		o.params.IgnoredSources = append(o.params.IgnoredSources, source)
-	}
+	o.ignoredSources[source] = struct{}{}
 }
 
 // RemoveIgnoredSource undoes an AddIgnoredSource. Removing one that was never
@@ -602,8 +608,7 @@ func (o *Observer) AddIgnoredSource(source processor.Processor) {
 func (o *Observer) RemoveIgnoredSource(source processor.Processor) {
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	o.params.IgnoredSources = slices.DeleteFunc(o.params.IgnoredSources,
-		func(p processor.Processor) bool { return p == source })
+	delete(o.ignoredSources, source)
 }
 
 // ignores reports whether frames from source are passed over in silence.
@@ -613,7 +618,8 @@ func (o *Observer) ignores(source processor.Processor) bool {
 	}
 	o.paramsMu.Lock()
 	defer o.paramsMu.Unlock()
-	return slices.Contains(o.params.IgnoredSources, source)
+	_, ok := o.ignoredSources[source]
+	return ok
 }
 
 // vadUserSpeakingEnabled reports whether the raw VAD speaking signal is exposed.
@@ -862,6 +868,14 @@ func (p *Processor) sendContext() context.Context {
 		return p.baseCtx
 	}
 	return context.Background()
+}
+
+// send hands msg to the processor the observer sends through. An observer
+// built without one sends nothing.
+func (o *Observer) send(msg Message) {
+	if o.sink != nil {
+		o.sink.Send(msg)
+	}
 }
 
 var _ processor.Observer = (*Observer)(nil)

@@ -468,6 +468,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An RTVI observer keeps the processors it ignores in a set of its own, so
+  `AddIgnoredSource` and `RemoveIgnoredSource` no longer change the
+  caller's `ObserverParams.IgnoredSources` or another observer built from
+  the same params. An observer built without a processor to send through
+  sends nothing, where it panicked on its first message.
+- RTVI `user-llm-text` reports a user message made of content parts (a file
+  or an image with a question) by the text of its parts, and an empty user
+  message as empty text, where both were left unreported. A message carrying
+  tool results is not reported as the user's.
 - An RTVI client-ready whose version is missing or unreadable leaves the
   protocol version negotiated before in place, where it reset it to 0.0.0,
   and no longer logs a warning of its own beside the complaint sent to the

@@ -547,10 +547,22 @@ func lastUserText(convo *frames.LLMContext) (string, bool) {
 		return "", false
 	}
 	last := msgs[len(msgs)-1]
-	if last.Role != frames.RoleUser || last.Text == "" {
+	// A message carrying tool results is the tool's, not the user's, in the
+	// universal format.
+	if last.Role != frames.RoleUser || last.IsLLMSpecific() || len(last.ToolResults) > 0 {
 		return "", false
 	}
-	return last.Text, true
+	if last.Content == nil {
+		return last.Text, true
+	}
+	// Content parts are joined by their text, an empty text part included.
+	texts := make([]string, 0, len(last.Content))
+	for _, p := range last.Content {
+		if p.Type == frames.ContentPartText {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " "), true
 }
 
 // llmTextMessages maps the text the model streams: each token as it arrives,

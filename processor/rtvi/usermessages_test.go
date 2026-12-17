@@ -54,6 +54,49 @@ func TestUserLLMTextIgnoresAConversationNotEndingOnTheUser(t *testing.T) {
 	})
 }
 
+// A user message made of content parts, such as a file with a question about
+// it, is reported by the text of its parts.
+func TestUserLLMTextReportsTheTextOfContentParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("you are a bot")
+		convo.AddMessage(frames.CreateImageURLMessage(frames.RoleUser, "https://example.com/a.png", "What is in this image?"))
+
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), frames.NewLLMContextFrame(convo))
+
+		if got := textsOf(msgs, rtvi.TypeUserLLMText); len(got) != 1 || got[0] != "What is in this image?" {
+			t.Errorf("user-llm-text = %q, want the text part", got)
+		}
+	})
+}
+
+// An empty user message is still the user's message put to the model.
+func TestUserLLMTextReportsAnEmptyMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("you are a bot")
+		convo.AddUserMessage("")
+
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), frames.NewLLMContextFrame(convo))
+
+		if got := textsOf(msgs, rtvi.TypeUserLLMText); len(got) != 1 || got[0] != "" {
+			t.Errorf("user-llm-text = %q, want one empty text", got)
+		}
+	})
+}
+
+// Tool results are the tool's message, not the user's.
+func TestUserLLMTextIgnoresToolResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("you are a bot")
+		convo.AddMessage(frames.Message{Role: frames.RoleUser, ToolResults: []frames.ToolResult{{ID: "c1", Content: "sunny"}}})
+
+		msgs := observerHarness(t, rtvi.DefaultObserverParams(), frames.NewLLMContextFrame(convo))
+
+		if got := textsOf(msgs, rtvi.TypeUserLLMText); len(got) != 0 {
+			t.Errorf("user-llm-text = %q, want nothing for tool results", got)
+		}
+	})
+}
+
 func TestUserLLMCategoryCanBeTurnedOff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("you are a bot")
