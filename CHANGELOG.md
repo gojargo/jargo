@@ -458,6 +458,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- RTVI send-file decodes image bytes leniently, skipping line breaks and
+  spaces, and answers an image data URL with no base64 content with an
+  error-response, where it pushed an empty image. A file source whose
+  `type` is neither `"bytes"` nor `"url"` makes the message invalid, and
+  a file the client wants answered right away interrupts the bot without
+  waiting for the pipeline to flush, as nothing is appended to the context
+  before it.
 - RTVI bot-ready, server-response and error-response always carry `"id"`,
   an empty one included, as the protocol requires. An answer to a client
   message with `"id": ""`, or a bot-ready sent before any client-ready, left

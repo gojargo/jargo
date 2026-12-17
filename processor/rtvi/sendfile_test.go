@@ -140,3 +140,43 @@ func TestSendFileNotRunImmediatelyLeavesTheBotAlone(t *testing.T) {
 		}
 	})
 }
+
+func TestSendFileBytesImageWithLineBreaksDecodes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		raw := []byte("\x89PNG\r\n\x1a\n fake png, long enough to wrap")
+		b64 := base64.StdEncoding.EncodeToString(raw)
+		wrapped := b64[:16] + "\n" + b64[16:32] + " " + b64[32:]
+		h := clientSends(t, sendFile(t, map[string]any{"bytes": wrapped}, "image/png", "", nil))
+
+		if f := onlyFile[*frames.UserImageRawFrame](t, h); string(f.Image) != string(raw) {
+			t.Errorf("image = %q, want the decoded bytes", f.Image)
+		}
+	})
+}
+
+func TestSendFileImageDataURLWithoutBase64IsAnError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := clientSends(t, sendFile(t, map[string]any{"bytes": "data:image/png,abcd"}, "image/png", "", nil))
+
+		if len(h.files) != 0 {
+			t.Errorf("pushed %v, want nothing", h.files)
+		}
+		if h.errorResponses() != 1 {
+			t.Errorf("error responses = %d, want 1", h.errorResponses())
+		}
+	})
+}
+
+func TestSendFileWithAnUnknownSourceTypeIsInvalid(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b64 := base64.StdEncoding.EncodeToString([]byte("%PDF-1.4 fake content"))
+		h := clientSends(t, sendFile(t, map[string]any{"type": "blob", "bytes": b64}, "application/pdf", "", nil))
+
+		if len(h.files) != 0 {
+			t.Errorf("pushed %v, want nothing", h.files)
+		}
+		if h.errorResponses() != 1 {
+			t.Errorf("error responses = %d, want 1", h.errorResponses())
+		}
+	})
+}

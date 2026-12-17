@@ -235,7 +235,8 @@ type SendFileOptions struct {
 // FileSource is where a sent file's content is: its base64 bytes, or a URL.
 // Exactly one of Bytes and URL is set.
 type FileSource struct {
-	// Type is "bytes" or "url".
+	// Type is "bytes" or "url"; absent, it is the one the field given implies.
+	// Any other type makes the message invalid.
 	Type string `json:"type,omitempty"`
 	// Bytes is the file's content, base64-encoded.
 	Bytes *string `json:"bytes,omitempty"`
@@ -305,6 +306,11 @@ func ParseSendFileData(raw json.RawMessage) (SendFileData, error) {
 	if d.File.Source.Bytes == nil && d.File.Source.URL == nil {
 		return SendFileData{}, errNoFileSource
 	}
+	switch d.File.Source.Type {
+	case "", "bytes", "url":
+	default:
+		return SendFileData{}, errFileSourceType
+	}
 	return d, nil
 }
 
@@ -314,6 +320,8 @@ var (
 	errNoFile                  = errors.New("file: field required")
 	errNoFileFormat            = errors.New("file.format: field required")
 	errNoFileSource            = errors.New("file.source: bytes or url required")
+	errFileSourceType          = errors.New("file.source.type: input should be 'bytes' or 'url'")
+	errNoBase64                = errors.New("image data URL has no base64 content")
 	errNoButtons               = errors.New("buttons: at least one key required")
 	errBadButton               = errors.New("buttons: a key is one of 0-9, * and #")
 	errArgumentsNotObject      = errors.New("arguments: must be an object")

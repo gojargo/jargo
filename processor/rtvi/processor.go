@@ -10,6 +10,7 @@ import (
 
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/pipeline/capabilities"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
@@ -1285,14 +1286,17 @@ func (p *Processor) handleSendFile(ctx context.Context, in Incoming) error {
 		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
 	slog.DebugContext(ctx, "handling a file from RTVI", "format", d.File.Format, "type", d.File.Source.Type)
+	// Bytes that do not decode are a failure to carry the message out, not an
+	// invalid message: the message task answers it.
 	fileFrame, err := sentFileFrame(d)
 	if err != nil {
-		slog.Warn("invalid RTVI send-file", "err", err)
-		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
+		return err
 	}
 
+	// Unlike a send-text, nothing is appended to the context here, so there is
+	// no commit to wait for: the bot is interrupted and the file follows.
 	if d.RunImmediately() {
-		if err := p.interruptAndSettle(ctx); err != nil {
+		if err := p.BroadcastInterruption(ctx); err != nil {
 			return err
 		}
 	}
@@ -1331,8 +1335,13 @@ func sentFileFrame(d SendFileData) (frames.Frame, error) {
 	if !strings.HasPrefix(d.File.Format, "image/") {
 		return userFileFrame(d, source, frames.FileSourceBytes, runLLM), nil
 	}
-	_, encoded, _ := strings.Cut(source, "base64,")
-	image, err := base64.StdEncoding.DecodeString(encoded)
+	_, encoded, ok := strings.Cut(source, "base64,")
+	if !ok {
+		return nil, errNoBase64
+	}
+	// Decoded leniently, as base64.b64decode does: a line break or a space in
+	// the bytes is skipped.
+	image, err := pytext.B64Decode(encoded)
 	if err != nil {
 		return nil, err
 	}
