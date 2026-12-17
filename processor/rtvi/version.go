@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/gojargo/jargo/internal/pytext"
 )
 
 // modulePath is this library's module path, which is how its version is found
@@ -34,8 +36,11 @@ var libraryVersion = sync.OnceValue(func() string {
 func LibraryVersion() string { return libraryVersion() }
 
 // parseProtocolVersion reads a protocol version of the form "major.minor.patch"
-// into its three numbers. Anything else is refused: the negotiation turns on the
-// major version, so a version that cannot be read is not one to guess at.
+// into its three numbers, each read as Python's int() reads it (a sign, white
+// space around it and underscores between digits are allowed). Anything else
+// is refused: the negotiation turns on the major version, so a version that
+// cannot be read is not one to guess at. A number too large for an int is
+// refused too.
 func parseProtocolVersion(v string) ([3]int, bool) {
 	var out [3]int
 	parts := strings.Split(v, ".")
@@ -43,11 +48,11 @@ func parseProtocolVersion(v string) ([3]int, bool) {
 		return out, false
 	}
 	for i, part := range parts {
-		n, err := strconv.Atoi(part)
-		if err != nil {
+		n, ok := pytext.ParseInt(part)
+		if !ok || !n.IsInt64() {
 			return [3]int{}, false
 		}
-		out[i] = n
+		out[i] = int(n.Int64())
 	}
 	return out, true
 }

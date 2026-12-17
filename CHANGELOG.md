@@ -12,6 +12,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `rtvi.Processor.SetBotReady` and `rtvi.BotReady` take the
+  bot's `about` as a `map[string]any`, so a bot describes itself with any
+  keys it likes, and `rtvi.BotReadyData.About` is that map. An empty one is
+  described as this library, and the default always carries
+  `library_version`, empty for a build that records no version. Pass
+  `map[string]any{"library": ..., "library_version": ...}` where an
+  `*rtvi.AboutClientData` was passed.
+- **Breaking:** `rtvi.ServerResponseFrame.Error` is a `*string`, so a refusal
+  with an empty reason is still sent as an error-response. Build refusals
+  with `rtvi.NewServerErrorResponseFrame` as before.
 - **Breaking:** `rtvi.UserInputData.MsgID` is a `*string`: it is set, an empty
   id included, for chat, and nil for anything else. A send-text with an empty
   id is acknowledged with `"msg_id": ""`, where the field was left out.
@@ -458,6 +468,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An RTVI client-ready whose version is missing or unreadable leaves the
+  protocol version negotiated before in place, where it reset it to 0.0.0,
+  and no longer logs a warning of its own beside the complaint sent to the
+  client. Each part of the version is read as an integer the way the client
+  SDKs' reference server reads it, so `"+2.1.0"` is 2.1.0. An unsupported
+  client message type is logged as a warning.
 - RTVI send-file decodes image bytes leniently, skipping line breaks and
   spaces, and answers an image data URL with no base64 content with an
   error-response, where it pushed an empty image. A file source whose

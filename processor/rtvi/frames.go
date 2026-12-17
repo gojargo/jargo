@@ -165,9 +165,9 @@ type ServerResponseFrame struct {
 	ClientMsg *ClientMessageFrame
 	// Data is the answer, serialized as the response's data.
 	Data any
-	// Error refuses the request, and is the reason given to the client. When it
-	// is set, Data is not sent.
-	Error string
+	// Error refuses the request, and is the reason given to the client, an
+	// empty one included. When it is set, Data is not sent.
+	Error *string
 }
 
 // NewServerResponseFrame builds the answer to msg.
@@ -184,14 +184,14 @@ func NewServerErrorResponseFrame(msg *ClientMessageFrame, reason string) *Server
 	return &ServerResponseFrame{
 		BaseSystemFrame: frames.NewBaseSystemFrame("RTVIServerResponseFrame"),
 		ClientMsg:       msg,
-		Error:           reason,
+		Error:           &reason,
 	}
 }
 
 // String implements fmt.Stringer.
 func (f *ServerResponseFrame) String() string {
-	if f.Error != "" {
-		return fmt.Sprintf("%s(error: %s)", f.Name(), f.Error)
+	if f.Error != nil {
+		return fmt.Sprintf("%s(error: %s)", f.Name(), *f.Error)
 	}
 	return fmt.Sprintf("%s(data: %v)", f.Name(), f.Data)
 }

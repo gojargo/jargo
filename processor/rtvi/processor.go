@@ -273,8 +273,8 @@ func serverMessageFor(f frames.Frame) (Message, bool) {
 			slog.Warn("RTVI server response names no client message, dropping it")
 			return Message{}, false
 		}
-		if fr.Error != "" {
-			return ErrorResponse(fr.ClientMsg.MsgID, fr.Error), true
+		if fr.Error != nil {
+			return ErrorResponse(fr.ClientMsg.MsgID, *fr.Error), true
 		}
 		return ServerResponse(fr.ClientMsg.MsgID, fr.ClientMsg.Type, fr.Data), true
 	default:
@@ -945,7 +945,7 @@ func (p *Processor) handleMessage(ctx context.Context, in Incoming, userID strin
 		}
 		return p.handleAudioBuffer(ctx, in.ID, d.Base64AudioBatch, d.SampleRate, d.NumChannels)
 	default:
-		slog.Debug("unhandled RTVI message", "type", in.Type)
+		slog.Warn("unsupported RTVI message type", "type", in.Type)
 		return p.send(ctx, ErrorResponse(in.ID, "Unsupported type "+in.Type))
 	}
 }
@@ -1074,17 +1074,22 @@ func (p *Processor) sendOnLoop(ctx context.Context, msg Message) error {
 // now (see transport.Params.AudioInStreamOnStart) opens its source here; one
 // that was already streaming does nothing.
 func (p *Processor) handleClientReady(ctx context.Context, in Incoming) error {
+	// Data that cannot be read leaves the version unknown, which is what the
+	// client is told below.
 	d, err := ParseClientReadyData(in.Data)
 	if err != nil {
-		slog.Warn("invalid RTVI client-ready data, treating the version as unknown", "err", err)
 		d = ClientReadyData{About: AboutClientData{Library: unknownLibrary}}
 	}
 	slog.Debug("RTVI client-ready", "id", in.ID, "version", d.Version, "client", d.About.Library)
 
-	version, complaint := p.negotiate(d.Version)
-	p.mu.Lock()
-	p.clientVersion = version
-	p.mu.Unlock()
+	// Only a version that reads as three numbers replaces the one negotiated
+	// before: an unknown or unreadable one leaves it as it was.
+	version, parsed, complaint := p.negotiate(d.Version)
+	if parsed {
+		p.mu.Lock()
+		p.clientVersion = version
+		p.mu.Unlock()
+	}
 
 	if complaint != "" {
 		slog.Warn("RTVI client version", "err", complaint)
@@ -1113,9 +1118,10 @@ func (p *Processor) SetClientReady(ctx context.Context) error {
 }
 
 // SetBotReady marks the bot ready and sends the bot-ready, answering the
-// client's client-ready. about describes the bot; nil describes it as this
-// library and its version. It may be called from any goroutine.
-func (p *Processor) SetBotReady(ctx context.Context, about *AboutClientData) error {
+// client's client-ready. about describes the bot with whatever keys it cares to
+// send; an empty one describes it as this library and its version. It may be
+// called from any goroutine.
+func (p *Processor) SetBotReady(ctx context.Context, about map[string]any) error {
 	p.mu.Lock()
 	id, version := p.clientReadyID, p.clientVersion
 	p.mu.Unlock()
@@ -1172,20 +1178,20 @@ func (p *Processor) capabilities() *capabilities.BotCapabilities {
 // complaint to send back, which is empty when there is nothing to complain
 // about. An unreadable or absent version leaves the parsed version at zero,
 // which is no generation at all and so takes the bot-ready's own version.
-func (p *Processor) negotiate(declared string) ([3]int, string) {
+func (p *Processor) negotiate(declared string) (version [3]int, parsed bool, complaint string) {
 	const mayNotWork = " Compatibility issues may occur."
 	if declared == "" {
-		return [3]int{}, "Client version unknown." + mayNotWork
+		return [3]int{}, false, "Client version unknown." + mayNotWork
 	}
 	version, ok := parseProtocolVersion(declared)
 	if !ok {
-		return [3]int{}, "Invalid client version format (" + declared + ")." + mayNotWork
+		return [3]int{}, false, "Invalid client version format (" + declared + ")." + mayNotWork
 	}
 	switch version[0] {
 	case protocolMajor(), LegacySupportedMajor:
-		return version, ""
+		return version, true, ""
 	default:
-		return version, "RTVI version " + declared + " is not compatible with server protocol " +
+		return version, true, "RTVI version " + declared + " is not compatible with server protocol " +
 			ProtocolVersion + "." + mayNotWork
 	}
 }

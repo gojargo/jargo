@@ -2,6 +2,7 @@ package rtvi_test
 
 import (
 	"context"
+	"maps"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -66,7 +67,7 @@ func TestSetBotReadyCarriesWhatItIsTold(t *testing.T) {
 		c := newClient(t)
 		_, _ = clientReady(t, c, rtvi.ProtocolVersion)
 
-		about := &rtvi.AboutClientData{Library: "my-bot", LibraryVersion: "1.2.3"}
+		about := map[string]any{"library": "my-bot", "library_version": "1.2.3", "region": "eu"}
 		if err := c.proc.SetBotReady(context.Background(), about); err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +79,7 @@ func TestSetBotReadyCarriesWhatItIsTold(t *testing.T) {
 					continue
 				}
 				d, ok := m.Data.(rtvi.BotReadyData)
-				if !ok || d.About == nil || *d.About != *about {
+				if !ok || !maps.Equal(d.About, about) {
 					t.Fatalf("bot-ready data = %+v, want it to describe the bot as told", m.Data)
 				}
 				if m.ID != "req-1" {
