@@ -884,6 +884,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The LLM classifier takes images: `SupportsImages` is true, and each image
+  goes to the LLM as a base64 data URL part before the text of the state and
+  the questions. A question without images is still sent as plain text.
 - `rtvi.ObserverParams.SystemLogsEnabled` sends the server's log to the
   client as system-log messages: every record logged anywhere in the process
   at debug level and above, from when the observer is built until its

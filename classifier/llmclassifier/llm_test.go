@@ -2,6 +2,7 @@ package llmclassifier_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
@@ -24,6 +25,7 @@ import (
 
 type request struct {
 	message     string
+	content     []frames.ContentPart
 	instruction string
 	schema      json.RawMessage
 }
@@ -41,7 +43,8 @@ func (s *scriptedLLM) RunInference(
 	defer s.mu.Unlock()
 	msgs := convo.Messages()
 	s.requests = append(s.requests, request{
-		message: msgs[len(msgs)-1].Text, instruction: opts.SystemInstruction, schema: opts.ResponseSchema,
+		message: msgs[len(msgs)-1].Text, content: msgs[len(msgs)-1].Content,
+		instruction: opts.SystemInstruction, schema: opts.ResponseSchema,
 	})
 	reply := s.replies[0]
 	s.replies = s.replies[1:]
@@ -523,5 +526,42 @@ func TestANamedClassifierReportsMetricsUnderItsName(t *testing.T) {
 	data := metricsOf(t, c)
 	if c.Name() != "voicemail" || data[0].MetricsProcessor() != "voicemail" {
 		t.Fatalf("name = %q, metrics under %q; want voicemail", c.Name(), data[0].MetricsProcessor())
+	}
+}
+
+func TestImagesGoToTheLLMBeforeTheQuestions(t *testing.T) {
+	c, scripted := newClassifier(t, llmclassifier.Config{},
+		`{"red": {"probability": 0.9}}`, `{"red": {"probability": 0.9}}`)
+	image := classifier.Image{Data: []byte("jpeg bytes"), ContentType: classifier.ImageJPEG}
+	if !c.SupportsImages() {
+		t.Fatal("SupportsImages = false")
+	}
+
+	results, err := c.YesNo(t.Context(), "A camera frame.", yesNo("red", "is there a red circle?"), image, image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.YesNo(t.Context(), "No frame.", yesNo("red", "is there a red circle?")); err != nil {
+		t.Fatal(err)
+	}
+
+	if results["red"].Probability != 0.9 {
+		t.Errorf("probability = %v, want 0.9", results["red"].Probability)
+	}
+	withImages, withoutImages := scripted.requests[0], scripted.requests[1]
+	url := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("jpeg bytes"))
+	if len(withImages.content) != 3 {
+		t.Fatalf("content = %+v, want two images and the text", withImages.content)
+	}
+	for _, p := range withImages.content[:2] {
+		if p.Type != frames.ContentPartImageURL || p.ImageURL != url {
+			t.Errorf("image part = %+v, want %s", p, url)
+		}
+	}
+	if p := withImages.content[2]; p.Type != frames.ContentPartText || !strings.Contains(p.Text, "A camera frame.") {
+		t.Errorf("text part = %+v", p)
+	}
+	if withoutImages.content != nil || !strings.Contains(withoutImages.message, "No frame.") {
+		t.Errorf("without images: content = %+v, text = %q, want plain text", withoutImages.content, withoutImages.message)
 	}
 }

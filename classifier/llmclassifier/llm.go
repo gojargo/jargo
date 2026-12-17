@@ -3,11 +3,13 @@
 //
 // Every question about a state goes to the LLM in one out-of-pipeline call,
 // through the service's RunInference. The LLM is asked for one JSON object with
-// an answer per question, and the object is parsed into results.
+// an answer per question, and the object is parsed into results. Images go to
+// the LLM with the questions, so they need an LLM that can see them.
 package llmclassifier
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,10 +110,14 @@ func (c *Classifier) Model() string {
 	return ""
 }
 
+// SupportsImages reports that questions can come with images. The LLM must be
+// able to see them.
+func (c *Classifier) SupportsImages() bool { return true }
+
 // AskQuestions implements classifier.Asker, answering the questions in one LLM
 // call. The call reports no token usage.
 func (c *Classifier) AskQuestions(
-	ctx context.Context, state any, questions []classifier.Named[classifier.Question], _ []classifier.Input,
+	ctx context.Context, state any, questions []classifier.Named[classifier.Question], inputs []classifier.Input,
 ) (map[string]classifier.Result, *frames.LLMTokenUsage, error) {
 	prompt, err := c.render(state, questions)
 	if err != nil {
@@ -122,7 +128,7 @@ func (c *Classifier) AskQuestions(
 		return nil, nil, fmt.Errorf("%w: cannot write the reply schema: %w", classifier.ErrClassifier, err)
 	}
 	convo := frames.NewLLMContext("")
-	convo.AddUserMessage(prompt)
+	convo.AddMessage(message(prompt, inputs))
 
 	callCtx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 	defer cancel()
@@ -399,6 +405,27 @@ func result(question classifier.Question, answer map[string]any) (classifier.Res
 	default:
 		return nil, fmt.Errorf("%w: unknown question type %T", classifier.ErrClassifier, question)
 	}
+}
+
+// message is the message the LLM answers: any images, then the state and the
+// questions. Without images it is plain text.
+func message(prompt string, inputs []classifier.Input) frames.Message {
+	var content []frames.ContentPart
+	for _, in := range inputs {
+		if img, ok := in.(classifier.Image); ok {
+			content = append(content, frames.ContentPart{Type: frames.ContentPartImageURL, ImageURL: dataURL(img)})
+		}
+	}
+	if len(content) == 0 {
+		return frames.Message{Role: frames.RoleUser, Text: prompt}
+	}
+	content = append(content, frames.ContentPart{Type: frames.ContentPartText, Text: prompt})
+	return frames.Message{Role: frames.RoleUser, Content: content}
+}
+
+// dataURL is the image as a base64 data URL.
+func dataURL(img classifier.Image) string {
+	return "data:" + img.ContentType + ";base64," + base64.StdEncoding.EncodeToString(img.Data)
 }
 
 // text writes a value for the LLM: a string as is, structured data as JSON
