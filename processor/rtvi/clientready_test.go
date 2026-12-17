@@ -212,6 +212,15 @@ func TestClientReadyStartsAudioWhateverTheVersion(t *testing.T) {
 	})
 }
 
+// A client-ready without data still starts the input audio.
+func TestClientReadyWithoutDataStartsAudio(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newClient(t)
+		c.send(t, rtvi.Message{Label: rtvi.MessageLabel, Type: rtvi.TypeClientReady, ID: "req-1"})
+		await[*frames.InputTransportStartAudioStreamingFrame](t, c)
+	})
+}
+
 // TestBotReadyDescribesTheBot checks the client is told what it is talking to,
 // which is how it reports the server side of a session.
 func TestBotReadyDescribesTheBot(t *testing.T) {

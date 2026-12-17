@@ -265,6 +265,25 @@ func TestNonRTVIMessageIsIgnored(t *testing.T) {
 	})
 }
 
+// TestAMessageThatIsNotAnObjectIsIgnored checks a client can send any JSON
+// value, but only an object can be an RTVI message: anything else draws no
+// answer.
+func TestAMessageThatIsNotAnObjectIsIgnored(t *testing.T) {
+	for _, raw := range []string{`["hello"]`, `"hello"`, `1`, `null`} {
+		t.Run(raw, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := newClient(t)
+				c.sendRaw(raw)
+				select {
+				case msg := <-c.out:
+					t.Errorf("%s drew a %s", raw, msg.Type)
+				case <-time.After(500 * time.Millisecond):
+				}
+			})
+		})
+	}
+}
+
 // TestDisconnectBotEndsTheWorker checks the client can hang up: the pipeline is
 // ended gracefully, so what is in flight finishes rather than being cut.
 func TestDisconnectBotEndsTheWorker(t *testing.T) {

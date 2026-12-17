@@ -195,3 +195,44 @@ func TestAMarkerReportWithoutTextCarriesRawAndMarkers(t *testing.T) {
 		}
 	})
 }
+
+// Off by default, a config frame turns the LLM's sideband markers on while
+// the pipeline runs, and one that leaves the setting unset leaves it on.
+func TestLLMMarkersAreEnabledAtRuntime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		o := NewObserverWithParams(nil, DefaultObserverParams())
+		marker := frames.NewLLMMarkerResponseFrame("● Hi", "●", "", nil)
+		types := func() []string {
+			var out []string
+			for _, m := range o.messagesFor(marker) {
+				out = append(out, m.Type)
+			}
+			return out
+		}
+		if got := types(); len(got) != 0 {
+			t.Fatalf("sent %v by default, want nothing", got)
+		}
+		on := true
+		o.applyConfig(NewConfigureObserverFrame(nil, nil, &on))
+		if got := types(); !slices.Equal(got, []string{TypeBotLLMMarker}) {
+			t.Fatalf("sent %v once enabled, want bot-llm-marker", got)
+		}
+		o.applyConfig(NewConfigureObserverFrame(nil, nil, nil))
+		if got := types(); !slices.Equal(got, []string{TypeBotLLMMarker}) {
+			t.Errorf("sent %v after an unset field, want bot-llm-marker still", got)
+		}
+	})
+}
+
+// The context aggregator's marker frame is not the report: the report comes
+// once per response, when it ends.
+func TestTheMarkerFrameItselfIsNotSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := DefaultObserverParams()
+		params.BotLLMMarkerEnabled = true
+		o := NewObserverWithParams(nil, params)
+		if got := o.messagesFor(frames.NewLLMMarkerFrame("●")); len(got) != 0 {
+			t.Errorf("sent %+v, want nothing", got)
+		}
+	})
+}
