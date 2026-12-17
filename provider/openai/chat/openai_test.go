@@ -363,6 +363,46 @@ func TestMessagesForLogging(t *testing.T) {
 	}
 }
 
+// TestEmptyTextPartKeepsItsText checks a text part with no text still carries
+// the text field the API requires.
+func TestEmptyTextPartKeepsItsText(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(Message{Role: RoleUser, ContentParts: []ContentPart{TextPart(""), ImageURLPart("u")}})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `{"content":[{"type":"text","text":""},{"type":"image_url","image_url":{"url":"u"}}],"role":"user"}`
+	if string(raw) != want {
+		t.Errorf("encoded %s, want %s", raw, want)
+	}
+}
+
+// TestToolCallMessageHasNoContent checks an assistant turn that only calls
+// tools is sent without a content key, as the conversation writes it, and that
+// one with text keeps it.
+func TestToolCallMessageHasNoContent(t *testing.T) {
+	t.Parallel()
+	call := frames.ToolCall{ID: "c1", Name: "now", Args: json.RawMessage(`{}`)}
+	msgs, err := ToMessages([]frames.Message{
+		{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{call}},
+		{Role: frames.RoleAssistant, Text: "checking", ToolCalls: []frames.ToolCall{call}},
+	}, false)
+	if err != nil {
+		t.Fatalf("ToMessages: %v", err)
+	}
+	var got []map[string]any
+	raw, _ := json.Marshal(msgs)
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if _, ok := got[0]["content"]; ok {
+		t.Errorf("tool-call turn = %v, want no content key", got[0])
+	}
+	if got[1]["content"] != "checking" {
+		t.Errorf("tool-call turn with text = %v, want its content", got[1])
+	}
+}
+
 // TestMessagesForLoggingKeepsTheUniversalForm checks the log shows the
 // conversation as it is stored: a file part as a file part (its data elided),
 // and an assistant tool-call turn without a content key.

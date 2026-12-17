@@ -739,6 +739,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its universal form, so a file part is logged as the file it is rather than
   as an empty text part, and an assistant tool-call turn carries no empty
   content. `frames.Message.StandardForm` renders a message in that form.
+- The OpenAI chat adapter sends an empty text part with its `text` field,
+  which the API requires, and sends an assistant turn that only calls tools
+  without an empty `content`.
 
 ### Added
 

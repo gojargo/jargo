@@ -51,6 +51,20 @@ type ContentPart struct {
 	File       *FilePart   `json:"file,omitempty"`
 }
 
+// MarshalJSON encodes the part. A text part always carries its text, empty or
+// not: the API requires the field.
+func (p ContentPart) MarshalJSON() ([]byte, error) {
+	if p.Type == ContentPartText {
+		return json.Marshal(struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}{p.Type, p.Text})
+	}
+	// plain drops the method set, so marshaling it does not recurse.
+	type plain ContentPart
+	return json.Marshal(plain(p))
+}
+
 // FilePart is the file a file part holds, inline as a base64 data URL.
 type FilePart struct {
 	Filename string `json:"filename"`
@@ -183,12 +197,22 @@ type Message struct {
 }
 
 // MarshalJSON encodes the message, sending the content as parts when it has
-// them and merging Extra over the modeled fields.
+// them and merging Extra over the modeled fields. An assistant message that
+// carries tool calls and no content is sent without a content key, as the
+// conversation writes one.
 func (m Message) MarshalJSON() ([]byte, error) {
 	// plain drops the method set, so marshaling it does not recurse.
 	type plain Message
+	var base any = plain(m)
+	if len(m.ToolCalls) > 0 && m.Content == "" && len(m.ContentParts) == 0 {
+		base = struct {
+			Role       string     `json:"role"`
+			ToolCalls  []ToolCall `json:"tool_calls"`
+			ToolCallID string     `json:"tool_call_id,omitempty"`
+		}{m.Role, m.ToolCalls, m.ToolCallID}
+	}
 	if len(m.Extra) == 0 && len(m.ContentParts) == 0 {
-		return json.Marshal(plain(m))
+		return json.Marshal(base)
 	}
 	over := map[string]any{}
 	if len(m.ContentParts) > 0 {
@@ -196,7 +220,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	}
 	// Extra is the explicit override, so it wins over the parts.
 	maps.Copy(over, m.Extra)
-	return MergeExtra(plain(m), over)
+	return MergeExtra(base, over)
 }
 
 // Parts returns the message's content as parts, whichever way it carries it. A
