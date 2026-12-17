@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -404,33 +405,45 @@ func (a *Adapter) contentItemsOf(m frames.Message, resolveFiles bool) ([]map[str
 				items = append(items, map[string]any{keyType: keyText, keyText: p.Text})
 			}
 		case frames.ContentPartImageURL:
-			if strings.HasPrefix(p.ImageURL, "data:") {
-				items = append(items, dataURLItem(p.ImageURL, ""))
-			} else {
-				items = append(items, map[string]any{keyType: "image", keyURI: p.ImageURL})
+			item, err := imageURLItem(p.ImageURL)
+			if err != nil {
+				return nil, err
 			}
+			items = append(items, item)
 		case frames.ContentPartInputAudio:
 			items = append(items, map[string]any{keyType: "audio", keyMIMEType: "audio/wav", keyData: p.InputAudio.Data})
 		case frames.ContentPartFileBase64:
-			items = append(items, dataURLItem(p.File.FileData, p.File.MIMEType))
+			item, err := dataURLItem(p.File.FileData, p.File.MIMEType)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, item)
 		case frames.ContentPartFileURL:
-			resolved := adapter.InlinedFile{PassThrough: true}
-			if resolveFiles {
-				var err error
-				if resolved, err = a.InlinedFileContent(a, &p.File); err != nil {
-					return nil, err
-				}
+			item, err := a.fileURLItem(&p.File, resolveFiles)
+			if err != nil {
+				return nil, err
 			}
-			if resolved.PassThrough {
-				items = append(items, map[string]any{
-					keyType: mediaType(p.File.MIMEType), keyMIMEType: p.File.MIMEType, keyURI: p.File.URL,
-				})
-				continue
-			}
-			items = append(items, dataURLItem(resolved.DataURL, p.File.MIMEType))
+			items = append(items, item)
 		}
 	}
 	return items, nil
+}
+
+// fileURLItem is a content item for a file given by URL: its URI when the API
+// reads the URL itself, or when files are not resolved, and the file inlined
+// from the resolver otherwise.
+func (a *Adapter) fileURLItem(f *frames.ContentFile, resolveFiles bool) (map[string]any, error) {
+	resolved := adapter.InlinedFile{PassThrough: true}
+	if resolveFiles {
+		var err error
+		if resolved, err = a.InlinedFileContent(a, f); err != nil {
+			return nil, err
+		}
+	}
+	if resolved.PassThrough {
+		return map[string]any{keyType: mediaType(f.MIMEType), keyMIMEType: f.MIMEType, keyURI: f.URL}, nil
+	}
+	return dataURLItem(resolved.DataURL, f.MIMEType)
 }
 
 // insertThoughtSteps puts each stored signature, as a thought step, ahead of the
@@ -587,17 +600,32 @@ func mediaType(mimeType string) string {
 	return "document"
 }
 
+// imageURLItem is a content item for an image given by URL: the image itself
+// for a data URL, its URI otherwise.
+func imageURLItem(url string) (map[string]any, error) {
+	if strings.HasPrefix(url, "data:") {
+		return dataURLItem(url, "")
+	}
+	return map[string]any{keyType: "image", keyURI: url}, nil
+}
+
 // dataURLItem is a content item for a base64 data URL
 // ("data:<mime>;base64,<data>"). mimeType overrides the one the URL names, when
-// set.
-func dataURLItem(url, mimeType string) map[string]any {
-	header, data, _ := strings.Cut(url, ",")
+// set. A data URL with no comma carries no data, which fails the conversion.
+func dataURLItem(url, mimeType string) (map[string]any, error) {
+	header, data, found := strings.Cut(url, ",")
+	if !found {
+		return nil, errNoDataURLPayload
+	}
 	if mimeType == "" {
 		_, rest, _ := strings.Cut(header, ":")
 		mimeType, _, _ = strings.Cut(rest, ";")
 	}
-	return map[string]any{keyType: mediaType(mimeType), keyMIMEType: mimeType, keyData: data}
+	return map[string]any{keyType: mediaType(mimeType), keyMIMEType: mimeType, keyData: data}, nil
 }
+
+// errNoDataURLPayload is a data URL with no comma, so with no payload.
+var errNoDataURLPayload = errors.New("data URL has no payload") //nolint:gochecknoglobals // a sentinel error
 
 // functionResult is a tool message's content as a function result: a JSON
 // object, or text.

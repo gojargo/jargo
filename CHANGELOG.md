@@ -785,6 +785,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does: a character outside the alphabet (a line break, a space) is skipped
   rather than failing the conversion. This applies to the file resolver, to
   the adapters' decoded file bytes, and to Bedrock's image data URLs.
+- The Gemini adapter fails the conversion on a data URL image with no payload
+  or with data that is not base64, and on input audio that is not base64, where
+  it sent them for Gemini to refuse; inline data is sent as the bytes it
+  decodes to. An image given by any other URL carries the MIME type its
+  extension names (required by Vertex AI), and one with none it can tell fails
+  the conversion. A native content whose parts were decoded from JSON is kept
+  rather than dropped as empty.
+- The Gemini adapter sends an assistant turn holding text beside its tool
+  calls as the function calls alone, fails the conversion on tool-call
+  arguments that are not a JSON object, names a tool result only after a call
+  made before it (`tool_call_result` otherwise), and, when only tool turns
+  remain, repeats the conversation's own prompt as a user message rather than
+  the call's instruction.
+- Gemini and Gemini Interactions function declarations always carry a
+  description and parameters, a tool with none getting an empty object schema,
+  and carry no top-level schema key beyond `type`, `properties` and
+  `required`.
+- The Gemini Interactions adapter fails the conversion on a data URL with no
+  payload where it sent an item with empty data.
 
 ### Added
 
