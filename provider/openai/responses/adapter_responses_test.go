@@ -352,6 +352,22 @@ func TestToInputShape(t *testing.T) {
 	}
 }
 
+// TestToInputMultipleToolCalls checks an assistant turn that made several calls
+// becomes one function_call item for each, in order.
+func TestToInputMultipleToolCalls(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
+		{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{"location": "SF"}`)},
+		{ID: "call_2", Name: "get_restaurant", Args: json.RawMessage(`{"location": "SF"}`)},
+	}})
+
+	items := paramsOf(t, convo, adapter.Options{}).Input
+	if len(items) != 2 || items[0].Name != "get_weather" || items[1].Name != "get_restaurant" {
+		t.Errorf("input = %+v, want the two calls in order", items)
+	}
+}
+
 // TestToInputEmptyArguments checks a call with no arguments sends an empty
 // object, which the API requires, rather than an empty string.
 func TestToInputEmptyArguments(t *testing.T) {
