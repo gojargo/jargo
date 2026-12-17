@@ -860,6 +860,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `rtvi.ObserverParams.SystemLogsEnabled` sends the server's log to the
+  client as system-log messages: every record logged anywhere in the process
+  at debug level and above, from when the observer is built until its
+  `Cleanup`, which can run more than once. While an observer with it on
+  exists, the default logger's handler also feeds those observers, and the
+  default logger is put back as it was once the last one is cleaned up.
+  `rtvi.SystemLog` and `rtvi.TypeSystemLog` build and name the message.
 - `text.OpenEmphasisRuns`, `text.IsUnambiguousSentenceEnding` and
   `text.ReplaceMatch`.
 - `text.NewPronunciationTransformFromPattern` builds a pronunciation

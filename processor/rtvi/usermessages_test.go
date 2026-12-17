@@ -87,7 +87,8 @@ func TestUserLLMTextReportsAnEmptyMessage(t *testing.T) {
 func TestUserLLMTextIgnoresToolResults(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		convo := frames.NewLLMContext("you are a bot")
-		convo.AddMessage(frames.Message{Role: frames.RoleUser, ToolResults: []frames.ToolResult{{ID: "c1", Content: "sunny"}}})
+		results := []frames.ToolResult{{ID: "c1", Content: "sunny"}}
+		convo.AddMessage(frames.Message{Role: frames.RoleUser, ToolResults: results})
 
 		msgs := observerHarness(t, rtvi.DefaultObserverParams(), frames.NewLLMContextFrame(convo))
 

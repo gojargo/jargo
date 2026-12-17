@@ -140,7 +140,8 @@ func TestTextFromAKnownSenderIsAcknowledgedWithTheirID(t *testing.T) {
 		o := userInputObserver(DefaultObserverParams())
 		o.push(NewSendTextFrame("msg-1", "Hello.", "user"))
 
-		if d, _ := o.sent[0].Data.(UserInputData); d.MsgID == nil || *d.MsgID != "msg-1" || d.UserID == nil || *d.UserID != "user" {
+		d, _ := o.sent[0].Data.(UserInputData)
+		if d.MsgID == nil || *d.MsgID != "msg-1" || d.UserID == nil || *d.UserID != "user" {
 			t.Errorf("data = %+v, want msg-1 from user", d)
 		}
 	})

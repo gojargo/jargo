@@ -54,6 +54,11 @@ type Observer struct {
 	// removing one changes this observer alone.
 	ignoredSources map[processor.Processor]struct{}
 
+	// systemLogsMu guards systemLogs, the sink sending the process's log to
+	// the client while SystemLogsEnabled is on, until Cleanup removes it.
+	systemLogsMu sync.Mutex
+	systemLogs   *systemLogSink
+
 	// transformMu guards the rewrites below, which can be registered and
 	// removed while the pipeline runs.
 	transformMu sync.Mutex
@@ -268,6 +273,11 @@ type ObserverParams struct {
 	// leaves out the same text types as bot output. Only sent to clients of
 	// protocol 2.2.0 or later. Off by default.
 	TTSRawTextEnabled bool
+	// SystemLogsEnabled sends the server's log to the client, each record
+	// logged anywhere in the process at debug level and above as a system-log
+	// message, from when the observer is built until its Cleanup. Off by
+	// default: the log is the whole process's, not this session's alone.
+	SystemLogsEnabled bool
 	// AudioLevelPeriod is how often an audio level is reported while it is
 	// enabled. Nil uses 150 ms, and zero reports every audio frame. Audio
 	// arrives far more often than a meter can usefully be redrawn, and measuring
@@ -317,7 +327,24 @@ func NewObserverWithParams(sink *Processor, params ObserverParams) *Observer {
 	for _, t := range params.BotOutputTransforms {
 		o.AddBotOutputTransformer(t)
 	}
+	if params.SystemLogsEnabled {
+		o.systemLogs = addSystemLogSink(o.send)
+	}
 	return o
+}
+
+// Cleanup removes the observer's system-log sink, if it added one. It can run
+// more than once: an observer removed from a worker and added back is cleaned
+// up on removal and again when the worker stops.
+func (o *Observer) Cleanup(context.Context) error {
+	o.systemLogsMu.Lock()
+	s := o.systemLogs
+	o.systemLogs = nil
+	o.systemLogsMu.Unlock()
+	if s != nil {
+		removeSystemLogSink(s)
+	}
+	return nil
 }
 
 // ObserverFactory builds the observer that sends through sink and reports what
@@ -878,4 +905,7 @@ func (o *Observer) send(msg Message) {
 	}
 }
 
-var _ processor.Observer = (*Observer)(nil)
+var (
+	_ processor.Observer        = (*Observer)(nil)
+	_ processor.CleanupObserver = (*Observer)(nil)
+)
