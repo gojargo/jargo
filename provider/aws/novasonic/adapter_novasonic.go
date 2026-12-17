@@ -6,10 +6,11 @@ package novasonic
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
+	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -108,14 +109,35 @@ func fromMessage(role frames.Role, m frames.Message) (HistoryMessage, bool) {
 	if role != frames.RoleUser && role != frames.RoleAssistant {
 		return HistoryMessage{}, false
 	}
-	if m.Text == "" {
+	text := historyText(m)
+	if text == "" {
 		return HistoryMessage{}, false
 	}
 	r := RoleUser
 	if role == frames.RoleAssistant {
 		r = RoleAssistant
 	}
-	return HistoryMessage{Role: r, Text: m.Text}, true
+	return HistoryMessage{Role: r, Text: text}, true
+}
+
+// historyText is the text a history message carries. A message made of parts
+// gives its non-empty text parts joined with a space; a part of any other kind
+// has no place in the history and is reported.
+func historyText(m frames.Message) string {
+	if m.Content == nil {
+		return m.Text
+	}
+	texts := make([]string, 0, len(m.Content))
+	for _, p := range m.Content {
+		if p.Type != frames.ContentPartText {
+			slog.Error("unhandled content type in context message", "type", p.Type, "message", m.StandardForm())
+			continue
+		}
+		if p.Text != "" {
+			texts = append(texts, p.Text)
+		}
+	}
+	return strings.Join(texts, " ")
 }
 
 // MessagesForLogging implements adapter.LLMAdapter. It renders the history a
@@ -140,28 +162,12 @@ func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []map[string]an
 	return out
 }
 
-// functionFormat renders a tool as a Nova Sonic toolSpec.
+// functionFormat renders a tool as a Nova Sonic toolSpec. The input schema is
+// the JSON text of the tool's object schema, written as Python's json.dumps
+// writes it: keys in their declared order, ", " and ": " between items, and
+// non-ASCII characters escaped.
 func functionFormat(t frames.Tool) map[string]any {
-	var params struct {
-		Properties map[string]any `json:"properties"`
-		Required   []string       `json:"required"`
-	}
-	if len(t.Parameters) > 0 {
-		if err := json.Unmarshal(t.Parameters, &params); err != nil {
-			slog.Error("a tool's parameters are not a JSON object schema", "tool", t.Name, "err", err)
-		}
-	}
-	if params.Properties == nil {
-		params.Properties = map[string]any{}
-	}
-	if params.Required == nil {
-		params.Required = []string{}
-	}
-	schema, err := json.Marshal(map[string]any{
-		keyType:      "object",
-		"properties": params.Properties,
-		"required":   params.Required,
-	})
+	schema, err := pytext.DumpsASCII(t.DefaultParameters())
 	if err != nil {
 		slog.Error("a tool's parameters cannot be encoded", "tool", t.Name, "err", err)
 	}
@@ -169,7 +175,7 @@ func functionFormat(t frames.Tool) map[string]any {
 		"toolSpec": map[string]any{
 			"name":        t.Name,
 			"description": t.Description,
-			"inputSchema": map[string]any{"json": string(schema)},
+			"inputSchema": map[string]any{"json": schema},
 		},
 	}
 }

@@ -980,7 +980,16 @@ func (a *Adapter) warnSchemaAdaptations(adapted map[string][]string) {
 
 // MessagesForLogging implements adapter.LLMAdapter.
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
-	params, err := a.invocationParams(convo, adapter.Options{})
+	return a.ContentsForLogging(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()))
+}
+
+// ContentsForLogging converts a system prompt and the messages written for this
+// provider into contents, as ParamsFromMessages does, with the opaque and bulky
+// values elided for a log. It is what MessagesForLogging runs on the
+// conversation's own messages, and what an adapter built on this one runs on
+// messages it has reworked first.
+func (a *Adapter) ContentsForLogging(contextSystem string, messages []frames.Message) []map[string]any {
+	params, err := a.ParamsFromMessages(contextSystem, messages, adapter.Options{})
 	if err != nil {
 		return nil
 	}

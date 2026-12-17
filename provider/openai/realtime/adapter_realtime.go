@@ -5,13 +5,12 @@
 package realtime
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
 	"github.com/gojargo/jargo/service/llm/adapter"
@@ -112,22 +111,17 @@ func (a *Adapter) fromMessages(system string, all []frames.Message) ([]protocol.
 		return []protocol.ConversationItem{item}, system, nil
 	}
 
-	history, err := chat.ToMessages(msgs, false)
+	// The history is written out as the conversation stores its messages, in
+	// the universal format, for the model to read.
+	history, err := ordered.Indent(frames.StandardForms(msgs))
 	if err != nil {
-		return nil, "", err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(history); err != nil {
 		return nil, "", err
 	}
 	item := protocol.NewConversationItem(protocol.ItemMessage)
 	item.Role = string(frames.RoleUser)
 	item.Content = []protocol.ItemContent{{
 		Type: contentInputText,
-		Text: strings.Join([]string{packedIntro, strings.TrimSuffix(buf.String(), "\n"), packedTrailer}, "\n\n"),
+		Text: strings.Join([]string{packedIntro, history, packedTrailer}, "\n\n"),
 	}}
 	return []protocol.ConversationItem{item}, system, nil
 }
@@ -139,7 +133,7 @@ func fromMessage(m frames.Message) (protocol.ConversationItem, error) {
 	case m.Role == frames.RoleUser:
 		item := protocol.NewConversationItem(protocol.ItemMessage)
 		item.Role = string(frames.RoleUser)
-		item.Content = []protocol.ItemContent{{Type: contentInputText, Text: m.Text}}
+		item.Content = []protocol.ItemContent{{Type: contentInputText, Text: userText(m)}}
 		return item, nil
 	case m.Role == frames.RoleAssistant && len(m.ToolCalls) > 0:
 		call := m.ToolCalls[0]
@@ -149,6 +143,24 @@ func fromMessage(m frames.Message) (protocol.ConversationItem, error) {
 	default:
 		return protocol.ConversationItem{}, &adapter.ConversionError{Cause: &unhandledMessageError{role: string(m.Role)}}
 	}
+}
+
+// userText is the text of a user message sent as an item. A message made of
+// parts gives each text part after a space; a part of any other kind has no
+// place in the item and is reported.
+func userText(m frames.Message) string {
+	if m.Content == nil {
+		return m.Text
+	}
+	var b strings.Builder
+	for _, p := range m.Content {
+		if p.Type == frames.ContentPartText {
+			b.WriteString(" " + p.Text)
+			continue
+		}
+		slog.Error("unhandled content type in context message", "type", p.Type, "message", m.StandardForm())
+	}
+	return b.String()
 }
 
 // unhandledMessageError reports a message the API has no item for.

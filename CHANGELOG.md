@@ -804,6 +804,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `required`.
 - The Gemini Interactions adapter fails the conversion on a data URL with no
   payload where it sent an item with empty data.
+- The OpenAI Realtime adapter sends a lone user message made of parts with
+  each text part after a space, reporting any other part at error level,
+  where it sent empty text; and packs a longer history in the universal
+  message format the conversation stores, file parts and tool-call turns
+  included, rather than the chat-completions rendering.
+- The Nova Sonic adapter keeps a history message made of parts, with its
+  non-empty text parts joined by a space, where it dropped it; and writes a
+  tool's input schema text as Python's `json.dumps` does (declared key order,
+  its separators, non-ASCII escaped).
+- The Gemini Live adapter logs the contents a session is seeded with: its own
+  native messages, and tool calls as their text summaries.
+- The OpenAI Realtime (and Azure Realtime) and Gemini Live services log the
+  conversation when they seed a session, and render it for tracing with their
+  own adapter.
 
 ### Added
 
