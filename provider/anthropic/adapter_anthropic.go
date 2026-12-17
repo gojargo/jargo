@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -235,7 +236,10 @@ func (a *Adapter) contentBlocks(m frames.Message) ([]sdk.ContentBlockParamUnion,
 			}
 			blocks = append(blocks, block)
 		case frames.ContentPartImageURL:
-			block, ok := imageBlock(p.ImageURL)
+			block, ok, err := imageBlock(p.ImageURL)
+			if err != nil {
+				return nil, err
+			}
 			if !ok {
 				slog.Warn("unsupported image url", "url", p.ImageURL)
 				continue
@@ -285,7 +289,10 @@ func (a *Adapter) fileURLBlock(f *frames.ContentFile) (sdk.ContentBlockParamUnio
 // error rather than being dropped, which would leave the text that goes with it
 // referring to a file Anthropic never receives.
 func fileBase64Block(dataURL, mimeType string) (sdk.ContentBlockParamUnion, error) {
-	_, data, _ := strings.Cut(dataURL, ",")
+	data, err := dataURLPayload(dataURL)
+	if err != nil {
+		return sdk.ContentBlockParamUnion{}, err
+	}
 	switch {
 	case strings.HasPrefix(mimeType, "image/"):
 		return sdk.NewImageBlockBase64(mimeType, data), nil
@@ -295,20 +302,39 @@ func fileBase64Block(dataURL, mimeType string) (sdk.ContentBlockParamUnion, erro
 	return sdk.ContentBlockParamUnion{}, fmt.Errorf("%w: %s", errUnsupportedFile, mimeType)
 }
 
+// dataURLPayload returns the data a data URL carries, after its comma. A data
+// URL with no comma carries none, which fails the conversion rather than
+// sending an empty file.
+func dataURLPayload(url string) (string, error) {
+	_, data, found := strings.Cut(url, ",")
+	if !found {
+		return "", errNoDataURLPayload
+	}
+	return data, nil
+}
+
+// errNoDataURLPayload is a data URL with no comma, so with no payload.
+var errNoDataURLPayload = errors.New("data URL has no payload") //nolint:gochecknoglobals // a sentinel error
+
 // imageBlock converts an image given by URL: a data URL carries the image
 // itself, and a web URL is fetched by Anthropic. Any other URL is not one
-// Anthropic can read.
-func imageBlock(url string) (sdk.ContentBlockParamUnion, bool) {
+// Anthropic can read, reported as false. A data URL with no payload is an
+// error.
+func imageBlock(url string) (sdk.ContentBlockParamUnion, bool, error) {
 	switch {
 	case strings.HasPrefix(url, "data:"):
 		// A data URL reads "data:image/jpeg;base64,<data>".
-		header, data, _ := strings.Cut(url, ",")
+		data, err := dataURLPayload(url)
+		if err != nil {
+			return sdk.ContentBlockParamUnion{}, false, err
+		}
+		header, _, _ := strings.Cut(url, ",")
 		mediaType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-		return sdk.NewImageBlockBase64(mediaType, data), true
+		return sdk.NewImageBlockBase64(mediaType, data), true, nil
 	case strings.HasPrefix(url, "http"):
-		return sdk.NewImageBlock(sdk.URLImageSourceParam{URL: url}), true
+		return sdk.NewImageBlock(sdk.URLImageSourceParam{URL: url}), true, nil
 	default:
-		return sdk.ContentBlockParamUnion{}, false
+		return sdk.ContentBlockParamUnion{}, false, nil
 	}
 }
 
@@ -335,12 +361,12 @@ func imageBeforeText(blocks []sdk.ContentBlockParamUnion) []sdk.ContentBlockPara
 	return slices.Insert(blocks, firstText, moved)
 }
 
-// The keys of the conversation message a thought is kept as. The assistant
-// aggregator writes it when a provider asks for its reasoning back, and this
-// adapter turns it into a thinking block.
+// The keys of a message held as plain data, and of the conversation message a
+// thought is kept as. The assistant aggregator writes a thought when a provider
+// asks for its reasoning back, and this adapter turns it into a thinking block.
 const (
-	thoughtKeyType      = "type"
-	thoughtKeyText      = "text"
+	keyType             = "type"
+	keyText             = "text"
 	thoughtKeySignature = "signature"
 	thoughtType         = "thought"
 )
@@ -363,8 +389,8 @@ type Thought struct {
 // assistant aggregator writes for a thought the Anthropic service streamed.
 func NewThought(t Thought) frames.Message {
 	return adapter.CreateLLMSpecificMessage(&Adapter{}, map[string]any{
-		thoughtKeyType:      thoughtType,
-		thoughtKeyText:      t.Text,
+		keyType:             thoughtType,
+		keyText:             t.Text,
 		thoughtKeySignature: t.Signature,
 	})
 }
@@ -376,7 +402,7 @@ func NewThought(t Thought) frames.Message {
 // assistant response it preceded afterwards, along with every other run of
 // same-role messages.
 func nativeMessage(m frames.Message) (sdk.MessageParam, bool, error) {
-	if t, ok := m.Native.(map[string]any); ok && t[thoughtKeyType] == thoughtType {
+	if t, ok := m.Native.(map[string]any); ok && t[keyType] == thoughtType {
 		// A thinking block is valid to Anthropic only with a signature: it carries
 		// the encrypted reasoning the API decrypts when the block is passed back,
 		// and a block without one cannot be round-tripped.
@@ -384,8 +410,11 @@ func nativeMessage(m frames.Message) (sdk.MessageParam, bool, error) {
 		if signature == "" {
 			return sdk.MessageParam{}, false, nil
 		}
-		text, _ := t[thoughtKeyText].(string)
+		text, _ := t[keyText].(string)
 		return sdk.NewAssistantMessage(sdk.NewThinkingBlock(signature, text)), true, nil
+	}
+	if plain, ok := m.Native.(map[string]any); ok {
+		m.Native = withContentBlocks(plain)
 	}
 	native, err := adapter.NativeMessage[sdk.MessageParam](m)
 	if err != nil {
@@ -400,6 +429,21 @@ func nativeMessage(m frames.Message) (sdk.MessageParam, bool, error) {
 		return sdk.MessageParam{}, false, err
 	}
 	return copied, true, nil
+}
+
+// withContentBlocks returns a message held as plain data with string content
+// as the single text block it stands for, which is how the SDK's message type
+// holds it, and with empty string content as the placeholder. Anything else is
+// returned as it is.
+func withContentBlocks(msg map[string]any) map[string]any {
+	content, ok := msg["content"].(string)
+	if !ok {
+		return msg
+	}
+	out := make(map[string]any, len(msg))
+	maps.Copy(out, msg)
+	out["content"] = []any{map[string]any{keyType: "text", keyText: text(content)}}
+	return out
 }
 
 // deepCopy returns a message sharing nothing with msg. A content block union
@@ -503,48 +547,54 @@ func withCacheControlMarkers(msgs []sdk.MessageParam) []sdk.MessageParam {
 	copy(out, msgs)
 	marked := 0
 	for i := len(out) - 1; i >= 0 && marked < 2; i-- {
-		if out[i].Role != sdk.MessageParamRoleUser || len(out[i].Content) == 0 {
+		if out[i].Role != sdk.MessageParamRoleUser {
+			continue
+		}
+		marked++
+		if len(out[i].Content) == 0 {
 			continue
 		}
 		// The blocks are shared with the caller's messages, so the run is copied
 		// before its last block is given a marker.
 		blocks := make([]sdk.ContentBlockParamUnion, len(out[i].Content))
 		copy(blocks, out[i].Content)
-		last := &blocks[len(blocks)-1]
-		if !markCacheControl(last) {
-			continue
+		if err := markCacheControl(&blocks[len(blocks)-1]); err != nil {
+			slog.Error("error adding cache control marker", "err", err)
+			return out
 		}
 		out[i].Content = blocks
-		marked++
 	}
 	return out
 }
 
 // markCacheControl puts an ephemeral cache breakpoint on a content block,
-// reporting whether the block is one that carries it.
+// reporting an error for a block of a kind that carries none.
 //
 // A block union holds its block by pointer, so the marked block is replaced by
 // a copy rather than written through: the original is shared with the
 // conversation this request was converted from.
-func markCacheControl(b *sdk.ContentBlockParamUnion) bool {
-	switch {
-	case b.OfText != nil:
-		blk := *b.OfText
-		blk.CacheControl = sdk.NewCacheControlEphemeralParam()
-		b.OfText = &blk
-	case b.OfToolResult != nil:
-		blk := *b.OfToolResult
-		blk.CacheControl = sdk.NewCacheControlEphemeralParam()
-		b.OfToolResult = &blk
-	case b.OfImage != nil:
-		blk := *b.OfImage
-		blk.CacheControl = sdk.NewCacheControlEphemeralParam()
-		b.OfImage = &blk
-	default:
-		return false
+func markCacheControl(b *sdk.ContentBlockParamUnion) error {
+	raw, err := json.Marshal(*b)
+	if err != nil {
+		return err
 	}
-	return true
+	var copied sdk.ContentBlockParamUnion
+	if err := json.Unmarshal(raw, &copied); err != nil {
+		return err
+	}
+	cc := copied.GetCacheControl()
+	if cc == nil {
+		return errNoCacheControl
+	}
+	*cc = sdk.NewCacheControlEphemeralParam()
+	*b = copied
+	return nil
 }
+
+// errNoCacheControl is a content block of a kind that takes no cache marker.
+//
+//nolint:gochecknoglobals // a sentinel error
+var errNoCacheControl = errors.New("the last content block takes no cache_control")
 
 // ToProviderToolsFormat implements adapter.LLMAdapter.
 //
@@ -553,26 +603,24 @@ func markCacheControl(b *sdk.ContentBlockParamUnion) bool {
 func (*Adapter) ToProviderToolsFormat(schema frames.ToolsSchema) []sdk.ToolUnionParam {
 	out := make([]sdk.ToolUnionParam, 0, len(schema.Standard))
 	for _, t := range schema.Standard {
-		var schema struct {
-			Properties json.RawMessage `json:"properties"`
-			Required   []string        `json:"required"`
-		}
-		if len(t.Parameters) > 0 {
-			_ = json.Unmarshal(t.Parameters, &schema)
-		}
-		tool := &sdk.ToolParam{
+		properties, required := toolSchemaParts(t)
+		out = append(out, sdk.ToolUnionParam{OfTool: &sdk.ToolParam{
 			Name:        t.Name,
-			InputSchema: sdk.ToolInputSchemaParam{Required: schema.Required},
-		}
-		if t.Description != "" {
-			tool.Description = param.NewOpt(t.Description)
-		}
-		if len(schema.Properties) > 0 {
-			tool.InputSchema.Properties = schema.Properties
-		}
-		out = append(out, sdk.ToolUnionParam{OfTool: tool})
+			Description: param.NewOpt(t.Description),
+			InputSchema: sdk.ToolInputSchemaParam{Properties: properties, Required: required},
+		}})
 	}
 	return out
+}
+
+// toolSchemaParts reads a tool's properties and required parameters, as written
+// and in their order, each empty when the tool has none.
+func toolSchemaParts(t frames.Tool) (json.RawMessage, []string) {
+	var schema struct {
+		Properties json.RawMessage `json:"properties"`
+	}
+	_ = json.Unmarshal(t.DefaultParameters(), &schema)
+	return schema.Properties, t.Required()
 }
 
 // MessagesForLogging implements adapter.LLMAdapter.

@@ -774,6 +774,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not; an assistant turn that calls tools as its function calls alone; and a
   message of a role the API has no place for is left out rather than sent as a
   user message.
+- The Anthropic adapter fails the conversion on a data URL with no payload
+  (no comma) where it sent an image or document with empty data; marks the
+  two most recent user messages for prompt caching whatever their last block
+  is, a document included, where it skipped such a message for an older one;
+  sends a native message held as plain data with string content with its text
+  where it sent "(empty)"; and always sends a tool's description and its input
+  schema's `properties` and `required`, empty or not.
 
 ### Added
 
