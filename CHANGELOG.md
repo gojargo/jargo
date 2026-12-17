@@ -735,6 +735,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "Is 3 < 5 and 7 > 2?" or "a <= b" the signs are text, so the spoken words
   and the LLM text they map to no longer skip past them. The rule is decided
   in one place for every helper in `text/align`.
+- The OpenAI chat, Responses and realtime adapters log the conversation in
+  its universal form, so a file part is logged as the file it is rather than
+  as an empty text part, and an assistant tool-call turn carries no empty
+  content. `frames.Message.StandardForm` renders a message in that form.
 
 ### Added
 

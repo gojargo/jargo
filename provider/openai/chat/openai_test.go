@@ -363,6 +363,40 @@ func TestMessagesForLogging(t *testing.T) {
 	}
 }
 
+// TestMessagesForLoggingKeepsTheUniversalForm checks the log shows the
+// conversation as it is stored: a file part as a file part (its data elided),
+// and an assistant tool-call turn without a content key.
+func TestMessagesForLoggingKeepsTheUniversalForm(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleUser, Content: []frames.ContentPart{{
+		Type: frames.ContentPartFileBase64,
+		File: frames.ContentFile{
+			FileData: "data:application/pdf;base64,QUJD", Filename: "a.pdf", MIMEType: "application/pdf",
+		},
+	}}})
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant, ToolCalls: []frames.ToolCall{
+		{ID: "c1", Name: "now", Args: json.RawMessage(`{"tz":"UTC"}`)},
+	}})
+
+	got := (&Adapter{}).MessagesForLogging(convo)
+	want := []map[string]any{
+		{"role": "user", "content": []any{map[string]any{
+			"type": "file_base64",
+			"file": map[string]any{
+				"file_data": "...", "filename": "a.pdf", "mime_type": "application/pdf",
+			},
+		}}},
+		{"role": "assistant", "tool_calls": []any{map[string]any{
+			"id": "c1", "type": "function",
+			"function": map[string]any{"name": "now", "arguments": `{"tz": "UTC"}`},
+		}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("logged %v, want %v", got, want)
+	}
+}
+
 // TestMessagesForLoggingTruncatesLongNativeStrings checks a message written in
 // this format has its long strings cut in the log, and is left whole in the
 // conversation.

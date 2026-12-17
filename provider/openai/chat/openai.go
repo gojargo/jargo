@@ -452,39 +452,23 @@ func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any 
 
 // UniversalMessagesForLogging renders the conversation for a log or a trace:
 // its system prompt and its messages for the provider named llm, with their
-// large values shortened (see frames.MessagesOptions). This format is the
-// universal one's own, so a universal message is rendered in it; a message
-// written in the provider's own format is rendered through its own encoding.
+// large values shortened (see frames.MessagesOptions). A universal message is
+// rendered in the universal format (see frames.Message.StandardForm), file parts
+// and all; a message written in the provider's own format is rendered through
+// its own encoding.
 //
 // It is exported for the adapters whose log shows the universal conversation
 // rather than what they send.
 func UniversalMessagesForLogging(convo *frames.LLMContext, llm string) []map[string]any {
 	var out []map[string]any
 	if system := convo.System(); system != "" {
-		out = append(out, asMaps([]Message{{Role: RoleSystem, Content: system}})...)
+		out = append(out, map[string]any{"role": RoleSystem, "content": system})
 	}
 	for _, m := range convo.MessagesFor(llm, frames.MessagesOptions{TruncateLargeValues: true}) {
-		if m.IsLLMSpecific() {
-			if native, ok := asMap(m.Native); ok {
-				out = append(out, native)
+		for _, v := range m.StandardForm() {
+			if got, ok := asMap(v); ok {
+				out = append(out, got)
 			}
-			continue
-		}
-		// A universal message always converts: only a native one can fail.
-		msgs, _ := ToMessages([]frames.Message{m}, false)
-		out = append(out, asMaps(msgs)...)
-	}
-	return out
-}
-
-// asMaps renders messages through their own encoding, so what is logged is the
-// shape that goes on the wire rather than a second rendering that could drift
-// from it.
-func asMaps(msgs []Message) []map[string]any {
-	out := make([]map[string]any, 0, len(msgs))
-	for _, m := range msgs {
-		if got, ok := asMap(m); ok {
-			out = append(out, got)
 		}
 	}
 	return out
