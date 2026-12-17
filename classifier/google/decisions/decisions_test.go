@@ -1058,12 +1058,40 @@ func TestLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fire, err := c.YesNo(t.Context(), "A video.", []classifier.Named[classifier.YesNoQuestion]{{
-		Name: "fire", Question: classifier.YesNoQuestion{Instructions: "Does the video show fire or flames?"},
-	}}, video)
-	if err != nil || !fire["fire"].IsYes() {
-		t.Fatalf("video: %+v, %v", fire, err)
+	both, err := c.YesNo(t.Context(), "An invoice and a video.", []classifier.Named[classifier.YesNoQuestion]{
+		{Name: "total", Question: classifier.YesNoQuestion{Instructions: "Does the invoice say the total is 240 USD?"}},
+		{Name: "fire", Question: classifier.YesNoQuestion{Instructions: "Does the video show fire or flames?"}},
+	}, invoice(), video)
+	if err != nil || !both["total"].IsYes() || !both["fire"].IsYes() {
+		t.Fatalf("invoice and video: %+v, %v", both, err)
 	}
+}
+
+// invoice is a one-page PDF invoice whose total is 240 USD.
+func invoice() classifier.File {
+	text := "BT /F1 48 Tf 120 1500 Td (INVOICE 8821) Tj 0 -120 Td (Headphones) Tj 0 -60 Td (Total: 240 USD) Tj ET"
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1240 1754] " +
+			"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(text), text),
+	}
+	var b strings.Builder
+	b.WriteString("%PDF-1.4\n")
+	offsets := make([]int, len(objects))
+	for i, o := range objects {
+		offsets[i] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return classifier.File{ContentType: "application/pdf", Data: []byte(b.String())}
 }
 
 // circle is a camera-sized JPEG with a circle of the color in the middle.
