@@ -67,6 +67,9 @@ type FunctionCallRegistryItem struct {
 	// AutoRegistered marks a handler registered because an advertised tool
 	// carried it, which is dropped again once the tool stops being advertised.
 	AutoRegistered bool
+	// ClientFunction marks a function the client executes, registered with
+	// RegisterClientFunction.
+	ClientFunction bool
 }
 
 // FunctionCallRegistry is the registry as an extension's BuiltinTools sees it:
@@ -106,6 +109,7 @@ func registryView(item registryItem) FunctionCallRegistryItem {
 		Timeout:              item.timeout,
 		CancellableByLLM:     item.cancellableByLLM,
 		AutoRegistered:       item.fromToolset,
+		ClientFunction:       item.clientFunction,
 	}
 }
 

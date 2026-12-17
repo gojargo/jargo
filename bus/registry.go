@@ -78,6 +78,7 @@ func init() {
 	Types.Register("CancelFrame", &frames.CancelFrame{})
 	Types.Register("CancelWorkerFrame", &frames.CancelWorkerFrame{})
 	Types.Register("ClientConnectedFrame", &frames.ClientConnectedFrame{})
+	Types.Register("ClientFunctionCallResultFrame", &frames.ClientFunctionCallResultFrame{})
 	Types.Register("EagerTranscriptionFrame", &frames.EagerTranscriptionFrame{})
 	Types.Register("EndFrame", &frames.EndFrame{})
 	Types.Register("EndWorkerFrame", &frames.EndWorkerFrame{})

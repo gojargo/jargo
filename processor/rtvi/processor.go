@@ -314,9 +314,16 @@ func (o *Observer) functionCallMessagesFor(f frames.Frame) ([]Message, bool) {
 		}
 		return msgs, true
 	case *frames.FunctionCallInProgressFrame:
-		return o.callMessage(fr.FunctionName, func(level FunctionCallReportLevel) Message {
-			return LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)
-		})
+		level := o.reportLevelFor(fr.FunctionName)
+		if fr.ClientFunction && level != ReportArguments && level != ReportFull {
+			// The in-progress message is how the client receives a call it
+			// runs, so it carries at least the name and arguments.
+			level = ReportArguments
+		}
+		if level == ReportDisabled {
+			return nil, true
+		}
+		return []Message{LLMFunctionCall(fr.FunctionName, fr.ToolCallID, fr.Arguments, level)}, true
 	case *frames.FunctionCallResultFrame:
 		// An intermediate result leaves the call running, so only the final one
 		// stops it.
@@ -997,17 +1004,18 @@ func (p *Processor) handleClientMessage(ctx context.Context, in Incoming) error 
 // handleFunctionCallResult delivers the result of a tool the client ran on the
 // bot's behalf.
 //
-// A tool call the bot cannot run itself is reported to the client, which runs it
-// and sends the result back here. The result frame goes downstream to the
-// assistant aggregator, which fills in the placeholder the call left in the
-// conversation, exactly as a result produced in-process does.
+// A call to a function the client runs is reported to the client, which runs
+// it and sends the result back here. The result goes downstream to the LLM
+// service as a ClientFunctionCallResultFrame, which the service accepts only
+// for a call to a function registered with RegisterClientFunction that it is
+// still waiting on.
 func (p *Processor) handleFunctionCallResult(ctx context.Context, in Incoming) error {
 	d, err := ParseFunctionCallResultData(in.Data)
 	if err != nil {
 		slog.Warn("invalid RTVI llm-function-call-result", "err", err)
 		return p.send(ctx, ErrorResponse(in.ID, "Invalid message: "+err.Error()))
 	}
-	f := frames.NewFunctionCallResultFrame(d.ToolCallID, d.FunctionName, d.Arguments, d.ResultText())
+	f := frames.NewClientFunctionCallResultFrame(d.ToolCallID, d.ResultText())
 	return p.PushFrame(ctx, f, processor.Downstream)
 }
 

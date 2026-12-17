@@ -640,6 +640,10 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewFunctionCallCancelFrame("a", "get_weather") },
 		},
 		{
+			label: "ClientFunctionCallResultFrame", cat: system,
+			build: func() frames.Frame { return frames.NewClientFunctionCallResultFrame("a", "sunny") },
+		},
+		{
 			label: "AudioBufferStartRecordingFrame", cat: control, uninterruptible: true,
 			build: func() frames.Frame { return frames.NewAudioBufferStartRecordingFrame() },
 		},

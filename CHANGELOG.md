@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The RTVI processor no longer turns `llm-function-call-result` into a
+  `FunctionCallResultFrame`. A tool the client runs has to be registered with
+  `RegisterClientFunction`, or its results are ignored.
 - **Breaking:** `rtvi.Processor.SetBotReady` and `rtvi.BotReady` take the
   bot's `about` as a `map[string]any`, so a bot describes itself with any
   keys it likes, and `rtvi.BotReadyData.About` is that map. An empty one is
@@ -468,6 +471,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Security: an RTVI client could settle any function call, a server-side
+  one included, by sending `llm-function-call-result` with its tool call id.
+  The processor now pushes a `ClientFunctionCallResultFrame`, which the LLM
+  service accepts only for a running call to a function registered with
+  `RegisterClientFunction`; any other client result is ignored with a
+  warning. The assistant aggregator also ignores a result whose function name
+  does not match the call in progress under its id.
 - The LLM and Jev classifiers read the numbers in a reply as Python's
   `float()` reads them, with the new `pytext.ParseFloat`: `nan`, `inf` and
   `Infinity` in any case, underscores between digits (`1_000`), and digits
@@ -884,6 +894,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `llm.Base.RegisterClientFunction` registers a function the client
+  executes. Its calls go out with `FunctionCallInProgressFrame.ClientFunction`
+  set, and the service waits for the new `frames.ClientFunctionCallResultFrame`
+  answering the call, which can go through an optional `ResultHandler`. The
+  RTVI observer sends such calls with their name and arguments whatever the
+  report level, even when reporting is disabled.
 - The Jev classifier takes images: `SupportsImages` is true, and each PNG or
   JPEG image goes to Jev as an asset under a fresh reference, with the
   references placed ahead of the state as `{"images": [...], "state": ...}`
