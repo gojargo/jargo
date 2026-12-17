@@ -96,12 +96,30 @@ const (
 )
 
 // Message is the RTVI message envelope. Outgoing event messages omit id; bot-ready
-// and responses echo the request id.
+// and responses echo the request id, an empty one included.
 type Message struct {
 	Label string `json:"label"`
 	Type  string `json:"type"`
 	ID    string `json:"id,omitempty"`
 	Data  any    `json:"data,omitempty"`
+}
+
+// MarshalJSON implements json.Marshaler. An answer to a client request
+// (bot-ready, server-response, error-response) always carries its id, as the
+// protocol requires, even when the client's id was empty.
+func (m Message) MarshalJSON() ([]byte, error) {
+	type plain Message
+	switch m.Type {
+	case TypeBotReady, TypeServerResponse, TypeErrorResponse:
+		return json.Marshal(struct {
+			Label string `json:"label"`
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Data  any    `json:"data,omitempty"`
+		}{m.Label, m.Type, m.ID, m.Data})
+	default:
+		return json.Marshal(plain(m))
+	}
 }
 
 // newMessage builds a Message with the RTVI label.
@@ -976,8 +994,9 @@ type UserInputData struct {
 	// is nil, and left out, unless the transport knows the sender, such as
 	// LiveKit.
 	UserID *string `json:"user_id,omitempty"`
-	// MsgID is, for chat, the id of the client's send-text message.
-	MsgID string `json:"msg_id,omitempty"`
+	// MsgID is, for chat, the id of the client's send-text message, an empty
+	// one included. It is nil, and left out, for anything else.
+	MsgID *string `json:"msg_id,omitempty"`
 	// Perception is, for a transcription, how the user said it, when it comes
 	// with a reading. Part of expressive conversation (alpha).
 	Perception []UserPerceptionSignal `json:"perception,omitempty"`

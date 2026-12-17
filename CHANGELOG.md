@@ -12,6 +12,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** `rtvi.UserInputData.MsgID` is a `*string`: it is set, an empty
+  id included, for chat, and nil for anything else. A send-text with an empty
+  id is acknowledged with `"msg_id": ""`, where the field was left out.
 - **Breaking:** `text.ExpandNumbers` takes options and cuts off at
   `text.DefaultDigitCutoff` (2025) by default. Use
   `text.ExpandNumbers(text.WithDigitCutoff(n))` where `text.ExpandNumbers(n)`
@@ -455,6 +458,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- RTVI bot-ready, server-response and error-response always carry `"id"`,
+  an empty one included, as the protocol requires. An answer to a client
+  message with `"id": ""`, or a bot-ready sent before any client-ready, left
+  it out.
 - The runner's `/start` reads each field for what its value is, so a field of
   an unexpected type no longer discards the whole request, and the body
   reaches the bot as sent. LiveKit credential and token failures are a plain

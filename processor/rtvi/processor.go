@@ -394,7 +394,7 @@ func (o *Observer) userInputMessages(f frames.Frame) ([]Message, bool) {
 	case *SendTextFrame:
 		d = UserInputData{
 			Text: fr.Text, InputType: UserInputChat, Timestamp: frames.NowTimestamp(), Final: true,
-			MsgID: fr.MsgID,
+			MsgID: &fr.MsgID,
 		}
 		// The sender of a chat message is known only to some transports.
 		if fr.UserID != "" {
