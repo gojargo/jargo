@@ -194,6 +194,36 @@ type Message struct {
 	// endpoint that reads a field of its own is served without that field
 	// reaching the endpoints that would reject it.
 	Extra map[string]any `json:"-"`
+	// Raw is the message exactly as it was given, when it was read from plain
+	// data: a message written in this format and held as a map, as one that
+	// crossed a process boundary arrives. It is sent as it stands, with Role and
+	// Extra applied over it, so the fields this type does not model reach the
+	// API untouched. The modeled fields are filled from it for reading.
+	Raw map[string]any `json:"-"`
+}
+
+// UnmarshalJSON reads a message given as plain data. The whole message is kept
+// in Raw, and the modeled fields are filled from it as far as they read.
+func (m *Message) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var modeled struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCalls  []ToolCall      `json:"tool_calls"`
+		ToolCallID string          `json:"tool_call_id"`
+	}
+	// A field of another shape than the one modeled is left unread here; Raw
+	// still carries it.
+	_ = json.Unmarshal(data, &modeled)
+	out := Message{Role: modeled.Role, ToolCalls: modeled.ToolCalls, ToolCallID: modeled.ToolCallID, Raw: raw}
+	if json.Unmarshal(modeled.Content, &out.Content) != nil {
+		_ = json.Unmarshal(modeled.Content, &out.ContentParts)
+	}
+	*m = out
+	return nil
 }
 
 // MarshalJSON encodes the message, sending the content as parts when it has
@@ -201,6 +231,12 @@ type Message struct {
 // carries tool calls and no content is sent without a content key, as the
 // conversation writes one.
 func (m Message) MarshalJSON() ([]byte, error) {
+	if m.Raw != nil {
+		out := maps.Clone(m.Raw)
+		out["role"] = m.Role
+		maps.Copy(out, m.Extra)
+		return json.Marshal(out)
+	}
 	// plain drops the method set, so marshaling it does not recurse.
 	type plain Message
 	var base any = plain(m)
@@ -419,11 +455,7 @@ func toMessages(msgs []frames.Message, convertDeveloperToUser bool, files *Adapt
 		case len(m.ToolCalls) > 0:
 			out = append(out, assistantToolCalls(m))
 		default:
-			role := string(m.Role)
-			if convertDeveloperToUser && m.Role == frames.RoleDeveloper {
-				role = RoleUser
-			}
-			msg := Message{Role: role, Content: m.Text}
+			msg := Message{Role: string(m.Role), Content: m.Text}
 			if len(m.Content) > 0 {
 				msg.Content = ""
 				parts, err := contentParts(m.Content, files)
@@ -433,6 +465,15 @@ func toMessages(msgs []frames.Message, convertDeveloperToUser bool, files *Adapt
 				msg.ContentParts = parts
 			}
 			out = append(out, msg)
+		}
+	}
+	if convertDeveloperToUser {
+		// Every message is converted, one written in this format included: the
+		// endpoint has no developer role whoever wrote the message.
+		for i := range out {
+			if out[i].Role == RoleDeveloper {
+				out[i].Role = RoleUser
+			}
 		}
 	}
 	return out, nil

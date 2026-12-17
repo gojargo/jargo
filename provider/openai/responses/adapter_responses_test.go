@@ -224,6 +224,29 @@ func TestLLMSpecificMessagePassthrough(t *testing.T) {
 	}
 }
 
+// TestNativeItemGivenAsPlainDataIsSentAsGiven checks an item written in this
+// format and held as plain data, as one that crossed a bus arrives, is sent
+// whole, and a reasoning item held that way is sent in the shape the API takes.
+func TestNativeItemGivenAsPlainDataIsSentAsGiven(t *testing.T) {
+	t.Parallel()
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.NewLLMSpecificMessage(LLMSpecificID, map[string]any{
+		"type": "web_search_call", "id": "ws_1", "status": "completed",
+	}))
+	convo.AddMessage(frames.NewLLMSpecificMessage(LLMSpecificID, map[string]any{
+		"type": "reasoning", "id": "rs_1", "summary": []any{}, "status": "completed",
+	}))
+
+	raw, err := json.Marshal(paramsOf(t, convo, adapter.Options{}).Input)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"id":"ws_1","status":"completed","type":"web_search_call"},{"type":"reasoning","id":"rs_1","summary":[]}]`
+	if string(raw) != want {
+		t.Errorf("input = %s, want %s", raw, want)
+	}
+}
+
 // TestToInputMessages checks a plain conversation becomes message items, with
 // the system prompt as the developer message at their head.
 func TestToInputMessages(t *testing.T) {

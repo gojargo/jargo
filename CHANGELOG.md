@@ -747,6 +747,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   chat, Responses and realtime adapters. It was rejected, and every OpenAI
   custom tool of the toolset was left out of the request. A custom tool written
   as `chat.Tool` now also reaches a realtime session.
+- A message written in OpenAI's own format and held as plain data (as one that
+  crossed a bus arrives) is sent as it was given by the chat and Responses
+  adapters, list content and fields the adapter does not model included. A
+  chat message with list content failed to convert, and unmodeled fields were
+  dropped. `chat.Message` and `responses.InputItem` carry such a message in
+  `Raw`. The chat adapter's developer-to-user conversion now applies to these
+  messages too.
 
 ### Added
 

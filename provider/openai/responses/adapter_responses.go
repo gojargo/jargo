@@ -61,6 +61,37 @@ type InputItem struct {
 	// ContentParts carries a message's content as a list of parts instead of a
 	// plain string, and replaces Content when it is set.
 	ContentParts []ContentPart `json:"-"`
+	// Raw is the item exactly as it was given, when it was read from plain data:
+	// an item written in this format and held as a map, as one that crossed a
+	// process boundary arrives. It is sent as it stands, except for a reasoning
+	// item, which is always sent in the shape the API takes one in. The modeled
+	// fields are filled from it for reading.
+	Raw map[string]any `json:"-"`
+}
+
+// UnmarshalJSON reads an item given as plain data. The whole item is kept in
+// Raw, and the modeled fields are filled from it as far as they read.
+func (i *InputItem) UnmarshalJSON(data []byte) error {
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	// plain drops the method set, so decoding it does not recurse.
+	type plain InputItem
+	var modeled struct {
+		plain
+		Content json.RawMessage `json:"content"`
+	}
+	// A field of another shape than the one modeled is left unread here; Raw
+	// still carries it.
+	_ = json.Unmarshal(data, &modeled)
+	out := InputItem(modeled.plain)
+	if json.Unmarshal(modeled.Content, &out.Content) != nil {
+		_ = json.Unmarshal(modeled.Content, &out.ContentParts)
+	}
+	out.Raw = raw
+	*i = out
+	return nil
 }
 
 // The content part types a message's list of parts uses.
@@ -167,6 +198,9 @@ type SummaryPart struct {
 // empty or not, since the API requires one; its encrypted content is left off
 // when there is none rather than sent empty.
 func (i InputItem) MarshalJSON() ([]byte, error) {
+	if i.Raw != nil && i.Type != ItemReasoning {
+		return json.Marshal(i.Raw)
+	}
 	// plain drops the method set, so marshaling it does not recurse.
 	type plain InputItem
 	if i.Type != ItemReasoning && len(i.ContentParts) > 0 {

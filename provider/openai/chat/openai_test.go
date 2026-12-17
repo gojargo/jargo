@@ -363,6 +363,31 @@ func TestMessagesForLogging(t *testing.T) {
 	}
 }
 
+// TestNativeMessageGivenAsPlainDataIsSentAsGiven checks a message written in
+// this format and held as plain data, as one that crossed a bus arrives, is sent
+// whole: list content and fields this adapter does not model included.
+func TestNativeMessageGivenAsPlainDataIsSentAsGiven(t *testing.T) {
+	t.Parallel()
+	native := map[string]any{
+		"role":    "user",
+		"content": []any{map[string]any{"type": "text", "text": "hi"}},
+		"name":    "ada",
+	}
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.NewLLMSpecificMessage("openai", native))
+	convo.AddMessage(frames.NewLLMSpecificMessage("openai", map[string]any{"role": "developer", "content": "note"}))
+
+	p := paramsOf(t, convo, adapter.Options{ConvertDeveloperToUser: true})
+	raw, err := json.Marshal(p.Messages)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	want := `[{"content":[{"text":"hi","type":"text"}],"name":"ada","role":"user"},{"content":"note","role":"user"}]`
+	if string(raw) != want {
+		t.Errorf("messages = %s, want %s", raw, want)
+	}
+}
+
 // TestEmptyTextPartKeepsItsText checks a text part with no text still carries
 // the text field the API requires.
 func TestEmptyTextPartKeepsItsText(t *testing.T) {
