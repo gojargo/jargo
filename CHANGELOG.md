@@ -438,6 +438,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The WebRTC camera receiver now holds 512 packets while it assembles a
   frame, as the screen share's already did, so a large camera keyframe is no
   longer dropped.
+- The warning logged when both the service's `SystemInstruction` and an
+  initial system message in the context are set uses the same wording for
+  every adapter, and advises keeping system-level instructions in
+  `SystemInstruction` and supplementary guidance in context developer
+  messages. The OpenAI chat and Responses adapters also report the conflict
+  for a context that opens with a system message.
 
 ### Fixed
 

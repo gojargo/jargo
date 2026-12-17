@@ -386,9 +386,9 @@ func (b *Base) ExtractInitialSystem(
 		return system, msgs
 	}
 	if systemInstruction != "" {
-		b.warnOnce("both an instruction for this call and a system prompt on the conversation" +
-			" are set; using the instruction. The conversation's prompt is being sent as a user" +
-			" message so the provider is not given an empty conversation")
+		b.warnOnce("Both SystemInstruction and an initial system message in context are set." +
+			" Using SystemInstruction. The context system message is being converted to a user" +
+			" message to avoid sending an empty conversation history.")
 	}
 	return "", []frames.Message{{Role: frames.RoleUser, Text: system}}
 }
@@ -408,13 +408,16 @@ func (b *Base) ResolveSystemInstruction(
 ) string {
 	if fromContext != "" && systemInstruction != "" {
 		if discardContextSystem {
-			b.warnOnce("both an instruction for this call and a system prompt on the" +
-				" conversation are set; using the instruction")
+			// This provider takes the system instruction as a separate parameter,
+			// so only one of the two can be sent.
+			b.warnOnce("Both SystemInstruction and an initial system message in context are set." +
+				" Using SystemInstruction; the context system message is not sent to the model." +
+				" Move the prompt to SystemInstruction on the LLM service.")
 		} else {
-			b.warnOnce("both an instruction for this call and a system prompt on the" +
-				" conversation are set, which may be unintended. Both are being sent; consider" +
-				" giving system-level instructions on the conversation and keeping the call's" +
-				" instruction for supplementary guidance")
+			b.warnOnce("Both SystemInstruction and an initial system message in context are set," +
+				" which may be unintended. Keeping both, but consider using SystemInstruction for" +
+				" system-level instructions and developer messages in context for supplementary" +
+				" guidance.")
 		}
 	}
 	if systemInstruction != "" {

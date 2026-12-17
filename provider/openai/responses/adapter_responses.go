@@ -309,10 +309,16 @@ func (a *Adapter) LLMInvocationParams(
 	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	system := convo.System()
-	// Only the conflict is reported here: both are sent either way.
-	a.ResolveSystemInstruction(system, opts.SystemInstruction, false)
-
 	msgs := convo.MessagesFor(a.IDForLLMSpecificMessages())
+	// The conversation's prompt is its system field, or a system message it
+	// opens with. Only the conflict is reported here: both are sent either way.
+	initial := system
+	if initial == "" && len(msgs) > 0 && !msgs[0].IsLLMSpecific() && msgs[0].Role == frames.RoleSystem &&
+		msgs[0].Content == nil {
+		initial = msgs[0].Text
+	}
+	a.ResolveSystemInstruction(initial, opts.SystemInstruction, false)
+
 	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
 		return Params{}, err
 	}

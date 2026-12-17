@@ -89,7 +89,7 @@ func TestContextPromptSentBesideTheInstruction(t *testing.T) {
 			t.Errorf("item 0 = %+v, want the conversation's prompt as a developer message", p.Input[0])
 		}
 	}
-	if got := warnings(); strings.Count(got, "Both are being sent") != 1 {
+	if got := warnings(); strings.Count(got, "Keeping both") != 1 {
 		t.Errorf("warnings = %q, want the conflict reported once", got)
 	}
 }
@@ -221,6 +221,25 @@ func TestLLMSpecificMessagePassthrough(t *testing.T) {
 	}
 	if items[0].Role != RoleUser || items[1].Type != ItemFuncCall {
 		t.Errorf("input = %+v, want the user message then the function call", items)
+	}
+}
+
+// TestLeadingSystemMessageWithInstructionWarns checks a conversation that opens
+// with a system message is reported in conflict with an instruction, as one
+// carrying its prompt in the system field is.
+func TestLeadingSystemMessageWithInstructionWarns(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "You are helpful."})
+	convo.AddUserMessage("Hello")
+	warnings := capturedWarnings(t)
+
+	p := paramsOf(t, convo, adapter.Options{SystemInstruction: "Be concise."})
+
+	if got := warnings(); !strings.Contains(got, "Keeping both") {
+		t.Errorf("warnings = %q, want the conflict reported", got)
+	}
+	if p.Instructions != "Be concise." || len(p.Input) != 2 {
+		t.Errorf("params = %+v, want the instruction beside both messages", p)
 	}
 }
 

@@ -394,24 +394,30 @@ func (a *Adapter) LLMInvocationParams(
 	ctx context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
 	system := convo.System()
-	// Only the conflict is resolved here, not the prompt's position: OpenAI
-	// carries the conversation's prompt in the messages either way.
-	instruction := a.ResolveSystemInstruction(system, opts.SystemInstruction, false)
-
 	msgs := convo.MessagesFor(a.IDForLLMSpecificMessages())
-	out := make([]Message, 0, len(msgs)+2)
-	if instruction != "" {
-		out = append(out, Message{Role: RoleSystem, Content: instruction})
-	}
-	if system != "" {
-		out = append(out, Message{Role: RoleSystem, Content: system})
-	}
 	if err := a.PrepareFileContent(ctx, a, convo); err != nil {
 		return Params{}, err
 	}
 	converted, err := toMessages(msgs, opts.ConvertDeveloperToUser, a)
 	if err != nil {
 		return Params{}, err
+	}
+
+	// The conversation's prompt is its system field, or a system message it
+	// opens with. Only the conflict is resolved here, not the prompt's position:
+	// OpenAI carries the conversation's prompt in the messages either way.
+	initial := system
+	if initial == "" && len(converted) > 0 && converted[0].Role == RoleSystem && len(converted[0].ContentParts) == 0 {
+		initial = converted[0].Content
+	}
+	instruction := a.ResolveSystemInstruction(initial, opts.SystemInstruction, false)
+
+	out := make([]Message, 0, len(converted)+2)
+	if instruction != "" {
+		out = append(out, Message{Role: RoleSystem, Content: instruction})
+	}
+	if system != "" {
+		out = append(out, Message{Role: RoleSystem, Content: system})
 	}
 	out = append(out, converted...)
 

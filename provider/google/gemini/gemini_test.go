@@ -149,7 +149,7 @@ func TestSystemInstructionReplacesTheContextPrompt(t *testing.T) {
 	if p.SystemInstruction != "Be concise." {
 		t.Errorf("instruction = %q, want the call's own", p.SystemInstruction)
 	}
-	if got := warnings(); !strings.Contains(got, "using the instruction") {
+	if got := warnings(); !strings.Contains(got, "is not sent to the model") {
 		t.Errorf("warnings = %q, want the conflict reported", got)
 	}
 }

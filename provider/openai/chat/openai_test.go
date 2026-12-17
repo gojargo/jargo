@@ -166,6 +166,23 @@ func TestBothSystemInstructionAndContextSystemWarns(t *testing.T) {
 	}
 }
 
+// TestLeadingSystemMessageWithInstructionWarns checks a conversation that opens
+// with a system message, rather than carrying its prompt in the system field,
+// is reported in conflict with an instruction the same way, and both are sent.
+func TestLeadingSystemMessageWithInstructionWarns(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "You are helpful."})
+	convo.AddUserMessage("Hello")
+	warnings := capturedWarnings(t)
+
+	p := paramsOf(t, convo, adapter.Options{SystemInstruction: "Be concise."})
+
+	if got := warnings(); !strings.Contains(got, "Keeping both") {
+		t.Errorf("warnings = %q, want the conflict reported", got)
+	}
+	wantRoles(t, p.Messages, RoleSystem, RoleSystem, RoleUser)
+}
+
 // TestDeveloperMessageWithInstructionDoesNotWarn checks the conflict is about
 // the system prompt alone: a developer message is not one, and carries no
 // instruction to clash with.
