@@ -2,6 +2,7 @@ package jev
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/ordered"
 	"github.com/gojargo/jargo/internal/pytext"
+	"github.com/google/uuid"
 )
 
 // MaxChoiceOptions is the most options Jev takes in one choice question.
@@ -102,11 +104,41 @@ func (c *Classifier) Cleanup(ctx context.Context) error {
 	return err
 }
 
+// SupportsImages reports that Jev can see images.
+func (c *Classifier) SupportsImages() bool { return true }
+
+// jevImageFormats are the image formats Jev takes, by content type.
+//
+//nolint:gochecknoglobals // a fixed table
+var jevImageFormats = map[string]string{classifier.ImagePNG: "png", classifier.ImageJPEG: "jpg"}
+
 // AskQuestions implements classifier.Asker, answering the questions in one
-// request.
+// request. Images go to Jev as assets by reference, the references ahead of
+// the state they come with: {"images": [<refs>], "state": <state>}.
 func (c *Classifier) AskQuestions(
-	ctx context.Context, state any, questions []classifier.Named[classifier.Question], _ []classifier.Input,
+	ctx context.Context, state any, questions []classifier.Named[classifier.Question], inputs []classifier.Input,
 ) (map[string]classifier.Result, *frames.LLMTokenUsage, error) {
+	var assets []NamedAsset
+	for _, in := range inputs {
+		img, ok := in.(classifier.Image)
+		if !ok {
+			continue
+		}
+		a, err := asset(img)
+		if err != nil {
+			return nil, nil, err
+		}
+		assets = append(assets, NamedAsset{Ref: uuid.NewString(), Asset: a})
+	}
+	if len(assets) > 0 {
+		// Jev reads an image wherever its reference appears, so the references
+		// go ahead of the state they come with.
+		refs := make([]string, len(assets))
+		for i, a := range assets {
+			refs[i] = a.Ref
+		}
+		state = ordered.Object{{Key: "images", Value: refs}, {Key: "state", Value: state}}
+	}
 	jevQuestions := make([]NamedQuestion, 0, len(questions))
 	for _, q := range questions {
 		jq, err := toJev(q.Question)
@@ -115,7 +147,7 @@ func (c *Classifier) AskQuestions(
 		}
 		jevQuestions = append(jevQuestions, NamedQuestion{Name: q.Name, Question: jq})
 	}
-	answers, usage, err := c.client.Ask(ctx, state, jevQuestions)
+	answers, usage, err := c.client.Ask(ctx, state, jevQuestions, assets...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -132,6 +164,15 @@ func (c *Classifier) AskQuestions(
 		CompletionTokens: int64(usage.OutputTokens),
 		TotalTokens:      int64(usage.InputTokens + usage.OutputTokens),
 	}, nil
+}
+
+// asset is an image in Jev's own format.
+func asset(img classifier.Image) (Asset, error) {
+	format, ok := jevImageFormats[img.ContentType]
+	if !ok {
+		return Asset{}, fmt.Errorf("%w: Jev takes PNG or JPEG images, got %s", classifier.ErrClassifier, img.ContentType)
+	}
+	return Asset{Type: "image", Format: format, DataBase64: base64.StdEncoding.EncodeToString(img.Data)}, nil
 }
 
 // toJev writes a question in Jev's own format.

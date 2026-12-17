@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -109,6 +110,27 @@ type NamedQuestion struct {
 	Question Question
 }
 
+// Asset is an image in Jev's own format.
+type Asset struct {
+	// Type is "image".
+	Type string `json:"type"`
+	// Format is the image's format: "png" or "jpg".
+	Format string `json:"format"`
+	// DataBase64 is the encoded image, in base64.
+	DataBase64 string `json:"data_base64"`
+}
+
+// NamedAsset is an asset with the reference it goes by. The reference must
+// appear in the state or the questions, where Jev reads the image in its
+// place.
+type NamedAsset struct {
+	Ref   string
+	Asset Asset
+}
+
+// imagesHeader is the header a request carrying images sets.
+const imagesHeader = "TypeSafe-Danger-Zone-Images"
+
 // Client is an HTTP client for Jev's systemone endpoint.
 //
 // It holds one HTTP/2 connection pool, so many small requests share a
@@ -204,7 +226,7 @@ func (c *Client) Connect(ctx context.Context) error {
 	if c.connected {
 		return nil
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/v1/models", nil)
+	resp, err := c.do(ctx, http.MethodGet, "/v1/models", nil, nil)
 	if err != nil {
 		return fmt.Errorf("%w: could not connect to Jev: %w", classifier.ErrClassifier, err)
 	}
@@ -228,13 +250,14 @@ func (c *Client) Close() {
 }
 
 // Ask sends questions about one state and returns Jev's answers, by the same
-// names and in Jev's own format, and the tokens the request used.
+// names and in Jev's own format, and the tokens the request used. Assets are
+// the images the state or the questions refer to, by reference.
 //
 // It fails with an error wrapping classifier.ErrClassifier when Jev rejected
 // the request, kept refusing it because it was busy, could not be reached, or
 // left a question unanswered.
 func (c *Client) Ask(
-	ctx context.Context, state any, questions []NamedQuestion,
+	ctx context.Context, state any, questions []NamedQuestion, assets ...NamedAsset,
 ) (map[string]map[string]any, Usage, error) {
 	if c.isClosed() {
 		return nil, Usage{}, fmt.Errorf("%w: Jev request failed: the client is closed", classifier.ErrClassifier)
@@ -243,15 +266,23 @@ func (c *Client) Ask(
 	for _, q := range questions {
 		qs.Set(q.Name, q.Question)
 	}
-	body, err := ordered.Marshal(ordered.Object{
+	request := ordered.Object{
 		{Key: "model", Value: c.model}, {Key: "state", Value: state}, {Key: "questions", Value: qs},
-	})
+	}
+	if len(assets) > 0 {
+		refs := ordered.Object{}
+		for _, a := range assets {
+			refs.Set(a.Ref, a.Asset)
+		}
+		request.Set("assets", refs)
+	}
+	body, err := ordered.Marshal(request)
 	if err != nil {
 		return nil, Usage{}, fmt.Errorf("%w: cannot write the request: %w", classifier.ErrClassifier, err)
 	}
 
 	for attempt := 1; ; attempt++ {
-		data, status, err := c.post(ctx, body)
+		data, status, err := c.post(ctx, body, len(assets) > 0)
 		if err != nil {
 			return nil, Usage{}, fmt.Errorf("%w: Jev request failed: %w", classifier.ErrClassifier, err)
 		}
@@ -336,8 +367,12 @@ func errorMessage(data []byte) string {
 }
 
 // post sends a question and returns the reply's body and status.
-func (c *Client) post(ctx context.Context, body []byte) ([]byte, int, error) {
-	resp, err := c.do(ctx, http.MethodPost, "/v1/systemone", body)
+func (c *Client) post(ctx context.Context, body []byte, images bool) ([]byte, int, error) {
+	var header http.Header
+	if images {
+		header = http.Header{imagesHeader: []string{"true"}}
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/v1/systemone", body, header)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -349,12 +384,13 @@ func (c *Client) post(ctx context.Context, body []byte) ([]byte, int, error) {
 	return buf.Bytes(), resp.StatusCode, nil
 }
 
-// do sends one request with the auth header.
-func (c *Client) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
+// do sends one request with the auth header and any other headers given.
+func (c *Client) do(ctx context.Context, method, path string, body []byte, header http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
+	maps.Copy(req.Header, header)
 	req.Header.Set("Authorization", "Bearer "+c.apiKey)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

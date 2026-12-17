@@ -2,6 +2,7 @@ package jev
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +34,7 @@ type seen struct {
 
 type seenRequest struct {
 	method, path, auth string
+	images             string
 	body               map[string]any
 }
 
@@ -66,7 +69,8 @@ func stub(
 		_ = json.Unmarshal(data, &body)
 		s.mu.Lock()
 		s.requests = append(s.requests, seenRequest{
-			method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), body: body,
+			method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"),
+			images: r.Header.Get("TypeSafe-Danger-Zone-Images"), body: body,
 		})
 		s.mu.Unlock()
 		handle(w, r)
@@ -724,5 +728,104 @@ func TestLive(t *testing.T) {
 	}
 	if c.Client().Usage().InputTokens == 0 {
 		t.Fatal("no tokens counted")
+	}
+}
+
+func TestClientSendsAssetsWithTheImagesHeader(t *testing.T) {
+	c, s := stub(t, replyWith(`{"type": "noul", "noul": 0.9}`))
+	asset := Asset{Type: "image", Format: "jpg", DataBase64: "anBlZw=="}
+	state := map[string]any{"images": []string{"ref-1"}, "state": "a frame"}
+	if _, _, err := c.Ask(t.Context(), state, noul("a person?"), NamedAsset{Ref: "ref-1", Asset: asset}); err != nil {
+		t.Fatal(err)
+	}
+	r := s.all()[0]
+	if r.images != "true" {
+		t.Errorf("images header = %q, want true", r.images)
+	}
+	want := map[string]any{"ref-1": map[string]any{"type": "image", "format": "jpg", "data_base64": "anBlZw=="}}
+	if !reflect.DeepEqual(r.body["assets"], want) {
+		t.Errorf("assets = %v, want %v", r.body["assets"], want)
+	}
+}
+
+func TestClientSendsNoImagesHeaderWithoutAssets(t *testing.T) {
+	c, s := stub(t, replyWith(`{"type": "noul", "noul": 0.9}`))
+	if _, _, err := c.Ask(t.Context(), "a", noul("?")); err != nil {
+		t.Fatal(err)
+	}
+	r := s.all()[0]
+	if r.images != "" {
+		t.Errorf("images header = %q, want none", r.images)
+	}
+	if _, ok := r.body["assets"]; ok {
+		t.Errorf("body = %v, want no assets", r.body)
+	}
+}
+
+func TestImagesAreReferencedAheadOfTheState(t *testing.T) {
+	client, s := stub(t, replyWith(`{"type": "noul", "noul": 0.99}`))
+	c, err := New(Config{Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.SupportsImages() {
+		t.Fatal("SupportsImages = false")
+	}
+	png := classifier.Image{Data: []byte("png bytes"), ContentType: classifier.ImagePNG}
+	jpeg := classifier.Image{Data: []byte("jpeg bytes"), ContentType: classifier.ImageJPEG}
+	question := []classifier.Named[classifier.YesNoQuestion]{
+		{Name: "answer", Question: classifier.YesNoQuestion{Instructions: "is there a red circle?"}},
+	}
+
+	if _, err := c.YesNo(t.Context(), "a camera frame", question, png, jpeg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.YesNo(t.Context(), "no frame", question); err != nil {
+		t.Fatal(err)
+	}
+
+	all := s.all()
+	st, _ := all[0].body["state"].(map[string]any)
+	refs, _ := st["images"].([]any)
+	if len(refs) != 2 || refs[0] == refs[1] || st["state"] != "a camera frame" || len(st) != 2 {
+		t.Fatalf("state = %v, want two distinct references and the state", all[0].body["state"])
+	}
+	first, _ := refs[0].(string)
+	second, _ := refs[1].(string)
+	want := map[string]any{
+		first: map[string]any{
+			"type": "image", "format": "png", "data_base64": base64.StdEncoding.EncodeToString([]byte("png bytes")),
+		},
+		second: map[string]any{
+			"type": "image", "format": "jpg", "data_base64": base64.StdEncoding.EncodeToString([]byte("jpeg bytes")),
+		},
+	}
+	if !reflect.DeepEqual(all[0].body["assets"], want) {
+		t.Errorf("assets = %v, want %v", all[0].body["assets"], want)
+	}
+	if all[0].images != "true" {
+		t.Errorf("images header = %q, want true", all[0].images)
+	}
+	if all[1].body["state"] != "no frame" {
+		t.Errorf("state without images = %v", all[1].body["state"])
+	}
+	if _, ok := all[1].body["assets"]; ok {
+		t.Errorf("body without images = %v, want no assets", all[1].body)
+	}
+}
+
+func TestAnImageJevCannotReadIsAnErrorBeforeAnyRequest(t *testing.T) {
+	client, s := stub(t, replyWith(`{"type": "noul", "noul": 0.5}`))
+	c, err := New(Config{Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	webp := classifier.Image{Data: []byte("webp bytes"), ContentType: classifier.ImageWebP}
+	_, err = c.YesNo(t.Context(), "a frame",
+		[]classifier.Named[classifier.YesNoQuestion]{{Name: "answer", Question: classifier.YesNoQuestion{Instructions: "?"}}},
+		webp)
+	wantClassifierError(t, err, "PNG or JPEG images, got image/webp")
+	if n := len(s.all()); n != 0 {
+		t.Errorf("%d requests sent, want none", n)
 	}
 }
