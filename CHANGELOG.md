@@ -500,6 +500,8 @@ Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as 
 
 Fish Audio TTS defaults to the `s3-pro` model, and S3 models take the bracket expression tags S2 models do.
 
+AssemblyAI TTS defaults to the Montgomery voice (`aai-montgomery`), and only in English or with no language set: in another language a service without a voice speaks the server's default voice for it.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1173,6 +1175,8 @@ Mistral TTS takes a watermarking choice, sent as `watermarking` only when set: `
 Mistral STT takes context biasing, keyphrases that steer transcription toward expected names and terms: `STTConfig.ContextBias`, and the `context_bias` setting of `mistral.STTSettings`, sent in the session update. A model without context biasing (the default voxtral-mini-transcribe-realtime-2602) is not sent it, and a warning says so.
 
 AssemblyAI STT reports the `Error` message AssemblyAI sends before closing a session, as `AssemblyAI STT error [code]: message`, categorized by its code: 1008 as authentication, 3006 and 3007 as an invalid request, 3009 as a rate limit, and any other as unknown.
+
+AssemblyAI TTS speaks the 25 languages of assemblyai-tts-1-1 (Afrikaans to Vietnamese, with Mandarin and Cantonese named apart and Hong Kong Chinese read as Cantonese). In Japanese, Chinese and Cantonese, whether set or reported by Begin as the voice's own, the word frames keep the text's own spacing. A voice_not_paired refusal with no model set says which model to name.
 
 ### Deprecated
 

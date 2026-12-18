@@ -14,10 +14,18 @@ import (
 //
 // Voice is the API's voice_id: any voice by its ID, an AssemblyAI voice by its
 // library slug, such as "aai-jane", or a cloned voice by the slug the AssemblyAI
-// dashboard shows. It defaults to Audrey; cleared, it leaves the voice to the
-// server. Language is the language the session speaks, and Model names the
-// model, such as "assemblyai-tts-1". Unset, the session speaks the voice's own
-// language and runs on that language's default model.
+// dashboard shows. Unset, the voice is Montgomery when Language is English or
+// unset, and otherwise the server's default voice for that language.
+//
+// Language is the language the session speaks. Set it to the language of the
+// text, as the server does not detect it; unset, the session speaks the
+// voice's own language.
+//
+// Model names the model: "assemblyai-tts-1-1", which speaks 25 languages, or
+// "assemblyai-tts-1", which speaks English, Spanish, German, French, Italian
+// and Portuguese. Unset, the session runs on the server's default model,
+// assemblyai-tts-1-1. A custom voice works only on a model it is ready on, so
+// one ready only on assemblyai-tts-1 needs that model named.
 //
 // The session is configured when it connects, so a change to any of them
 // reconnects.
@@ -30,7 +38,10 @@ type TTSSettings struct {
 // to the server.
 func newTTSSettings(cfg TTSConfig) *TTSSettings {
 	s := &TTSSettings{}
-	s.Voice = settings.Set(cfg.VoiceID)
+	s.Voice = settings.Cleared[string]()
+	if cfg.VoiceID != "" {
+		s.Voice = settings.Set(cfg.VoiceID)
+	}
 	s.Model = settings.Cleared[string]()
 	if cfg.Model != "" {
 		s.Model = settings.Set(cfg.Model)

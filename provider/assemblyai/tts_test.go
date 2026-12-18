@@ -60,6 +60,9 @@ type ttsServerOptions struct {
 	// expiresIn sets the first session's expires_at; zero, and every later
 	// session, lasts an hour.
 	expiresIn time.Duration
+	// splitWords splits a request's text into the units WordBoundaries lists;
+	// nil splits it at spaces.
+	splitWords func(string) []string
 }
 
 // captured is what the fake server saw.
@@ -234,7 +237,11 @@ func fakeTTSServer(t *testing.T, opts ttsServerOptions) (endpoint string, got *c
 				send(map[string]any{"type": ttsMsgFlushDone, "flush_id": flushID, "audio_duration_ms": duration})
 				if !opts.noWordBoundaries {
 					words := []map[string]any{}
-					for i, word := range strings.Fields(buffer.String()) {
+					split := strings.Fields
+					if opts.splitWords != nil {
+						split = opts.splitWords
+					}
+					for i, word := range split(buffer.String()) {
 						words = append(words, map[string]any{
 							"word":       word,
 							"start":      sessionMs + i*wordMs,
@@ -954,17 +961,81 @@ func TestTTSDefaultVoiceIsSentAndLanguageIsLeftToTheServer(t *testing.T) {
 	}
 }
 
-// A voice given no value leaves the voice to the server.
-func TestTTSClearedVoiceLeavesTheVoiceToTheServer(t *testing.T) {
+// Without a voice, Montgomery speaks English, and a session with no language
+// set.
+func TestTTSMontgomerySpeaksEnglishWithoutAVoice(t *testing.T) {
 	t.Parallel()
-	_, s := newTTS(TTSConfig{APIKey: "test-key"})
-	delta := &TTSSettings{}
-	delta.Voice = settings.Cleared[string]()
-	if _, err := settings.Apply(s.live, delta); err != nil {
-		t.Fatal(err)
+	for _, lang := range []language.Language{"", language.English, language.EnglishGB, "english"} {
+		_, s := newTTS(TTSConfig{APIKey: "test-key", Language: lang})
+		delta := &TTSSettings{}
+		delta.Voice = settings.Cleared[string]()
+		if _, err := settings.Apply(s.live, delta); err != nil {
+			t.Fatal(err)
+		}
+		if got := urlQuery(t, s).Get("voice_id"); got != defaultTTSVoiceID {
+			t.Errorf("%q: voice_id = %q, want %q", lang, got, defaultTTSVoiceID)
+		}
 	}
-	if q := urlQuery(t, s); q.Has("voice_id") {
-		t.Errorf("voice_id = %q, want it left to the server", q.Get("voice_id"))
+}
+
+// In another language, a session without a voice speaks that language's
+// default voice, which the server picks.
+func TestTTSOtherLanguagesWithoutAVoiceUseTheLanguageDefaultVoice(t *testing.T) {
+	t.Parallel()
+	for _, lang := range []language.Language{language.Japanese, language.Spanish, "korean"} {
+		_, s := newTTS(TTSConfig{APIKey: "test-key", Language: lang})
+		if q := urlQuery(t, s); q.Has("voice_id") {
+			t.Errorf("%q: voice_id = %q, want it left to the server", lang, q.Get("voice_id"))
+		}
+	}
+}
+
+func TestTTSVoiceIsSentInAnyLanguage(t *testing.T) {
+	t.Parallel()
+	_, s := newTTS(TTSConfig{APIKey: "test-key", VoiceID: "aai-jane", Language: language.Japanese})
+	q := urlQuery(t, s)
+	if q.Get("voice_id") != "aai-jane" || q.Get("language") != "japanese" {
+		t.Errorf("query = %v, want voice aai-jane and language japanese", q)
+	}
+}
+
+func TestTTS11LanguagesMapToLanguageNames(t *testing.T) {
+	t.Parallel()
+	for l, name := range map[language.Language]string{
+		language.Afrikaans:  "afrikaans",
+		"ar-EG":             "arabic",
+		language.Catalan:    "catalan",
+		language.Danish:     "danish",
+		"nl-BE":             "dutch",
+		language.Finnish:    "finnish",
+		language.Hebrew:     "hebrew",
+		language.Hindi:      "hindi",
+		"ja-JP":             "japanese",
+		language.Korean:     "korean",
+		language.Romanian:   "romanian",
+		language.Russian:    "russian",
+		language.Swedish:    "swedish",
+		language.Turkish:    "turkish",
+		"ur-PK":             "urdu",
+		language.Vietnamese: "vietnamese",
+		// Mandarin
+		language.Chinese:           "chinese",
+		"zh-CN":                    "chinese",
+		"zh-TW":                    "chinese",
+		language.MandarinChinese:   "chinese",
+		language.MandarinChineseCN: "chinese",
+		// Cantonese, including Hong Kong Chinese
+		language.YueChineseCantonese:   "cantonese",
+		language.YueChineseCantoneseCN: "cantonese",
+		language.ChineseHK:             "cantonese",
+		// Bokmål, the only Norwegian the API speaks
+		language.Norwegian:         "norwegian",
+		language.NorwegianBokmalNO: "norwegian",
+		language.NorwegianNynorsk:  "norwegian",
+	} {
+		if got := assemblyaiTTSLanguage(l); got != name {
+			t.Errorf("%s: language = %q, want %q", l, got, name)
+		}
 	}
 }
 

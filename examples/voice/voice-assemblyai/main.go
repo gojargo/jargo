@@ -51,7 +51,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 
 	tts := assemblyai.NewTTS(assemblyai.TTSConfig{
 		APIKey:  os.Getenv("ASSEMBLYAI_API_KEY"),
-		VoiceID: "49c443a4-8a1d-5f7e-b70b-98bdbd9823c3", // Audrey
+		VoiceID: "aai-montgomery", // Montgomery
 	})
 
 	llm := chat.NewLLM(chat.LLMConfig{APIKey: os.Getenv("OPENAI_API_KEY")})
