@@ -10,15 +10,20 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/tasks"
 )
 
 const (
@@ -54,7 +59,21 @@ const (
 	// fluxTTSWarningNoActiveSpeech is the warning code for an Interrupt the
 	// server had no turn left to cancel.
 	fluxTTSWarningNoActiveSpeech = "NO_ACTIVE_SPEECH"
+	// fluxPlaybackOffsetTimeMs is the unit of an Interrupt's playback offset.
+	fluxPlaybackOffsetTimeMs = "time_ms"
+	// fluxFlushHoldTimeout is how long a pipeline flush waits for Flux to say
+	// which words of an interrupted turn were played. Flux answers in about a
+	// network round trip.
+	fluxFlushHoldTimeout = 500 * time.Millisecond
 )
+
+// fluxIgnoredInterruptWarnings are the warnings for an Interrupt the server
+// ignored, so no SpeechInterrupted answers it.
+//
+//nolint:gochecknoglobals // lookup table, read-only
+var fluxIgnoredInterruptWarnings = []string{
+	fluxTTSWarningNoActiveSpeech, "NO_AUDIO_GENERATED", "INTERRUPT_IN_PROGRESS", "INVALID_INTERRUPT_OFFSET",
+}
 
 // fluxTTSConfigureFields are the settings Flux can change on an open
 // connection, with a Configure message. Every other setting is a query
@@ -251,11 +270,14 @@ func buildFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) *tts.Base {
 // newFluxTTS builds the service and the synthesizer behind it.
 func newFluxTTS(cfg FluxTTSConfig, opts ...tts.Option) (*tts.Base, *fluxSynth) {
 	cfg = cfg.withDefaults()
-	s := &fluxSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newFluxTTSSettings(cfg)}
+	s := &fluxSynth{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, live: newFluxTTSSettings(cfg), now: time.Now}
 	opts = append([]tts.Option{tts.WithTextAggregationMode(cfg.TextAggregationMode)}, opts...)
 	opts = append([]tts.Option{tts.WithPushStartFrame(true)}, opts...)
 	b := tts.New("DeepgramFluxTTS", s, opts...)
 	s.base = b
+	s.pushDownstream = func(ctx context.Context, f frames.Frame) error {
+		return b.PushFrame(ctx, f, processor.Downstream)
+	}
 	// The connection carries one Flux session, whose audio names no turn: it
 	// is labeled with the context playing, so replacing the connection leaves
 	// the open contexts to end as they would on their own.
@@ -297,11 +319,18 @@ type fluxSpeak struct {
 	Text string `json:"text"`
 }
 
-// fluxTTSControl is a control message: a Flush, an Interrupt, or a Configure
-// carrying the speed.
+// fluxTTSControl is a control message: a Flush, an Interrupt, possibly with
+// how much audio has played, or a Configure carrying the speed.
 type fluxTTSControl struct {
-	Type  string   `json:"type"`
-	Speed *float64 `json:"speed,omitempty"`
+	Type           string              `json:"type"`
+	Speed          *float64            `json:"speed,omitempty"`
+	PlaybackOffset *fluxPlaybackOffset `json:"playback_offset,omitempty"`
+}
+
+// fluxPlaybackOffset is how much of the audio Flux sent the user has heard.
+type fluxPlaybackOffset struct {
+	Type  string `json:"type"`
+	Value int64  `json:"value"`
 }
 
 // fluxTTSMessage is the subset of a Flux synthesis control message we read.
@@ -312,6 +341,7 @@ type fluxTTSMessage struct {
 	SpeechID               string          `json:"speech_id"`
 	AudioDurationMs        any             `json:"audio_duration_ms"`
 	AudioPlayedMs          any             `json:"audio_played_ms"`
+	TextSpoken             any             `json:"text_spoken"`
 	BillableCharacterCount any             `json:"billable_character_count"`
 	Applied                json.RawMessage `json:"applied"`
 	Code                   any             `json:"code"`
@@ -353,6 +383,56 @@ type fluxSynth struct {
 	// ws is the connection lifecycle: it holds the connection, runs the receive
 	// loop, restores a lost connection with backoff, and reports what fails.
 	ws *tts.Websocket
+
+	// now reads the clock the playout of the audio pushed is timed on.
+	now func() time.Time
+	// pushDownstream pushes a frame on from the service.
+	pushDownstream func(ctx context.Context, f frames.Frame) error
+
+	// mu guards the playback state below, which the frames pushed, the
+	// interruptions and the receive loop all read and change.
+	mu sync.Mutex
+	// interruptSent reports that an Interrupt went out during the
+	// interruption being handled.
+	interruptSent bool
+	// pendingInterrupts are the Interrupts Flux has not answered yet, oldest
+	// first, each with the prefix of the message its answer corrects, or ""
+	// for one whose answer corrects nothing.
+	pendingInterrupts []string
+	// heldFlushProbes are the pipeline flushes held until Flux says which
+	// words of an interrupted turn were played.
+	heldFlushProbes []*frames.PipelineFlushFrame
+	// flushHoldTask lets the held flushes go if Flux does not answer in time.
+	flushHoldTask *tasks.Task
+	// audioPushed is how much audio has been pushed on the connection, and
+	// playoutEndsAt when the audio pushed so far will have played.
+	audioPushed   time.Duration
+	playoutEndsAt time.Time
+	// lastInterruptOffset is the playback offset of the last Interrupt sent.
+	lastInterruptOffset time.Duration
+	// played is the context whose audio or text was pushed last.
+	played *fluxPlayedContext
+}
+
+// fluxPlayedContext is the audio context whose audio or text was pushed
+// downstream last.
+type fluxPlayedContext struct {
+	contextID string
+	// interruptible reports whether an interruption may discard the context.
+	interruptible bool
+	// prefix is the first words of the context's text, when that text goes
+	// into the conversation; they identify the message to correct.
+	prefix string
+}
+
+// resetPlaybackState forgets the audio played and the Interrupts sent on the
+// connection. The caller holds mu.
+func (s *fluxSynth) resetPlaybackState() {
+	s.audioPushed = 0
+	s.playoutEndsAt = time.Time{}
+	s.lastInterruptOffset = 0
+	s.played = nil
+	s.pendingInterrupts = nil
 }
 
 // SetAudioContextHost records the host this provider appends its audio to,
@@ -550,6 +630,10 @@ func (s *fluxSynth) handleMessage(ctx context.Context, m *fluxTTSMessage, raw []
 	name := s.base.Name()
 	switch m.Type {
 	case fluxTTSMsgConnected:
+		s.mu.Lock()
+		s.resetPlaybackState()
+		s.mu.Unlock()
+		s.releaseFlushProbes(ctx)
 		slog.Debug("deepgram flux tts connected", "service", name,
 			"request_id", m.RequestID, "model", m.ModelName)
 	case fluxTTSMsgSpeechStarted:
@@ -568,11 +652,8 @@ func (s *fluxSynth) handleMessage(ctx context.Context, m *fluxTTSMessage, raw []
 		s.host.AppendToAudioContext(contextID, stopped)
 		s.host.RemoveAudioContext(contextID)
 	case fluxTTSMsgSpeechInterrupted:
-		// Acknowledges an Interrupt. The total it reports is the audio the
-		// server generated, not the audio the user heard: the request carries
-		// no playback offset.
-		slog.Debug("deepgram flux tts speech interrupted", "service", name,
-			"speech_id", m.SpeechID, "audio_played_ms", m.AudioPlayedMs)
+		s.handleSpeechInterrupted(ctx, m)
+		s.releaseSettledFlushProbes(ctx)
 	case fluxTTSMsgSessionMetadata:
 		slog.Debug("deepgram flux tts session totals", "service", name, "message", string(raw))
 	case fluxTTSMsgConfigureSuccess:
@@ -584,7 +665,16 @@ func (s *fluxSynth) handleMessage(ctx context.Context, m *fluxTTSMessage, raw []
 		s.host.PushError(ctx, fmt.Sprintf("%s configuration rejected %v (%v=%v): %s",
 			name, m.Code, m.Field, m.Value, m.describe("Unknown failure")), nil)
 	case fluxTTSMsgWarning:
-		if fmt.Sprint(m.Code) == fluxTTSWarningNoActiveSpeech {
+		code := fmt.Sprint(m.Code)
+		if slices.Contains(fluxIgnoredInterruptWarnings, code) {
+			s.mu.Lock()
+			if len(s.pendingInterrupts) > 0 {
+				s.pendingInterrupts = s.pendingInterrupts[1:]
+			}
+			s.mu.Unlock()
+			s.releaseSettledFlushProbes(ctx)
+		}
+		if code == fluxTTSWarningNoActiveSpeech {
 			// Routine: a context outlives the turn that filled it, so an
 			// interruption late in playback sends an Interrupt the server has
 			// nothing left to cancel.
@@ -635,19 +725,287 @@ func (s *fluxSynth) FlushAudio(ctx context.Context, _ string) {
 	}
 }
 
+// InterceptPushFrame follows the audio and assistant text sent downstream, for
+// an interruption to say how much of it was heard, implementing
+// tts.FramePushInterceptor.
+//
+// A pipeline flush started after an interruption is held here until Flux says
+// which words were played and the conversation is corrected, so whoever
+// flushes before running the LLM (a client's typed message, say) sees only the
+// words the user heard.
+func (s *fluxSynth) InterceptPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) bool {
+	if dir != processor.Downstream {
+		return false
+	}
+	switch fr := f.(type) {
+	case *frames.TTSAudioRawFrame:
+		s.notePlayed(fr.ContextID)
+		duration := time.Duration(float64(fr.NumFrames()) / float64(fr.SampleRate) * float64(time.Second))
+		s.mu.Lock()
+		s.audioPushed += duration
+		s.playoutEndsAt = later(s.now(), s.playoutEndsAt).Add(duration)
+		s.mu.Unlock()
+	case *frames.TTSTextFrame:
+		s.notePlayed(fr.ContextID)
+		s.mu.Lock()
+		if s.played != nil && fr.AppendToContext && s.played.prefix == "" {
+			s.played.prefix = strings.Join(strings.Fields(fr.Text), " ")
+		}
+		s.mu.Unlock()
+	case *frames.PipelineFlushFrame:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if !fr.Returning && s.correctionPending() {
+			s.holdFlushProbe(ctx, fr)
+			return true
+		}
+	}
+	return false
+}
+
+// later is the later of two times.
+func later(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// notePlayed records contextID as the context pushed last, when it is a new
+// one.
+func (s *fluxSynth) notePlayed(contextID string) {
+	if contextID == "" {
+		return
+	}
+	s.mu.Lock()
+	same := s.played != nil && s.played.contextID == contextID
+	s.mu.Unlock()
+	if same {
+		return
+	}
+	interruptible := s.base.AudioContextInterruptible(contextID)
+	s.mu.Lock()
+	s.played = &fluxPlayedContext{contextID: contextID, interruptible: interruptible}
+	s.mu.Unlock()
+}
+
+// correctionPending reports whether an Interrupt Flux has not answered owes
+// the conversation a correction. The caller holds mu.
+func (s *fluxSynth) correctionPending() bool {
+	return slices.ContainsFunc(s.pendingInterrupts, func(prefix string) bool { return prefix != "" })
+}
+
+// holdFlushProbe holds a flush probe until Flux's correction is on its way to
+// the conversation. The caller holds mu.
+//
+// Flux reports no word timestamps, so each sentence reaches the conversation
+// whole, when its audio starts playing. After a barge-in the conversation
+// still holds the words the user never heard, until Flux says which were
+// played, about a network round trip later. (Services with word timestamps
+// need none of this: their words reach the conversation only as they play, so
+// it is right as soon as the interruption happens.)
+//
+// A spoken barge-in gives Flux that time: the LLM runs only once the user stops
+// talking. A typed message does not: the RTVI processor interrupts the bot,
+// flushes the pipeline, which returns once a PipelineFlushFrame has come out
+// the end, and then adds the user's text to the conversation and runs the
+// LLM. Without the hold, the LLM runs on the unheard words before Flux
+// answers.
+//
+// Holding that frame here until Flux answers, and pushing it right after the
+// correction, makes the flush return only once the conversation holds just the
+// words that were played. Only its first trip down is held; by its trip back
+// there is nothing left to wait for.
+func (s *fluxSynth) holdFlushProbe(ctx context.Context, probe *frames.PipelineFlushFrame) {
+	s.heldFlushProbes = append(s.heldFlushProbes, probe)
+	if s.flushHoldTask == nil {
+		s.flushHoldTask = s.base.CreateTask(context.WithoutCancel(ctx), "flush_hold", s.releaseFlushProbesOnTimeout)
+	}
+}
+
+// releaseFlushProbesOnTimeout lets the held probes go if Flux has not answered
+// in time.
+func (s *fluxSynth) releaseFlushProbesOnTimeout(ctx context.Context) {
+	if tasks.Sleep(ctx, fluxFlushHoldTimeout) != nil {
+		return
+	}
+	s.mu.Lock()
+	s.flushHoldTask = nil
+	// A correction this late would land after the turn that needed it.
+	for i := range s.pendingInterrupts {
+		s.pendingInterrupts[i] = ""
+	}
+	s.mu.Unlock()
+	s.releaseFlushProbes(ctx)
+}
+
+// releaseFlushProbes pushes the held probes on.
+func (s *fluxSynth) releaseFlushProbes(ctx context.Context) {
+	// Taken before waiting, so a probe held meanwhile waits for its own
+	// release.
+	s.mu.Lock()
+	probes, task := s.heldFlushProbes, s.flushHoldTask
+	s.heldFlushProbes, s.flushHoldTask = nil, nil
+	s.mu.Unlock()
+	if task != nil {
+		_ = s.base.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
+	}
+	for _, probe := range probes {
+		_ = s.pushDownstream(ctx, probe)
+	}
+}
+
+// releaseSettledFlushProbes lets the held probes go once Flux has answered
+// every Interrupt that owed a correction.
+func (s *fluxSynth) releaseSettledFlushProbes(ctx context.Context) {
+	s.mu.Lock()
+	settled := len(s.heldFlushProbes) > 0 && !s.correctionPending()
+	s.mu.Unlock()
+	if settled {
+		s.releaseFlushProbes(ctx)
+	}
+}
+
 // OnAudioContextInterrupted ends the turn on the connection when the user cuts
 // in, implementing tts.AudioContextInterrupter. An Interrupt ends the active
 // turn without closing the connection, so the acoustic state Flux keeps across
 // turns survives the interruption.
-func (s *fluxSynth) OnAudioContextInterrupted(ctx context.Context, _ string) {
+func (s *fluxSynth) OnAudioContextInterrupted(ctx context.Context, contextID string) {
+	s.mu.Lock()
+	var prefix string
+	if s.played != nil && s.played.contextID == contextID {
+		prefix = s.played.prefix
+	}
+	s.mu.Unlock()
+	s.sendInterrupt(ctx, prefix)
+}
+
+// OnInterruption interrupts a turn Flux has finished that is still playing,
+// implementing tts.InterruptionHandler. Flux generates faster than real time,
+// so a turn it has finished can still be playing, and it still reports which of
+// its words were played. Speech that must not be interrupted is left to play
+// out.
+func (s *fluxSynth) OnInterruption(ctx context.Context) {
+	s.mu.Lock()
+	sent := s.interruptSent
+	s.interruptSent = false
+	played := s.played
+	var prefix string
+	interrupt := !sent && played != nil && played.interruptible && s.playbackBacklog() > 0
+	if interrupt {
+		prefix = played.prefix
+	}
+	s.mu.Unlock()
+	if interrupt {
+		s.sendInterrupt(ctx, prefix)
+		s.mu.Lock()
+		s.interruptSent = false
+		s.mu.Unlock()
+	}
+}
+
+// playbackBacklog is how much of the audio pushed is still to play. The caller
+// holds mu.
+func (s *fluxSynth) playbackBacklog() time.Duration {
+	return max(0, s.playoutEndsAt.Sub(s.now()))
+}
+
+// sendInterrupt sends an Interrupt with how much audio has played, to learn
+// which words were heard. spokenPrefix names the message Flux's answer
+// corrects, "" for none.
+func (s *fluxSynth) sendInterrupt(ctx context.Context, spokenPrefix string) {
+	s.mu.Lock()
+	s.interruptSent = true
+	s.mu.Unlock()
 	if !s.Connected() {
 		return
 	}
-	// Interrupt takes no other field: Flux rejects unknown ones and closes the
-	// connection.
-	if err := s.send(context.WithoutCancel(ctx), fluxTTSControl{Type: fluxTTSMsgInterrupt}); err != nil {
-		slog.Error("deepgram flux tts: sending the Interrupt message failed", "service", s.base.Name(), "err", err)
+	s.mu.Lock()
+	offset := (s.audioPushed - s.playbackBacklog()).Truncate(time.Millisecond)
+	msg := fluxTTSControl{Type: fluxTTSMsgInterrupt}
+	// Flux ignores an offset that does not advance, but a bare Interrupt still
+	// cancels the speech.
+	advances := offset > s.lastInterruptOffset
+	if advances {
+		msg.PlaybackOffset = &fluxPlaybackOffset{Type: fluxPlaybackOffsetTimeMs, Value: offset.Milliseconds()}
+		slog.Debug("deepgram flux tts: interrupt with a playback offset", "service", s.base.Name(), "offset", offset)
+	} else {
+		spokenPrefix = ""
 	}
+	s.pendingInterrupts = append(s.pendingInterrupts, spokenPrefix)
+	s.mu.Unlock()
+
+	if err := s.send(context.WithoutCancel(ctx), msg); err != nil {
+		s.mu.Lock()
+		if n := len(s.pendingInterrupts); n > 0 {
+			s.pendingInterrupts = s.pendingInterrupts[:n-1]
+		}
+		s.mu.Unlock()
+		slog.Error("deepgram flux tts: sending the Interrupt message failed", "service", s.base.Name(), "err", err)
+		return
+	}
+	if advances {
+		s.mu.Lock()
+		s.lastInterruptOffset = offset
+		s.mu.Unlock()
+	}
+}
+
+// handleSpeechInterrupted rebases the playout clock on what Flux says was
+// played, and corrects the assistant's interrupted message to the words Flux
+// says were spoken.
+func (s *fluxSynth) handleSpeechInterrupted(ctx context.Context, m *fluxTTSMessage) {
+	s.mu.Lock()
+	var prefix string
+	if len(s.pendingInterrupts) > 0 {
+		prefix = s.pendingInterrupts[0]
+		s.pendingInterrupts = s.pendingInterrupts[1:]
+	}
+	slog.Debug("deepgram flux tts speech interrupted", "service", s.base.Name(),
+		"speech_id", m.SpeechID, "audio_played_ms", m.AudioPlayedMs, "text_spoken", m.TextSpoken)
+	if played, ok := m.AudioPlayedMs.(float64); ok {
+		s.audioPushed = time.Duration(played * float64(time.Millisecond))
+		s.playoutEndsAt = time.Time{}
+	}
+	s.mu.Unlock()
+	textSpoken, ok := m.TextSpoken.(string)
+	if prefix == "" || !ok {
+		return
+	}
+	spoken := strings.TrimSpace(textSpoken)
+	// Flux reports whole words only, so nothing reported does not mean nothing
+	// was heard (a long token without spaces partly played, say).
+	if spoken == "" {
+		return
+	}
+	_ = s.pushDownstream(ctx, frames.NewLLMMessagesTransformFrame(correctInterruptedMessage(prefix, spoken)))
+}
+
+// correctInterruptedMessage is the rewrite that replaces the text of the
+// interrupted assistant message, the one starting with prefix, with what was
+// spoken of it. Only the latest assistant message is a candidate: a reply
+// after it means the interrupted one is no longer the one to correct.
+func correctInterruptedMessage(prefix, spoken string) func([]frames.Message) []frames.Message {
+	return func(messages []frames.Message) []frames.Message {
+		for i := len(messages) - 1; i >= 0; i-- {
+			m := messages[i]
+			if m.Role != frames.RoleAssistant || m.LLM != "" || !plainText(m) {
+				continue
+			}
+			if strings.HasPrefix(strings.Join(strings.Fields(m.Text), " "), prefix) {
+				out := slices.Clone(messages)
+				out[i].Text = spoken
+				return out
+			}
+			break
+		}
+		return messages
+	}
+}
+
+// plainText reports whether a message's content is plain text.
+func plainText(m frames.Message) bool {
+	return len(m.Content) == 0 && (m.Text != "" || len(m.ToolCalls) == 0)
 }
 
 // Compile-time checks that the synthesizer answers to everything the base asks
@@ -656,6 +1014,8 @@ var (
 	_ tts.ContextSynthesizer      = (*fluxSynth)(nil)
 	_ tts.AudioFlusher            = (*fluxSynth)(nil)
 	_ tts.AudioContextInterrupter = (*fluxSynth)(nil)
+	_ tts.InterruptionHandler     = (*fluxSynth)(nil)
+	_ tts.FramePushInterceptor    = (*fluxSynth)(nil)
 	_ tts.Starter                 = (*fluxSynth)(nil)
 	_ tts.Describer               = (*fluxSynth)(nil)
 	_ tts.TrailingSpaceRequirer   = (*fluxSynth)(nil)

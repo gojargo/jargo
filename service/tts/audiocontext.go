@@ -137,6 +137,16 @@ type FramePushHandler interface {
 	OnPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction)
 }
 
+// FramePushInterceptor is an optional interface a Synthesizer implements when it
+// has to see a frame before the service pushes it, or hold the frame back.
+// InterceptPushFrame is called with every frame the service pushes, before it
+// is pushed. Returning true holds the frame: it is not pushed, and the
+// synthesizer pushes it later with the service's PushFrame, where
+// InterceptPushFrame sees it again and has to let it through.
+type FramePushInterceptor interface {
+	InterceptPushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) (hold bool)
+}
+
 // InterruptionHandler is an optional interface a Synthesizer implements to act
 // on every interruption, such as stopping a synthesis still running. The
 // service calls OnInterruption once it has handled the interruption itself,
@@ -1150,6 +1160,13 @@ func (b *Base) appendsToContext(contextID string) bool {
 // context its provider never timed, say. A context nothing was recorded for
 // appends.
 func (b *Base) AppendsToContext(contextID string) bool { return b.appendsToContext(contextID) }
+
+// AudioContextInterruptible reports whether an interruption may discard a
+// context's speech. A context nothing was recorded for is interruptible.
+func (b *Base) AudioContextInterruptible(contextID string) bool {
+	c, ok := b.ttsContextFor(contextID)
+	return !ok || c.interruptible
+}
 
 // ttsContextFor returns what was recorded for a context, and whether anything
 // was.

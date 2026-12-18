@@ -482,6 +482,8 @@ Gradium TTS sends the configured model (`TTSConfig.Model`, `"default"` when empt
 
 **Breaking:** Gradium TTS sends `JSONConfig` to the server as a JSON object rather than as a string, and `TTSConfig.Validate` rejects a `JSONConfig` that is not a JSON object.
 
+Deepgram Flux TTS: an interruption tells Flux how much audio has played, so Flux reports the words the user heard, and the interrupted assistant message in the conversation is corrected to those words. A turn Flux finished generating that is still playing is interrupted too, and a pipeline flush started after a barge-in waits (up to half a second) for that correction, so a typed message runs the LLM on what the user actually heard.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1131,6 +1133,8 @@ Bedrock: `Config.ServiceTier` and `LLMSettings.ServiceTier` pick the service tie
 Google STT: `STTConfig.Encoding` names the encoding of the input audio as Google's `ExplicitDecodingConfig.AudioEncoding` does (`MULAW`, `ALAW`, ...); empty keeps `LINEAR16`. `Validate` refuses a name Google does not have.
 
 DeepSeek: `LLMConfig.SafetyCheck` and `LLMSettings.SafetyCheck` ask DeepSeek for a risk review of the request and the answer (`&deepseek.SafetyCheckConfig{Level: "high"}`); none is sent by default.
+
+TTS: `tts.FramePushInterceptor` lets a synthesizer see a frame before the service pushes it, or hold it back, and `Base.AudioContextInterruptible` reports whether an interruption may discard a context's speech.
 
 ### Deprecated
 

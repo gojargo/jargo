@@ -1501,6 +1501,13 @@ func (b *Base) yieldingSync() bool {
 // more than one place that builds one, the base's own and a provider's, and
 // every one of them passes through here.
 func (b *Base) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if h, ok := b.syn.(FramePushInterceptor); ok {
+		var hold bool
+		b.callProvider(func() { hold = h.InterceptPushFrame(ctx, f, dir) })
+		if hold {
+			return nil
+		}
+	}
 	err := b.pushFrame(ctx, f, dir)
 	if h, ok := b.syn.(FramePushHandler); ok {
 		b.callProvider(func() { h.OnPushFrame(ctx, f, dir) })
