@@ -146,6 +146,171 @@ func myFunctionDefaultedComplexParams(context.Context, llm.FunctionCallParams, d
 	return nil
 }
 
+type color string
+
+const (
+	colorRed   color = "red"
+	colorGreen color = "green"
+)
+
+func (color) Members() []any { return []any{colorRed, colorGreen} }
+
+type size int
+
+func (size) Members() []any { return []any{size(1), size(2)} }
+
+type mode string
+
+const (
+	modeHeat mode = "heat"
+	modeCool mode = "cool"
+)
+
+func (mode) Members() []any { return []any{modeHeat, modeCool} }
+
+type fixedValuesArgs struct {
+	Answer    string  `json:"answer" enum:"yes,no"`
+	Stars     int     `json:"stars" enum:"1,2,3"`
+	Mixed     any     `json:"mixed" enum:"any,0"`
+	TimeOfDay *string `json:"time_of_day" enum:"morning,evening"`
+	Color     color   `json:"color"`
+}
+
+func myFunctionFixedValues(context.Context, llm.FunctionCallParams, fixedValuesArgs) error {
+	return nil
+}
+
+// schemaJSON writes properties the way the tool's schema does.
+func schemaJSON(t *testing.T, properties map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(properties)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestDirectFunctionLiteralAndEnumParamsListTheirValues(t *testing.T) {
+	got := schemaJSON(t, wrap(t, myFunctionFixedValues, "").Properties)
+	want := `{"answer":{"enum":["yes","no"],"type":"string"},` +
+		`"color":{"enum":["red","green"],"type":"string"},` +
+		`"mixed":{"enum":["any",0]},` +
+		`"stars":{"enum":[1,2,3],"type":"integer"},` +
+		`"time_of_day":{"anyOf":[{"enum":["morning","evening"],"type":"string"},{"type":"null"}]}}`
+	if got != want {
+		t.Errorf("properties = %s\nwant         %s", got, want)
+	}
+}
+
+type enumsArgs struct {
+	Size  size   `json:"size"`
+	Modes []mode `json:"modes"`
+	Color color  `json:"color"`
+}
+
+func myFunctionEnums(context.Context, llm.FunctionCallParams, enumsArgs) error { return nil }
+
+func TestDirectFunctionEnumsWhoseMembersEqualTheirValuesListTheirValues(t *testing.T) {
+	got := schemaJSON(t, wrap(t, myFunctionEnums, "").Properties)
+	want := `{"color":{"enum":["red","green"],"type":"string"},` +
+		`"modes":{"items":{"enum":["heat","cool"],"type":"string"},"type":"array"},` +
+		`"size":{"enum":[1,2],"type":"integer"}}`
+	if got != want {
+		t.Errorf("properties = %s\nwant         %s", got, want)
+	}
+}
+
+type modeArgs struct {
+	Mode mode `json:"mode"`
+}
+
+func myFunctionEnum(context.Context, llm.FunctionCallParams, modeArgs) error { return nil }
+
+func TestDirectFunctionPlainEnumsListTheirValues(t *testing.T) {
+	got := schemaJSON(t, wrap(t, myFunctionEnum, "").Properties)
+	if want := `{"mode":{"enum":["heat","cool"],"type":"string"}}`; got != want {
+		t.Errorf("properties = %s, want %s", got, want)
+	}
+}
+
+type setting struct {
+	Mode    mode `json:"mode"`
+	Degrees int  `json:"degrees"`
+}
+
+type invokeEnumsArgs struct {
+	Mode     mode            `json:"mode"`
+	Fallback *mode           `json:"fallback"`
+	Modes    []mode          `json:"modes"`
+	ByRoom   map[string]mode `json:"by_room"`
+	Setting  setting         `json:"setting"`
+	Name     string          `json:"name"`
+	Absent   mode            `json:"absent,omitempty"`
+}
+
+func TestDirectFunctionInvokeTurnsEnumValuesIntoMembers(t *testing.T) {
+	var received invokeEnumsArgs
+	fn := func(_ context.Context, _ llm.FunctionCallParams, args invokeEnumsArgs) error {
+		received = args
+		return nil
+	}
+	err := wrap(t, fn, "").Invoke(t.Context(), json.RawMessage(`{"mode":"heat","fallback":null,`+
+		`"modes":["heat","cool"],"by_room":{"kitchen":"cool"},"setting":{"mode":"heat","degrees":20},"name":"heat"}`),
+		llm.FunctionCallParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := invokeEnumsArgs{
+		Mode: modeHeat, Modes: []mode{modeHeat, modeCool}, ByRoom: map[string]mode{"kitchen": modeCool},
+		Setting: setting{Mode: modeHeat, Degrees: 20}, Name: "heat",
+	}
+	if !reflect.DeepEqual(received, want) {
+		t.Errorf("received %+v, want %+v", received, want)
+	}
+}
+
+func TestDirectFunctionInvokeRefusesAValueOutsideTheEnum(t *testing.T) {
+	for _, args := range []string{`{"mode":"warm"}`, `{"mode":"heat","modes":["warm"]}`, `{"setting":{"mode":"warm"}}`} {
+		called := false
+		fn := func(context.Context, llm.FunctionCallParams, invokeEnumsArgs) error {
+			called = true
+			return nil
+		}
+		if err := wrap(t, fn, "").Invoke(t.Context(), json.RawMessage(args), llm.FunctionCallParams{}); err == nil {
+			t.Errorf("%s: Invoke took a value outside the enum", args)
+		}
+		if called {
+			t.Errorf("%s: the function ran with a value outside the enum", args)
+		}
+	}
+}
+
+type point struct{ X, Y int }
+
+type shape struct{ point }
+
+func (shape) Members() []any { return []any{point{X: 1}} }
+
+type badLiteralArgs struct {
+	Count int `json:"count" enum:"one,two"`
+}
+
+type badEnumArgs struct {
+	Shape shape `json:"shape"`
+}
+
+func TestDirectFunctionLiteralValuesThatJSONCannotHoldAreRefused(t *testing.T) {
+	for name, fn := range map[string]any{
+		"tag":  func(context.Context, llm.FunctionCallParams, badLiteralArgs) error { return nil },
+		"enum": func(context.Context, llm.FunctionCallParams, badEnumArgs) error { return nil },
+	} {
+		_, err := llm.NewDirectFunctionWrapper(fn, "")
+		if !errors.Is(err, llm.ErrInvalidDirectFunction) {
+			t.Errorf("%s: err = %v, want an ErrInvalidDirectFunction", name, err)
+		}
+	}
+}
+
 func TestDirectFunctionRequiredIsSetFromFunction(t *testing.T) {
 	cases := []struct {
 		function any

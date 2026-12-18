@@ -1069,6 +1069,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not depend on how fast the machine is. `RunTest` fails the test when the
   condition does not hold within the frame's timeout (5 s by default).
 
+- Direct functions tell the model which values a parameter accepts. A field's
+  `enum` tag lists them (`enum:"yes,no"`), and a field whose type is an
+  `llm.Enum` (a type listing its `Members`, such as a named string type and
+  its constants) takes its members' values. A call passing a value outside an
+  `llm.Enum` fails, and a value JSON cannot hold fails the wrapping, in flows
+  too.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
@@ -25,6 +26,10 @@ import (
 //   - a field's name is its json tag's, or the field's own;
 //   - a field is required unless its json tag says omitempty or omitzero;
 //   - a field's description tag is its description for the model;
+//   - a field's enum tag lists the values it accepts, separated by commas, as
+//     the field's type reads them (a field of type any reads each as JSON, or
+//     as a string when it is not JSON);
+//   - a field whose type is an Enum accepts its members only;
 //   - unexported fields and fields tagged json:"-" are not parameters.
 //
 // The tool is named after the function, and its description is given when the
@@ -51,6 +56,15 @@ type BaseDirectFunctionWrapper struct {
 	order []string
 }
 
+// errNotJSON reports an accepted value JSON cannot write as a scalar.
+var errNotJSON = errors.New("which can't be written in JSON")
+
+// errNotMember reports a value of an Enum type that is not one of its members.
+var errNotMember = errors.New("is not a member of")
+
+// errNotHeld reports an enum tag value the field's type cannot hold.
+var errNotHeld = errors.New("which the field's type cannot hold")
+
 // ErrInvalidDirectFunction is what wrapping a function that is not a direct
 // function fails with; the error says what is wrong with it.
 var ErrInvalidDirectFunction = errors.New("invalid direct function")
@@ -70,8 +84,11 @@ func invalidDirectFunction(format string, args ...any) error {
 
 // The JSON Schema types a parameter's schema is written with more than once.
 const (
-	jsonTypeString = "string"
-	jsonTypeObject = "object"
+	jsonTypeString  = "string"
+	jsonTypeObject  = "object"
+	jsonTypeInteger = "integer"
+	jsonTypeNumber  = "number"
+	jsonTypeBoolean = "boolean"
 )
 
 // The JSON Schema keywords a schema is written with more than once.
@@ -80,6 +97,26 @@ const (
 	schemaKeyProperties = "properties"
 	schemaKeyRequired   = "required"
 )
+
+// Enum is a type whose values are a fixed set of members, such as a named
+// string type and its constants. A direct function parameter of an Enum type
+// tells the model which values it accepts, and a call passing a value that is
+// not one of them fails.
+type Enum interface {
+	// Members lists the type's values, each of the type itself.
+	Members() []any
+}
+
+// enumType is the type of an Enum.
+//
+//nolint:gochecknoglobals // a type descriptor, read only
+var enumType = reflect.TypeFor[Enum]()
+
+// isEnum reports whether t is an Enum itself, not an interface or a pointer
+// to one.
+func isEnum(t reflect.Type) bool {
+	return t.Kind() != reflect.Interface && t.Kind() != reflect.Pointer && t.Implements(enumType)
+}
 
 // contextType is the type of the context every direct function takes first.
 //
@@ -118,7 +155,11 @@ func NewBaseDirectFunctionWrapper(
 	case t.NumIn() == 2:
 	case t.NumIn() == 3 && structType(t.In(2)) != nil:
 		w.args = t.In(2)
-		w.Properties, w.Required, w.order = parametersAsJSONSchema(structType(w.args))
+		var err error
+		w.Properties, w.Required, w.order, err = parametersAsJSONSchema(structType(w.args))
+		if err != nil {
+			return nil, invalidDirectFunction("Direct function %s takes %v", name, err)
+		}
 	default:
 		return nil, invalidDirectFunction(
 			"Direct function %s must take its arguments as one struct after the %s", name, specialName)
@@ -161,15 +202,29 @@ func (w *BaseDirectFunctionWrapper) Call(
 		in[1] = reflect.Zero(w.value.Type().In(1))
 	}
 	if w.args != nil {
-		decoded := reflect.New(w.args)
-		if len(bytes.TrimSpace(args)) > 0 {
-			if err := json.Unmarshal(args, decoded.Interface()); err != nil {
-				return nil, fmt.Errorf("direct function %s: decoding its arguments: %w", w.Name, err)
-			}
+		decoded, err := w.decodeArgs(args)
+		if err != nil {
+			return nil, err
 		}
-		in = append(in, decoded.Elem())
+		in = append(in, decoded)
 	}
 	return w.value.Call(in), nil
+}
+
+// decodeArgs decodes the arguments the model passed into the function's
+// arguments struct, failing on a value outside an Enum.
+func (w *BaseDirectFunctionWrapper) decodeArgs(args json.RawMessage) (reflect.Value, error) {
+	decoded := reflect.New(w.args)
+	if len(bytes.TrimSpace(args)) == 0 {
+		return decoded.Elem(), nil
+	}
+	if err := json.Unmarshal(args, decoded.Interface()); err != nil {
+		return reflect.Value{}, fmt.Errorf("direct function %s: decoding its arguments: %w", w.Name, err)
+	}
+	if err := checkEnums(w.args, args); err != nil {
+		return reflect.Value{}, fmt.Errorf("direct function %s: %w", w.Name, err)
+	}
+	return decoded.Elem(), nil
 }
 
 // functionName is the name a function was declared with, without its package
@@ -194,13 +249,23 @@ func structType(t reflect.Type) reflect.Type {
 
 // parametersAsJSONSchema returns the JSON schemas of the fields of an
 // arguments struct by name, the names of the required ones, and the names in
-// the order the struct declares them.
-func parametersAsJSONSchema(t reflect.Type) (map[string]any, []string, []string) {
+// the order the struct declares them. It fails when a field accepts a value
+// JSON cannot hold.
+func parametersAsJSONSchema(t reflect.Type) (map[string]any, []string, []string, error) {
 	properties := map[string]any{}
 	required := []string{}
 	var order []string
 	for _, f := range parameterFields(t) {
-		schema := typeToJSONSchema(f.typ)
+		var schema map[string]any
+		var err error
+		if f.enum != "" {
+			schema, err = enumTagToJSONSchema(f.typ, f.enum)
+		} else {
+			schema, err = typeToJSONSchema(f.typ)
+		}
+		if err != nil {
+			return nil, nil, nil, err
+		}
 		if f.description != "" {
 			schema["description"] = f.description
 		}
@@ -210,7 +275,7 @@ func parametersAsJSONSchema(t reflect.Type) (map[string]any, []string, []string)
 			required = append(required, f.name)
 		}
 	}
-	return properties, required, order
+	return properties, required, order, nil
 }
 
 // parameterField is one parameter an arguments struct declares.
@@ -218,6 +283,7 @@ type parameterField struct {
 	name        string
 	typ         reflect.Type
 	description string
+	enum        string
 	required    bool
 }
 
@@ -252,6 +318,7 @@ func parameterFields(t reflect.Type) []parameterField {
 			name:        name,
 			typ:         f.Type,
 			description: f.Tag.Get("description"),
+			enum:        f.Tag.Get("enum"),
 			required:    !optional,
 		})
 	}
@@ -267,44 +334,239 @@ var rawMessageType = reflect.TypeFor[json.RawMessage]()
 // element or null, a slice an array of its elements, a map with string keys an
 // object of its values, a struct an object of its fields, and anything the
 // model may pass any value for, an interface or a json.RawMessage, the empty
-// schema.
-func typeToJSONSchema(t reflect.Type) map[string]any {
+// schema. An Enum is the set of its members' values.
+func typeToJSONSchema(t reflect.Type) (map[string]any, error) {
 	if t == rawMessageType {
-		return map[string]any{}
+		return map[string]any{}, nil
+	}
+	// An Enum comes before its kind, which would describe any value of it.
+	if isEnum(t) {
+		members, _ := reflect.TypeAssert[Enum](reflect.Zero(t))
+		return enumToJSONSchema(members.Members())
 	}
 	switch t.Kind() {
 	case reflect.String:
-		return map[string]any{schemaKeyType: jsonTypeString}
+		return map[string]any{schemaKeyType: jsonTypeString}, nil
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return map[string]any{schemaKeyType: "integer"}
+		return map[string]any{schemaKeyType: jsonTypeInteger}, nil
 	case reflect.Float32, reflect.Float64:
-		return map[string]any{schemaKeyType: "number"}
+		return map[string]any{schemaKeyType: jsonTypeNumber}, nil
 	case reflect.Bool:
-		return map[string]any{schemaKeyType: "boolean"}
+		return map[string]any{schemaKeyType: jsonTypeBoolean}, nil
 	case reflect.Pointer:
-		return map[string]any{"anyOf": []any{typeToJSONSchema(t.Elem()), map[string]any{schemaKeyType: "null"}}}
+		elem, err := typeToJSONSchema(t.Elem())
+		return nullable(elem), err
 	case reflect.Slice, reflect.Array:
 		if t.Elem().Kind() == reflect.Uint8 {
 			// encoding/json writes bytes as a base64 string.
-			return map[string]any{schemaKeyType: jsonTypeString}
+			return map[string]any{schemaKeyType: jsonTypeString}, nil
 		}
-		return map[string]any{schemaKeyType: "array", "items": typeToJSONSchema(t.Elem())}
+		items, err := typeToJSONSchema(t.Elem())
+		return map[string]any{schemaKeyType: "array", "items": items}, err
 	case reflect.Map:
 		if t.Key().Kind() != reflect.String {
-			return map[string]any{schemaKeyType: jsonTypeObject}
+			return map[string]any{schemaKeyType: jsonTypeObject}, nil
 		}
-		return map[string]any{schemaKeyType: jsonTypeObject, "additionalProperties": typeToJSONSchema(t.Elem())}
+		values, err := typeToJSONSchema(t.Elem())
+		return map[string]any{schemaKeyType: jsonTypeObject, "additionalProperties": values}, err
 	case reflect.Struct:
-		properties, required, _ := parametersAsJSONSchema(t)
+		properties, required, _, err := parametersAsJSONSchema(t)
 		schema := map[string]any{schemaKeyType: jsonTypeObject, schemaKeyProperties: properties}
 		if len(required) > 0 {
 			schema[schemaKeyRequired] = required
 		}
-		return schema
+		return schema, err
 	default:
-		return map[string]any{}
+		return map[string]any{}, nil
 	}
+}
+
+// nullable is the schema of schema's values or null.
+func nullable(schema map[string]any) map[string]any {
+	return map[string]any{"anyOf": []any{schema, map[string]any{schemaKeyType: "null"}}}
+}
+
+// enumTagToJSONSchema returns the schema of a field of type t whose enum tag
+// lists the values it accepts: those values, read as t reads them, the
+// elements of a slice and the value a pointer points to taking them.
+func enumTagToJSONSchema(t reflect.Type, tag string) (map[string]any, error) {
+	switch t.Kind() {
+	case reflect.Pointer:
+		elem, err := enumTagToJSONSchema(t.Elem(), tag)
+		return nullable(elem), err
+	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() != reflect.Uint8 {
+			items, err := enumTagToJSONSchema(t.Elem(), tag)
+			return map[string]any{schemaKeyType: "array", "items": items}, err
+		}
+	default:
+	}
+	var values []any
+	for raw := range strings.SplitSeq(tag, ",") {
+		value, err := enumTagValue(t, strings.TrimSpace(raw))
+		if err != nil {
+			return nil, err
+		}
+		values = append(values, value)
+	}
+	return enumToJSONSchema(values)
+}
+
+// enumTagValue reads one value of an enum tag as a field of type t holds it.
+func enumTagValue(t reflect.Type, raw string) (any, error) {
+	if t == rawMessageType || t.Kind() == reflect.Interface {
+		var value any
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&value); err != nil || decoder.More() {
+			return raw, nil //nolint:nilerr // a value that is not JSON is a string
+		}
+		return value, nil
+	}
+	value := reflect.New(t)
+	in := raw
+	if t.Kind() == reflect.String {
+		quoted, err := json.Marshal(raw)
+		if err != nil {
+			return nil, err
+		}
+		in = string(quoted)
+	}
+	if err := json.Unmarshal([]byte(in), value.Interface()); err != nil {
+		return nil, fmt.Errorf("%q, %w (%v)", raw, errNotHeld, t)
+	}
+	return value.Elem().Interface(), nil
+}
+
+// enumToJSONSchema returns the schema of a fixed set of values: the values as
+// its enum, and their type when they all share one. It fails on a value that
+// JSON cannot write as a string, a number, a boolean or null.
+func enumToJSONSchema(values []any) (map[string]any, error) {
+	written := make([]any, len(values))
+	kinds := map[string]bool{}
+	for i, value := range values {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return nil, fmt.Errorf("%v, %w", value, errNotJSON)
+		}
+		var decoded any
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		if err := decoder.Decode(&decoded); err != nil {
+			return nil, fmt.Errorf("%v, %w", value, errNotJSON)
+		}
+		kind, ok := jsonScalarKind(decoded, value)
+		if !ok {
+			return nil, fmt.Errorf("%v, %w", value, errNotJSON)
+		}
+		kinds[kind] = true
+		written[i] = json.RawMessage(raw)
+	}
+	schema := map[string]any{"enum": written}
+	if len(kinds) == 1 {
+		for kind := range kinds {
+			if kind != "" {
+				schema[schemaKeyType] = kind
+			}
+		}
+	}
+	return schema, nil
+}
+
+// jsonScalarKind is the JSON Schema type of value, which JSON writes as
+// decoded, and false when that is not a scalar. A number is an integer when
+// value is a Go integer, and null has no type of its own.
+func jsonScalarKind(decoded, value any) (string, bool) {
+	switch decoded.(type) {
+	case string:
+		return jsonTypeString, true
+	case bool:
+		return jsonTypeBoolean, true
+	case nil:
+		return "", true
+	case json.Number:
+		if n, ok := value.(json.Number); ok {
+			if strings.ContainsAny(n.String(), ".eE") {
+				return jsonTypeNumber, true
+			}
+			return jsonTypeInteger, true
+		}
+		switch reflect.ValueOf(value).Kind() {
+		case reflect.Float32, reflect.Float64:
+			return jsonTypeNumber, true
+		default:
+			return jsonTypeInteger, true
+		}
+	default:
+		return "", false
+	}
+}
+
+// checkEnums fails when the JSON raw, read as a t, passes a value of an Enum
+// type that is not one of its members, looking through pointers, slices, maps
+// and structs. Only the values raw passes are checked.
+func checkEnums(t reflect.Type, raw json.RawMessage) error {
+	if isEnum(t) {
+		return checkMember(t, raw)
+	}
+	switch t.Kind() {
+	case reflect.Pointer:
+		if string(bytes.TrimSpace(raw)) != "null" {
+			return checkEnums(t.Elem(), raw)
+		}
+	case reflect.Slice, reflect.Array:
+		var items []json.RawMessage
+		if json.Unmarshal(raw, &items) == nil {
+			for _, item := range items {
+				if err := checkEnums(t.Elem(), item); err != nil {
+					return err
+				}
+			}
+		}
+	case reflect.Map:
+		var values map[string]json.RawMessage
+		if json.Unmarshal(raw, &values) == nil {
+			for _, value := range values {
+				if err := checkEnums(t.Elem(), value); err != nil {
+					return err
+				}
+			}
+		}
+	case reflect.Struct:
+		return checkFieldEnums(t, raw)
+	default:
+	}
+	return nil
+}
+
+// checkMember fails when the JSON raw is not the value of one of the members
+// of the Enum type t.
+func checkMember(t reflect.Type, raw json.RawMessage) error {
+	decoded := reflect.New(t)
+	if err := json.Unmarshal(raw, decoded.Interface()); err != nil {
+		return err
+	}
+	members, _ := reflect.TypeAssert[Enum](decoded.Elem())
+	if slices.Contains(members.Members(), decoded.Elem().Interface()) {
+		return nil
+	}
+	return fmt.Errorf("%s %w %v", raw, errNotMember, t)
+}
+
+// checkFieldEnums checks, as checkEnums does, the fields of the struct type t
+// that the JSON object raw passes.
+func checkFieldEnums(t reflect.Type, raw json.RawMessage) error {
+	var values map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &values) // what is not an object holds no field
+	for _, f := range parameterFields(t) {
+		if value, ok := values[f.name]; ok {
+			if err := checkEnums(f.typ, value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // DirectFunctionWrapper wraps a direct function whose special parameter is the
