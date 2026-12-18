@@ -3,6 +3,7 @@ package mistral
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/service/settings"
 )
 
 // errDownstreamGone stands in for the pipeline going away mid-stream.
@@ -209,6 +211,50 @@ func (rt sseTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
 		Body: io.NopCloser(strings.NewReader(rt.body)), Request: r,
 	}, nil
+}
+
+// recordingTripper answers every request with an empty speech stream, keeping
+// the request body it was sent.
+type recordingTripper struct{ body *map[string]any }
+
+func (rt recordingTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := json.NewDecoder(r.Body).Decode(rt.body); err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader("")), Request: r,
+	}, nil
+}
+
+// TestWatermarkingIsSentOnlyWhenSet checks the watermarking choice reaches
+// Mistral when configured, or set while the pipeline runs, and that nothing is
+// sent otherwise.
+func TestWatermarkingIsSentOnlyWhenSet(t *testing.T) {
+	run := func(s *ttsSynthesizer) map[string]any {
+		t.Helper()
+		var body map[string]any
+		s.http = &http.Client{Transport: recordingTripper{&body}}
+		if err := s.RunTTS(t.Context(), "hi", "c", func(frames.Frame) error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	if body := run(newTTSSynthesizer(TTSConfig{APIKey: "k"}, nil)); body["watermarking"] != nil {
+		t.Errorf("watermarking = %v, want none sent by default", body["watermarking"])
+	}
+	off := false
+	if body := run(newTTSSynthesizer(TTSConfig{APIKey: "k", Watermarking: &off}, nil)); body["watermarking"] != false {
+		t.Errorf("watermarking = %v, want false", body["watermarking"])
+	}
+	s := newTTSSynthesizer(TTSConfig{APIKey: "k"}, nil)
+	if _, err := settings.Apply(s.Settings(), &TTSSettings{Watermarking: settings.Set(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if body := run(s); body["watermarking"] != true {
+		t.Errorf("watermarking = %v, want the value the update set", body["watermarking"])
+	}
 }
 
 // TestAudioIsStampedAtMistralsRate checks the audio is stamped with the 24 kHz

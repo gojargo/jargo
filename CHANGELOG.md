@@ -1160,6 +1160,8 @@ Sarvam realtime STT keyterms change mid-call: `RealtimeSTTSettings.Keyterms` (se
 
 Mistral LLM sends a prompt cache key, `prompt_cache_key`, so each turn of a conversation reuses the prompt cache the earlier ones filled: `LLMConfig.PromptCacheKey`, and the `prompt_cache_key` setting of the new `mistral.LLMSettings`.
 
+Mistral TTS takes a watermarking choice, sent as `watermarking` only when set: `TTSConfig.Watermarking`, and the `watermarking` setting of the new `mistral.TTSSettings`.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
