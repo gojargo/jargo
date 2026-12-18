@@ -120,12 +120,8 @@ func buildS2S(cfg S2SConfig, opts ...llm.Option) *live.LLMService {
 	}, opts...)
 }
 
-// The Vertex endpoint decides non-blocking support itself, whatever the model,
-// and takes no history configuration.
-var (
-	_ live.NonBlockingToolsGate = (*liveConnector)(nil)
-	_ live.HistoryConfigGate    = (*liveConnector)(nil)
-)
+// The Vertex endpoint decides non-blocking support itself, whatever the model.
+var _ live.NonBlockingToolsGate = (*liveConnector)(nil)
 
 // liveConnector dials the Vertex AI Live endpoint with an OAuth token.
 type liveConnector struct {
@@ -156,10 +152,6 @@ func (c *liveConnector) Endpoint(ctx context.Context) (string, http.Header, erro
 // appears to break tool calling against Vertex. A tool registered as not
 // canceled on interruption therefore runs as a call the model waits for.
 func (*liveConnector) SupportsNonBlockingTools(string) bool { return false }
-
-// SupportsHistoryConfig reports false: Vertex AI does not take the history
-// configuration in the setup message.
-func (*liveConnector) SupportsHistoryConfig() bool { return false }
 
 // ModelPath names the model by project and location, as Vertex requires.
 func (c *liveConnector) ModelPath(model string) string {

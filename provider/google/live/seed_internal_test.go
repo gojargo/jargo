@@ -273,21 +273,11 @@ func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
 	}
 }
 
-// The setup tells the API the history comes as client content, unless the
-// connector's deployment does not take that.
-func TestTheSetupCarriesTheHistoryConfig(t *testing.T) {
+// The setup carries no history configuration: the conversation the session is
+// seeded with goes in as client content without one.
+func TestTheSetupCarriesNoHistoryConfig(t *testing.T) {
 	t.Parallel()
-	setup := setupOf(t, New(Config{APIKey: "k"}))
-	history, _ := setup["historyConfig"].(map[string]any)
-	if history["initialHistoryInClientContent"] != true {
-		t.Errorf("historyConfig = %v, want initial history in client content", history)
-	}
-	if _, ok := setupOf(t, NewWithConnector("Gated", noHistoryConnector{}, Config{}))["historyConfig"]; ok {
-		t.Error("a connector without history configuration still got one")
+	if history, ok := setupOf(t, New(Config{APIKey: "k"}))["historyConfig"]; ok {
+		t.Errorf("historyConfig = %v, want none", history)
 	}
 }
-
-// noHistoryConnector is a deployment that takes no history configuration.
-type noHistoryConnector struct{ gatedConnector }
-
-func (noHistoryConnector) SupportsHistoryConfig() bool { return false }

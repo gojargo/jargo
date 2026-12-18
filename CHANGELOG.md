@@ -484,6 +484,8 @@ Gradium TTS sends the configured model (`TTSConfig.Model`, `"default"` when empt
 
 Deepgram Flux TTS: an interruption tells Flux how much audio has played, so Flux reports the words the user heard, and the interrupted assistant message in the conversation is corrected to those words. A turn Flux finished generating that is still playing is interrupted too, and a pipeline flush started after a barge-in waits (up to half a second) for that correction, so a typed message runs the LLM on what the user actually heard.
 
+**Breaking:** Gemini Live no longer sends a history configuration in its setup message, and `live.HistoryConfigGate` is gone along with the Vertex connector's `SupportsHistoryConfig`.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

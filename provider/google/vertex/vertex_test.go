@@ -356,9 +356,9 @@ func TestLLMRequestReachesVertex(t *testing.T) {
 	}
 }
 
-// The Vertex Live endpoint takes no non-blocking tool calls and no history
-// configuration, so the service built for it offers neither, even on a model
-// that would take them, the default included.
+// The Vertex Live endpoint takes no non-blocking tool calls, so the service
+// built for it offers none, even on a model that would take them, the default
+// included.
 func TestVertexLiveOffersWhatItsEndpointTakes(t *testing.T) {
 	creds := Credentials{TokenSource: staticSource{"t"}}
 	s2s := NewS2S(S2SConfig{ProjectID: "p", Credentials: creds})
@@ -367,8 +367,5 @@ func TestVertexLiveOffersWhatItsEndpointTakes(t *testing.T) {
 	}
 	if (&liveConnector{}).SupportsNonBlockingTools("gemini-3.8-live") {
 		t.Error("the Vertex connector reports non-blocking support")
-	}
-	if (&liveConnector{}).SupportsHistoryConfig() {
-		t.Error("the Vertex connector reports history configuration support")
 	}
 }
