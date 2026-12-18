@@ -164,6 +164,14 @@ func outputConfig(rs requestSettings) *types.OutputConfig {
 	return &types.OutputConfig{Effort: aws.String(rs.effort)}
 }
 
+// serviceTier carries the service tier, when one is set.
+func serviceTier(rs requestSettings) *types.ServiceTier {
+	if rs.serviceTier == "" {
+		return nil
+	}
+	return &types.ServiceTier{Type: types.ServiceTierType(rs.serviceTier)}
+}
+
 // noOpTool is the tool advertised when the conversation holds tool use or tool
 // results but no tools are defined: Bedrock refuses such a conversation without
 // a tool configuration, and a configuration needs at least one tool.
@@ -249,6 +257,7 @@ func (s *LLMService) streamInput(rs requestSettings, params Params) (*bedrockrun
 		AdditionalModelRequestFields: document.NewLazyDocument(rs.additional),
 		InferenceConfig:              inferenceConfig(rs),
 		OutputConfig:                 outputConfig(rs),
+		ServiceTier:                  serviceTier(rs),
 	}
 	if in.System, err = toSystem(system); err != nil {
 		return nil, false, err
@@ -646,6 +655,7 @@ func (s *LLMService) RunInference(
 		AdditionalModelRequestFields: document.NewLazyDocument(rs.additional),
 		InferenceConfig:              inferenceConfig(rs),
 		OutputConfig:                 outputConfig(rs),
+		ServiceTier:                  serviceTier(rs),
 		System:                       system,
 	}
 	var out *bedrockruntime.ConverseOutput

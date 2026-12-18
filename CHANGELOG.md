@@ -1124,6 +1124,8 @@ xAI STT: `STTConfig.Format` and `STTSettings.Format` have the server write spoke
 
 OpenAI Responses: the healthcare configurations of gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol get the lowest reasoning effort of the model they pair with by default.
 
+Bedrock: `Config.ServiceTier` and `LLMSettings.ServiceTier` pick the service tier that serves a request (`reserved`, `priority`, `default` or `flex`), sent as Converse's `serviceTier`.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
