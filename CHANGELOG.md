@@ -492,6 +492,8 @@ Gemini STT defaults to the `gemini-transcribe-live-1` model.
 
 Gemini: `gemini-2.5-flash` and `gemini-2.5-pro`, which Google now serves with Gemini 3.5 Flash-Lite and Gemini 3.8 Flash, are treated as those models: their default thinking is a level (`minimal` and `low`), a budget set on them is warned about, and a trailing model turn gets a user turn after it.
 
+Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as `max_tokens`, the only bound Sarvam documents, instead of dropping it; a `MaxTokens` set alongside wins. The fields Sarvam does not take are left off even when the Extra fields carry them.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1147,6 +1149,8 @@ DeepSeek: `LLMConfig.SafetyCheck` and `LLMSettings.SafetyCheck` ask DeepSeek for
 TTS: `tts.FramePushInterceptor` lets a synthesizer see a frame before the service pushes it, or hold it back, and `Base.AudioContextInterruptible` reports whether an interruption may discard a context's speech.
 
 Gemini STT: `STTConfig.CustomVocabulary` and `STTSettings.CustomVocabulary` bias recognition toward domain-specific terms.
+
+Sarvam LLM serves `qwen38-27b`, a vision and reasoning model, and sends the lowest reasoning setting by default to `qwen38-27b`, `glm5.3-flash` and both `deepseekv4.1-flash-1017` models too.
 
 ### Deprecated
 

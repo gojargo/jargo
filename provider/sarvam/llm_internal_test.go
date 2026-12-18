@@ -21,6 +21,7 @@ func TestTheDefaultBaseURLIsResolvedPerModel(t *testing.T) {
 		"gemma4":                              "https://api.sarvam.ai/v2",
 		"glm5.3":                              "https://api.sarvam.ai/v2",
 		"glm5.3-flash":                        "https://api.sarvam.ai/v2",
+		"qwen38-27b":                          "https://api.sarvam.ai/v2",
 		"sarvam-105b-conversations":           "https://api.sarvam.ai/v1",
 	}
 	for model, want := range cases {

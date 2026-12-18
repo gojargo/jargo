@@ -22,6 +22,12 @@ const (
 	partTypeImageURL = "image_url"
 )
 
+// The reasoning efforts the thinking defaults are made of.
+const (
+	effortNone = "none"
+	effortLow  = "low"
+)
+
 // The LLM models Sarvam serves.
 const (
 	modelDeepSeekV41Flash                = "deepseekv4.1-flash"
@@ -30,6 +36,7 @@ const (
 	modelGemma4                          = "gemma4"
 	modelGLM53                           = "glm5.3"
 	modelGLM53Flash                      = "glm5.3-flash"
+	modelQwen3827b                       = "qwen38-27b"
 	modelSarvam105b                      = "sarvam-105b"
 	modelSarvam105bConversations         = "sarvam-105b-conversations"
 )
@@ -40,26 +47,30 @@ const (
 var (
 	supportedLLMModels = []string{
 		modelDeepSeekV41Flash, modelDeepSeekV41Flash1017, modelDeepSeekV41Flash1017Interactive,
-		modelGemma4, modelGLM53, modelGLM53Flash, modelSarvam105b, modelSarvam105bConversations,
+		modelGemma4, modelGLM53, modelGLM53Flash, modelQwen3827b, modelSarvam105b, modelSarvam105bConversations,
 	}
-	visionModels    = []string{modelGemma4}
+	visionModels    = []string{modelGemma4, modelQwen3827b}
 	reasoningModels = []string{
 		modelDeepSeekV41Flash, modelDeepSeekV41Flash1017, modelDeepSeekV41Flash1017Interactive,
-		modelGemma4, modelGLM53, modelGLM53Flash, modelSarvam105b,
+		modelGemma4, modelGLM53, modelGLM53Flash, modelQwen3827b, modelSarvam105b,
 	}
 	wikiGroundingModels = []string{modelGemma4, modelSarvam105b}
 	// v1Models are served under /v1; every other model is served under /v2.
 	v1Models = []string{modelSarvam105bConversations}
 	// thinkingDefaults is the lowest reasoning setting each model takes on
 	// Sarvam's /v2 API, sent when the caller configures no reasoning, keyed by
-	// model name. "none" turns thinking off; glm5.3 always reasons, and rejects
-	// anything below "low". sarvam-105b is left out: without reasoning it skips
-	// some tool calls on Hindi and Hinglish requests, so it keeps Sarvam's
-	// default unless configured.
+	// model name. "none" turns thinking off; the glm5.3 models always reason,
+	// and reject anything below "low". sarvam-105b is left out: without
+	// reasoning it skips some tool calls on Hindi and Hinglish requests, so it
+	// keeps Sarvam's default unless configured.
 	thinkingDefaults = map[string]string{
-		modelDeepSeekV41Flash: "none",
-		modelGemma4:           "none",
-		modelGLM53:            "low",
+		modelDeepSeekV41Flash:                effortNone,
+		modelDeepSeekV41Flash1017:            effortNone,
+		modelDeepSeekV41Flash1017Interactive: effortNone,
+		modelGemma4:                          effortNone,
+		modelGLM53:                           effortLow,
+		modelGLM53Flash:                      effortLow,
+		modelQwen3827b:                       effortNone,
 	}
 )
 
@@ -75,9 +86,9 @@ var (
 // LLMConfig configures a Sarvam LLM service: everything the OpenAI-compatible
 // endpoint takes, plus the controls Sarvam adds to it.
 //
-// Sarvam does not take some OpenAI parameters, so the usage request,
-// MaxCompletionTokens and ServiceTier are not sent. Bound the reply with
-// MaxTokens instead.
+// Sarvam does not take some OpenAI parameters, so the usage request and
+// ServiceTier are not sent. Sarvam documents only max_tokens, so
+// MaxCompletionTokens is sent under that name; MaxTokens, when set, wins.
 type LLMConfig struct {
 	chat.LLMConfig
 	// WikiGrounding grounds the answer in Wikipedia. Only gemma4 and
@@ -87,10 +98,11 @@ type LLMConfig struct {
 	// ReasoningEffort is how much the model reasons before it answers. Every
 	// model but sarvam-105b-conversations takes it; on that one a turn is
 	// refused with an error. "none" turns reasoning off on the models that
-	// allow it (sarvam-105b, gemma4 and deepseekv4.1-flash); glm5.3 accepts
-	// "low", "high" and "max". Left empty, gemma4, deepseekv4.1-flash and
-	// glm5.3 are sent their lowest setting (see use_provider_thinking_default),
-	// while sarvam-105b keeps Sarvam's default and reasons. "none" makes
+	// allow it (sarvam-105b, gemma4, the deepseekv4.1-flash models and
+	// qwen38-27b); glm5.3 and glm5.3-flash always reason, and accept "low",
+	// "high" and "max". Left empty, every /v2 model other than sarvam-105b is
+	// sent its lowest setting (see use_provider_thinking_default), while
+	// sarvam-105b keeps Sarvam's default and reasons. "none" makes
 	// sarvam-105b reply sooner, but it then calls tools less reliably on some
 	// Hindi and Hinglish requests, answering in text instead.
 	ReasoningEffort string `validate:"omitempty,oneof=none low medium high max"`
@@ -180,12 +192,18 @@ func buildLLM(cfg LLMConfig, opts ...llm.Option) *chat.LLMService {
 		Name:            "SarvamLLM",
 		DefaultModel:    defaultLLMModel,
 		NoDeveloperRole: true,
-		// The endpoint has no max_completion_tokens field.
+		// The endpoint has no max_completion_tokens field: the configured one
+		// is sent as max_tokens below, and an inference's own bound goes in
+		// max_tokens.
 		NoMaxCompletionTokens: true,
 		Settings:              live,
 		CheckRequest:          live.checkRequest,
 		Request:               live.editRequest,
+		// Seen last, once the Extra fields are merged over the body.
 		ThinkingDefault: func(b *llm.Base, body map[string]any) {
+			var configured *int
+			b.ReadSettings(func() { configured = live.MaxCompletionTokens.Ptr() })
+			finishRequest(body, configured)
 			applyThinkingDefault(b, body, usesV1API)
 		},
 	}, compat, opts...)
@@ -233,13 +251,44 @@ func llmBaseURL(model string) string {
 	return llmAPIBase + "/v2"
 }
 
-// editRequest shapes a request the way Sarvam takes it: without the fields it
-// does not take, and with its own controls on the models that take them.
-func (s *LLMSettings) editRequest(body map[string]any) {
+// finishRequest leaves off the fields Sarvam does not take, whether the
+// request or the Extra fields carried them. Sarvam documents only max_tokens,
+// so max_completion_tokens, from the Extra fields or else the configured one,
+// is sent under that name; a max_tokens the request already carries wins.
+func finishRequest(body map[string]any, configured *int) {
 	delete(body, "stream_options")
-	delete(body, "max_completion_tokens")
 	delete(body, "service_tier")
+	maxCompletion, given := body["max_completion_tokens"]
+	delete(body, "max_completion_tokens")
+	if !given && configured != nil {
+		maxCompletion, given = *configured, true
+	}
+	if _, ok := body["max_tokens"]; ok || !given {
+		return
+	}
+	if n, ok := wholeNumber(maxCompletion); ok {
+		body["max_tokens"] = n
+	}
+}
 
+// wholeNumber reads v as a whole number, as a decoded or a Go value carries it.
+func wholeNumber(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		if n == float64(int(n)) {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+// editRequest gives a request Sarvam's own controls, on the models that take
+// them.
+func (s *LLMSettings) editRequest(body map[string]any) {
 	model := s.Model.Or("")
 	if slices.Contains(wikiGroundingModels, model) {
 		if grounding, ok := s.WikiGrounding.Value(); ok {
