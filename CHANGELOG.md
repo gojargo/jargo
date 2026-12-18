@@ -1130,6 +1130,8 @@ Bedrock: `Config.ServiceTier` and `LLMSettings.ServiceTier` pick the service tie
 
 Google STT: `STTConfig.Encoding` names the encoding of the input audio as Google's `ExplicitDecodingConfig.AudioEncoding` does (`MULAW`, `ALAW`, ...); empty keeps `LINEAR16`. `Validate` refuses a name Google does not have.
 
+DeepSeek: `LLMConfig.SafetyCheck` and `LLMSettings.SafetyCheck` ask DeepSeek for a risk review of the request and the answer (`&deepseek.SafetyCheckConfig{Level: "high"}`); none is sent by default.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
