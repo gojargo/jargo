@@ -504,6 +504,8 @@ AssemblyAI TTS defaults to the Montgomery voice (`aai-montgomery`), and only in 
 
 The Jev classifier asks `jev-1.16.0` by default.
 
+ElevenLabs realtime STT defaults to the `scribe_v3_live` model.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1179,6 +1181,8 @@ Mistral STT takes context biasing, keyphrases that steer transcription toward ex
 AssemblyAI STT reports the `Error` message AssemblyAI sends before closing a session, as `AssemblyAI STT error [code]: message`, categorized by its code: 1008 as authentication, 3006 and 3007 as an invalid request, 3009 as a rate limit, and any other as unknown.
 
 AssemblyAI TTS speaks the 25 languages of assemblyai-tts-1-1 (Afrikaans to Vietnamese, with Mandarin and Cantonese named apart and Hong Kong Chinese read as Cantonese). In Japanese, Chinese and Cantonese, whether set or reported by Begin as the voice's own, the word frames keep the text's own spacing. A voice_not_paired refusal with no model set says which model to name.
+
+ElevenLabs realtime STT takes `CommitStrategyTurnPrediction`, which adds model-predicted commits to ElevenLabs' silence detection, with an `EndOfTurnThreshold` (0.7 to 0.95) that can also change mid-call. The detector tuning is sent in both server commit modes.
 
 ### Deprecated
 

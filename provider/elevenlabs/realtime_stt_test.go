@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/workers"
 )
@@ -31,6 +33,7 @@ import (
 func TestRealtimeSTTConfigValidate(t *testing.T) {
 	inRange, lowest, tooLow := 0.3, 0.192, 0.19
 	conf, tooHigh := 0.5, 1.5
+	eotLow, eotTooLow := 0.7, 0.5
 	providertest.Configs(t, []providertest.ConfigCase{
 		{Name: "missing API key", Cfg: RealtimeSTTConfig{}, Valid: false},
 		{Name: "API key only", Cfg: RealtimeSTTConfig{APIKey: "k"}, Valid: true},
@@ -49,6 +52,21 @@ func TestRealtimeSTTConfigValidate(t *testing.T) {
 		{Name: "vad threshold too high", Cfg: RealtimeSTTConfig{APIKey: "k", VADThreshold: &tooHigh}, Valid: false},
 		{Name: "manual commits", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: CommitStrategyManual}, Valid: true},
 		{Name: "vad commits", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: CommitStrategyVAD}, Valid: true},
+		{
+			Name:  "turn prediction commits",
+			Cfg:   RealtimeSTTConfig{APIKey: "k", CommitStrategy: CommitStrategyTurnPrediction},
+			Valid: true,
+		},
+		{
+			Name:  "end of turn threshold in range",
+			Cfg:   RealtimeSTTConfig{APIKey: "k", EndOfTurnThreshold: &eotLow},
+			Valid: true,
+		},
+		{
+			Name:  "end of turn threshold too low",
+			Cfg:   RealtimeSTTConfig{APIKey: "k", EndOfTurnThreshold: &eotTooLow},
+			Valid: false,
+		},
 		{Name: "unknown commit strategy", Cfg: RealtimeSTTConfig{APIKey: "k", CommitStrategy: "auto"}, Valid: false},
 	})
 }
@@ -103,15 +121,45 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 		}
 	})
 
-	t.Run("optional settings", func(t *testing.T) {
+	// Both server commit modes take the detector tuning.
+	for strategy, model := range map[CommitStrategy]string{
+		CommitStrategyVAD:            "scribe_v2_realtime",
+		CommitStrategyTurnPrediction: "scribe_v3_live",
+	} {
+		t.Run("optional settings with "+string(strategy), func(t *testing.T) {
+			testRealtimeOptionalSettings(t, strategy, model)
+		})
+	}
+
+	// The detector tuning is ElevenLabs' only when it commits the segments.
+	t.Run("detector tuning left out of manual commits", func(t *testing.T) {
+		silence, confidence := 0.8, 0.6
+		c := newRealtimeSTTConnector(RealtimeSTTConfig{
+			APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
+			SilenceThresholdSecs: &silence, VADThreshold: &confidence, MinSpeechMS: 120, MinSilenceMS: 240,
+		})
+		q := parseRealtimeQuery(t, c.endpoint(16000))
+		for _, key := range []string{
+			"vad_silence_threshold_secs", "vad_threshold", "min_speech_duration_ms", "min_silence_duration_ms",
+		} {
+			if q.Has(key) {
+				t.Errorf("%s = %q, want it omitted under manual commits", key, q.Get(key))
+			}
+		}
+	})
+}
+
+func testRealtimeOptionalSettings(t *testing.T, strategy CommitStrategy, model string) {
+	t.Helper()
+	{
 		silence, confidence := 0.8, 0.6
 		c := newRealtimeSTTConnector(RealtimeSTTConfig{
 			APIKey:                   "k",
 			Host:                     defaultRealtimeSTTHost,
-			Model:                    defaultRealtimeSTTModel,
+			Model:                    model,
 			Language:                 language.French,
 			Keyterms:                 []string{"jargo", "Pion"},
-			CommitStrategy:           CommitStrategyVAD,
+			CommitStrategy:           strategy,
 			SilenceThresholdSecs:     &silence,
 			VADThreshold:             &confidence,
 			MinSpeechMS:              120,
@@ -121,6 +169,10 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 			IncludeLanguageDetection: true,
 		})
 		q := parseRealtimeQuery(t, c.endpoint(16000))
+		if q.Get("model_id") != model || q.Get("commit_strategy") != string(strategy) {
+			t.Errorf("model_id, commit_strategy = %q, %q, want %q, %q",
+				q.Get("model_id"), q.Get("commit_strategy"), model, strategy)
+		}
 		for _, key := range []string{"include_timestamps", "enable_logging", "include_language_detection"} {
 			if q.Get(key) != "true" {
 				t.Errorf("%s = %q, want true", key, q.Get(key))
@@ -142,24 +194,87 @@ func TestRealtimeSTTEndpoint(t *testing.T) {
 			t.Errorf("speech/silence durations = %q/%q, want 120/240",
 				q.Get("min_speech_duration_ms"), q.Get("min_silence_duration_ms"))
 		}
-	})
+	}
+}
 
-	// The detector tuning is ElevenLabs' only when it commits the segments.
-	t.Run("detector tuning left out of manual commits", func(t *testing.T) {
-		silence, confidence := 0.8, 0.6
+// With turn prediction, the threshold is sent when set, and the silence
+// threshold stays as a fallback.
+func TestRealtimeTurnPredictionThresholdAndSilenceFallback(t *testing.T) {
+	silence := 1.5
+	for _, threshold := range []*float64{new(0.7), new(0.95), nil} {
 		c := newRealtimeSTTConnector(RealtimeSTTConfig{
-			APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
-			SilenceThresholdSecs: &silence, VADThreshold: &confidence, MinSpeechMS: 120, MinSilenceMS: 240,
+			APIKey: "k", Host: defaultRealtimeSTTHost, Model: "scribe_v3_live",
+			CommitStrategy: CommitStrategyTurnPrediction, EndOfTurnThreshold: threshold, SilenceThresholdSecs: &silence,
 		})
 		q := parseRealtimeQuery(t, c.endpoint(16000))
-		for _, key := range []string{
-			"vad_silence_threshold_secs", "vad_threshold", "min_speech_duration_ms", "min_silence_duration_ms",
-		} {
-			if q.Has(key) {
-				t.Errorf("%s = %q, want it omitted under manual commits", key, q.Get(key))
-			}
+		if q.Get("commit_strategy") != "turn_prediction" || q.Get("vad_silence_threshold_secs") != "1.5" {
+			t.Errorf("query = %v, want turn_prediction with the 1.5 s silence fallback", q)
 		}
+		switch {
+		case threshold == nil && q.Has("end_of_turn_threshold"):
+			t.Errorf("end_of_turn_threshold = %q, want it omitted", q.Get("end_of_turn_threshold"))
+		case threshold != nil && q.Get("end_of_turn_threshold") != strconv.FormatFloat(*threshold, 'g', -1, 64):
+			t.Errorf("end_of_turn_threshold = %q, want %v", q.Get("end_of_turn_threshold"), *threshold)
+		}
+	}
+}
+
+func TestRealtimeIgnoresTurnPredictionThresholdInOtherModes(t *testing.T) {
+	for _, strategy := range []CommitStrategy{CommitStrategyManual, CommitStrategyVAD} {
+		c := newRealtimeSTTConnector(RealtimeSTTConfig{
+			APIKey: "k", Host: defaultRealtimeSTTHost, Model: defaultRealtimeSTTModel,
+			CommitStrategy: strategy, EndOfTurnThreshold: new(0.7),
+		})
+		q := parseRealtimeQuery(t, c.endpoint(16000))
+		if q.Get("commit_strategy") != string(strategy) || q.Has("end_of_turn_threshold") {
+			t.Errorf("%s: query = %v, want no end_of_turn_threshold", strategy, q)
+		}
+	}
+}
+
+func TestRealtimeTurnPredictionDefaultThresholdIsOmitted(t *testing.T) {
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{
+		APIKey: "k", Host: defaultRealtimeSTTHost, Model: "scribe_v3_live",
+		CommitStrategy: CommitStrategyTurnPrediction,
 	})
+	q := parseRealtimeQuery(t, c.endpoint(16000))
+	if q.Has("end_of_turn_threshold") || q.Has("vad_silence_threshold_secs") {
+		t.Errorf("query = %v, want neither threshold", q)
+	}
+}
+
+// A threshold update reopens the session with it, and clearing it restores the
+// ElevenLabs default.
+func TestRealtimeThresholdUpdateReconnectsAndCanRestoreProviderDefault(t *testing.T) {
+	silence := 1.5
+	c := newRealtimeSTTConnector(RealtimeSTTConfig{
+		APIKey: "k", Host: defaultRealtimeSTTHost, Model: "scribe_v3_live",
+		CommitStrategy: CommitStrategyTurnPrediction, SilenceThresholdSecs: &silence,
+	})
+	queries := []url.Values{parseRealtimeQuery(t, c.endpoint(16000))}
+	for _, threshold := range []settings.Opt[float64]{settings.Set(0.7), settings.Cleared[float64]()} {
+		delta := &RealtimeSTTSettings{EndOfTurnThreshold: threshold}
+		changed, err := settings.Apply(c.live, delta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reconnect, err := c.UpdateSettings(context.Background(), changed)
+		if err != nil || !reconnect {
+			t.Fatalf("UpdateSettings = %v, %v, want a reconnect", reconnect, err)
+		}
+		queries = append(queries, parseRealtimeQuery(t, c.endpoint(16000)))
+	}
+	if queries[0].Has("end_of_turn_threshold") || queries[1].Get("end_of_turn_threshold") != "0.7" ||
+		queries[2].Has("end_of_turn_threshold") {
+		t.Errorf("end_of_turn_threshold per session = %q, %q, %q, want unset, 0.7, unset",
+			queries[0].Get("end_of_turn_threshold"), queries[1].Get("end_of_turn_threshold"),
+			queries[2].Get("end_of_turn_threshold"))
+	}
+	for i, q := range queries {
+		if q.Get("vad_silence_threshold_secs") != "1.5" {
+			t.Errorf("session %d: vad_silence_threshold_secs = %q, want 1.5", i, q.Get("vad_silence_threshold_secs"))
+		}
+	}
 }
 
 // TestRealtimeWebsocketURLIncludesFilterBackgroundAudio checks background
@@ -494,7 +609,9 @@ func TestRealtimePlainCommittedEmittedWithoutOptions(t *testing.T) {
 // A segment the pipeline's VAD committed is the end of the user's speech; one
 // ElevenLabs committed on its own detector is not.
 func TestRealtimeCommittedTranscriptIsFinalizedOnlyForManualCommits(t *testing.T) {
-	for strategy, finalized := range map[CommitStrategy]bool{CommitStrategyManual: true, CommitStrategyVAD: false} {
+	for strategy, finalized := range map[CommitStrategy]bool{
+		CommitStrategyManual: true, CommitStrategyVAD: false, CommitStrategyTurnPrediction: false,
+	} {
 		got := committedTranscripts(t, RealtimeSTTConfig{CommitStrategy: strategy},
 			[]map[string]any{realtimePlainCommitted()})
 
@@ -524,7 +641,9 @@ func TestRealtimeTranscriptTextIsTrimmed(t *testing.T) {
 // When the VAD hears the user stop, a manual session is told to commit the
 // segment with an empty chunk; a session ElevenLabs commits is told nothing.
 func TestRealtimeFinalizeCommitsOnlyManualSessions(t *testing.T) {
-	for strategy, commits := range map[CommitStrategy]bool{CommitStrategyManual: true, CommitStrategyVAD: false} {
+	for strategy, commits := range map[CommitStrategy]bool{
+		CommitStrategyManual: true, CommitStrategyVAD: false, CommitStrategyTurnPrediction: false,
+	} {
 		endpoint, sent, _ := realtimeSTTServer(t, nil)
 		s, err := newRealtimeSTTConnector(RealtimeSTTConfig{
 			APIKey: "k", Host: endpoint, Model: defaultRealtimeSTTModel, CommitStrategy: strategy,
