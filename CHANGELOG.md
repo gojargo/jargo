@@ -1088,6 +1088,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `llm.Enum` fails, and a value JSON cannot hold fails the wrapping, in flows
   too.
 
+- Reactions in expressive conversation (alpha): `[[react: oh no]]` has a
+  listener react with those words while a line goes on, for a TTS service that
+  voices several speakers and declares `ExpressionCapabilities.Reactions`. Its
+  adapter writes them through the new optional `expressive.ReactionAdapter`
+  (`FormatReaction`), the LLM is taught them, and clients are not shown them
+  in the line. The formatter reads them as a `formatter.Reaction` segment.
+
+- The universal deliveries `afraid`, `assertive`, `laughing`, `mumbling`
+  and `soothing` (`expressive.DeliveryAfraid` and so on).
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

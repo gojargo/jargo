@@ -78,7 +78,21 @@ func (BaseExpressionAdapter) FormatSound(string) string { return "" }
 // FormatPause implements [ExpressionAdapter]: nothing.
 func (BaseExpressionAdapter) FormatPause(int) string { return "" }
 
+// FormatReaction implements [ReactionAdapter]: nothing.
+func (BaseExpressionAdapter) FormatReaction(string) string { return "" }
+
 var _ ExpressionAdapter = BaseExpressionAdapter{}
+
+// ReactionAdapter is an [ExpressionAdapter] for a service that voices several
+// speakers, where another speaker can react with a few words while a line goes
+// on. The service calls it only when its capabilities declare Reactions.
+type ReactionAdapter interface {
+	// FormatReaction formats another speaker's reaction, such as "oh no", at
+	// its place in the text. It returns the text to send to the service.
+	FormatReaction(words string) string
+}
+
+var _ ReactionAdapter = BaseExpressionAdapter{}
 
 // DeliveryTags is a delivery's names as a provider's tags, in order, for an
 // adapter that writes each as one. Emphasis is left out, since such a provider

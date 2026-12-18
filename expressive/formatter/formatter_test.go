@@ -647,3 +647,51 @@ func TestAUniversalNameKeepsItsKindInTheOtherBrackets(t *testing.T) {
 		{kind: "sound", text: "laugh"},
 	})
 }
+
+// reactingAdapter is a service for several voices, where a listener can react.
+type reactingAdapter struct{ declaredAdapter }
+
+func (a *reactingAdapter) Capabilities() *expressive.ExpressionCapabilities {
+	return &expressive.ExpressionCapabilities{Reactions: true}
+}
+
+func (a *reactingAdapter) FormatReaction(words string) string { return " <react " + words + "> " }
+
+func TestAReactionIsLeftOutOfTheShownTextAndSentWherePerformed(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		adapter expressive.ExpressionAdapter
+		sent    string
+	}{
+		{"reacting", &reactingAdapter{}, "I tried it, <react oh! really?> twice."},
+		// A service that can't voice another speaker leaves the reaction out.
+		{"base", expressive.BaseExpressionAdapter{}, "I tried it, twice."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := formatter.NewExpressionFormatter(func() expressive.ExpressionAdapter { return tt.adapter }, "tts")
+			segments := p.Parse("I tried it,[[react: oh! really?]] twice.", false)
+
+			request := p.Format(segments, frames.TextTypeSentence, same, asIs)
+
+			if got := formatter.ShownText(segments, frames.TextTypeSentence); got != "I tried it, twice." {
+				t.Errorf("shown = %q", got)
+			}
+			if request.Text != tt.sent {
+				t.Errorf("sent = %q, want %q", request.Text, tt.sent)
+			}
+			// The service reports a reaction as it is said, so it has no span.
+			for _, span := range request.Spans {
+				if span.Sound != nil {
+					t.Errorf("a span reports a sound: %+v", span)
+				}
+			}
+		})
+	}
+}
+
+func TestAReactionWithNoWordsIsLeftOut(t *testing.T) {
+	p := formatter.NewExpressionFormatter(func() expressive.ExpressionAdapter { return &reactingAdapter{} }, "tts")
+	if got := formatter.ShownText(p.Parse("Hi [[react:]] there.", false), frames.TextTypeSentence); got != "Hi there." {
+		t.Errorf("shown = %q, want Hi there.", got)
+	}
+}
