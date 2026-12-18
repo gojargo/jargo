@@ -1162,6 +1162,8 @@ Mistral LLM sends a prompt cache key, `prompt_cache_key`, so each turn of a conv
 
 Mistral TTS takes a watermarking choice, sent as `watermarking` only when set: `TTSConfig.Watermarking`, and the `watermarking` setting of the new `mistral.TTSSettings`.
 
+Mistral STT takes context biasing, keyphrases that steer transcription toward expected names and terms: `STTConfig.ContextBias`, and the `context_bias` setting of `mistral.STTSettings`, sent in the session update. A model without context biasing (the default voxtral-mini-transcribe-realtime-2602) is not sent it, and a warning says so.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

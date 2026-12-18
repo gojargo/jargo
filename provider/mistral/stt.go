@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,13 @@ const (
 //nolint:gochecknoglobals // immutable lookup table
 var sttModelsWithoutLanguage = map[string]bool{"voxtral-mini-transcribe-realtime-2602": true}
 
+// sttModelsWithoutContextBias are the Voxtral realtime models that do not
+// accept session-level context biasing. voxtral-mini-transcribe-realtime-3 and
+// later document context_bias support.
+//
+//nolint:gochecknoglobals // immutable lookup table
+var sttModelsWithoutContextBias = map[string]bool{"voxtral-mini-transcribe-realtime-2602": true}
+
 // errSTTServer wraps an error reported by the Mistral realtime STT API.
 //
 //nolint:gochecknoglobals // sentinel error
@@ -77,6 +85,10 @@ type STTConfig struct {
 	// none. It needs a model that takes language hints, such as
 	// voxtral-mini-transcribe-realtime-3.
 	Language language.Language
+	// ContextBias are keyphrases that steer transcription toward expected
+	// names, terms and acronyms; empty sends none. They need a model that
+	// takes context biasing, such as voxtral-mini-transcribe-realtime-3.
+	ContextBias []string
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	SampleRate int
 	// TargetStreamingDelayMs trades latency for accuracy: higher values may
@@ -135,6 +147,9 @@ type sttConnector struct {
 // change to any of it opens a new one.
 type STTSettings struct {
 	settings.STT
+	// ContextBias are the keyphrases that steer transcription. See
+	// STTConfig.ContextBias.
+	ContextBias settings.Opt[[]string] `settings:"context_bias"`
 }
 
 // newSTTConnector builds the connector with its settings seeded, which is the
@@ -144,6 +159,10 @@ func newSTTConnector(cfg STTConfig) *sttConnector {
 	live.Model = settings.Set(cfg.Model)
 	if cfg.Language != "" {
 		live.Language = settings.Set(cfg.Language.Code())
+	}
+	live.ContextBias = settings.Cleared[[]string]()
+	if cfg.ContextBias != nil {
+		live.ContextBias = settings.Set(slices.Clone(cfg.ContextBias))
 	}
 	return &sttConnector{cfg: cfg, live: live}
 }
@@ -208,6 +227,15 @@ func (c *sttConnector) sessionUpdate(sampleRate int) []byte {
 			// The hint is the base ISO 639-1 code.
 			base, _, _ := strings.Cut(lang, "-")
 			session["language"] = strings.ToLower(base)
+		}
+	}
+	if bias := c.live.ContextBias.Or(nil); len(bias) > 0 {
+		model := c.live.Model.Or(c.cfg.Model)
+		if sttModelsWithoutContextBias[model] {
+			slog.Warn("mistral stt: the model does not support context biasing; ignoring the context_bias setting",
+				"model", model)
+		} else {
+			session["context_bias"] = slices.Clone(bias)
 		}
 	}
 	b, _ := json.Marshal(map[string]any{ //nolint:errchkjson // map of known-serializable values
