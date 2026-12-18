@@ -1172,6 +1172,8 @@ Mistral TTS takes a watermarking choice, sent as `watermarking` only when set: `
 
 Mistral STT takes context biasing, keyphrases that steer transcription toward expected names and terms: `STTConfig.ContextBias`, and the `context_bias` setting of `mistral.STTSettings`, sent in the session update. A model without context biasing (the default voxtral-mini-transcribe-realtime-2602) is not sent it, and a warning says so.
 
+AssemblyAI STT reports the `Error` message AssemblyAI sends before closing a session, as `AssemblyAI STT error [code]: message`, categorized by its code: 1008 as authentication, 3006 and 3007 as an invalid request, 3009 as a rate limit, and any other as unknown.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
