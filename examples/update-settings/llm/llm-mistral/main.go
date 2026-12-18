@@ -71,7 +71,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		VoiceID: "86e30c1d-714b-4074-a1f2-1cb6b552fb49",
 	})
 
-	llm := mistral.NewLLM(chat.LLMConfig{APIKey: os.Getenv("MISTRAL_API_KEY")})
+	llm := mistral.NewLLM(mistral.LLMConfig{APIKey: os.Getenv("MISTRAL_API_KEY")})
 	llm.SetSystemInstruction(systemInstruction)
 
 	silero, err := vad.NewSilero()

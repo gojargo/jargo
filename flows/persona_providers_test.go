@@ -45,7 +45,7 @@ func TestNodePersonaReachesEveryLLM(t *testing.T) {
 	services := map[string]personaReader{
 		"anthropic":      anthropic.NewLLM(anthropic.Config{APIKey: "k", Model: "claude-sonnet-4-5"}),
 		"openai chat":    chat.NewLLM(chat.LLMConfig{APIKey: "k", Model: "gpt-4o"}),
-		"mistral":        mistral.NewLLM(chat.LLMConfig{APIKey: "k", Model: "mistral-small-latest"}),
+		"mistral":        mistral.NewLLM(mistral.LLMConfig{APIKey: "k", Model: "mistral-small-latest"}),
 		"responses http": responses.NewHTTPLLM(responses.Config{APIKey: "k", Model: "gpt-4.1"}),
 		"responses ws":   responses.NewLLM(responses.Config{APIKey: "k", Model: "gpt-4.1"}),
 		"gemini":         gemini.NewLLM(gemini.Config{APIKey: "k", Model: "gemini-2.5-flash"}),

@@ -49,7 +49,7 @@ func TestDeveloperRoleRoster(t *testing.T) {
 		{"cerebras", Builder(cerebras.NewLLM), chat.RoleDeveloper},
 		{"crusoe", Builder(crusoe.NewLLM), chat.RoleUser},
 		{"deepseek", Builder(deepseekLLM), chat.RoleUser},
-		{"mistral", Builder(mistral.NewLLM), chat.RoleUser},
+		{"mistral", Builder(mistralLLM), chat.RoleUser},
 		{"nebius", Builder(nebius.NewLLM), chat.RoleUser},
 		{"ollama", Builder(ollama.NewLLM), chat.RoleUser},
 		{"openrouter", Builder(openrouter.NewLLM), chat.RoleUser},
@@ -148,6 +148,12 @@ func togetherLLM(cfg chat.LLMConfig) *together.LLMService {
 // roster sends every provider the same one and DeepSeek's own config wraps it.
 func deepseekLLM(cfg chat.LLMConfig) *deepseek.LLMService {
 	return deepseek.NewLLM(deepseek.LLMConfig{LLMConfig: cfg})
+}
+
+// mistralLLM builds a Mistral service from the shared config alone, since the
+// roster sends every provider the same one and Mistral's own config wraps it.
+func mistralLLM(cfg chat.LLMConfig) *mistral.LLMService {
+	return mistral.NewLLM(mistral.LLMConfig{LLMConfig: cfg})
 }
 
 // sarvamLLM builds a Sarvam service from the shared config alone, since the

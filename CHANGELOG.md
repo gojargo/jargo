@@ -496,6 +496,8 @@ Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as 
 
 **Breaking:** Sarvam TTS (`NewTTS` and `NewHTTPTTS`) defaults to `bulbul:v4-flash`, the model Sarvam recommends, with its `shubh_en_narration_gentle` voice. A service given a `bulbul:v3` voice and no model stays on `bulbul:v3`, which `bulbul:v4-flash` refuses, and logs a warning naming the voice; the `bulbul:v3` voices include the new anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham and rupali.
 
+**Breaking:** `mistral.NewLLM` takes a `mistral.LLMConfig`, which embeds `chat.LLMConfig` and adds `PromptCacheKey`.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1155,6 +1157,8 @@ Gemini STT: `STTConfig.CustomVocabulary` and `STTSettings.CustomVocabulary` bias
 Sarvam LLM serves `qwen38-27b`, a vision and reasoning model, and sends the lowest reasoning setting by default to `qwen38-27b`, `glm5.3-flash` and both `deepseekv4.1-flash-1017` models too.
 
 Sarvam realtime STT keyterms change mid-call: `RealtimeSTTSettings.Keyterms` (setting `keyterms`) reaches a running session as a JSON array in a `config.update`, a cleared one as null, and a reconnect carries the current ones. `RealtimeSTTConfig.Keyterms` is now the starting value, and `UpdateConfig` accepts `keyterms`.
+
+Mistral LLM sends a prompt cache key, `prompt_cache_key`, so each turn of a conversation reuses the prompt cache the earlier ones filled: `LLMConfig.PromptCacheKey`, and the `prompt_cache_key` setting of the new `mistral.LLMSettings`.
 
 ### Deprecated
 
