@@ -56,6 +56,13 @@ func TestTheSendIntervalAt48kHzStereo(t *testing.T) {
 	}
 }
 
+// Audio is paced at realtime unless a transport opts out.
+func TestAudioIsPacedAtRealtimeByDefault(t *testing.T) {
+	if DefaultParams().AudioOutSkipPacing {
+		t.Fatal("DefaultParams skips pacing, want audio paced at realtime")
+	}
+}
+
 // Audio is sent at the speed it plays unless pacing is skipped. The clock
 // stands still between the two chunks, so the second waits out all of the
 // first one's playback.

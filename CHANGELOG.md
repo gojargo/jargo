@@ -1198,6 +1198,8 @@ Gladia STT speaks to Gladia Connect: `Profile`, `Diarization` (one transcript fr
 
 `transport/wsserver/amazonconnect`: a serializer for Amazon Connect's agent-to-agent (A2A) protocol, so a pipeline can take voice and chat contacts handed over by Amazon Connect, with the audio rates negotiated on the session, a tracing span per response and tool call, and finish and error messages. `wsserver.Codec` gains `SetAudioInSampleRate` and `SetAudioOutSampleRate` for a rate negotiated on the connection.
 
+- The runner serves Amazon Connect agent-to-agent sessions on `/ws`, with `-t amazon_connect` or detected from the `A2A-Extensions` header. It checks Connect's bearer token against `AMAZON_CONNECT_A2A_API_KEY`, answers INIT_SESSION, and sets up voice or chat from it. `CallData` gains the Connect fields and `IsDelegated`, `WebSocketRunnerArguments.Header` carries the upgrade headers (and the `traceparent`), and `wsserver.Transport.Serializer` returns the transport's serializer. New `transports-amazon-connect` example.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

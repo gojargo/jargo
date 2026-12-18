@@ -33,6 +33,7 @@ import (
 	"github.com/gojargo/jargo/internal/security"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/transport/whatsapp"
+	"github.com/gojargo/jargo/transport/wsserver/amazonconnect"
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/pion/webrtc/v4"
@@ -67,17 +68,31 @@ const (
 )
 
 // telephonyTransports are the providers whose calls arrive on /ws.
-var telephonyTransports = []string{transportTwilio, transportTelnyx, transportPlivo, transportExotel} //nolint:gochecknoglobals,lll // a fixed list
+var telephonyTransports = []string{ //nolint:gochecknoglobals // a fixed list
+	transportTwilio, transportTelnyx, transportPlivo, transportExotel, transportAmazonConnect,
+}
 
 // allTransports are the transports /start accepts when none is singled out.
 var allTransports = []string{ //nolint:gochecknoglobals // a fixed list
 	transportWebRTC, transportLiveKit,
-	transportTwilio, transportTelnyx, transportPlivo, transportExotel,
+	transportTwilio, transportTelnyx, transportPlivo, transportExotel, transportAmazonConnect,
 	transportWebSocket,
 }
 
 func isTelephony(t string) bool {
 	return slices.Contains(telephonyTransports, t)
+}
+
+// transportTitle is a transport's name as the startup banner shows it, each
+// word capitalized: "Twilio", "Amazon Connect".
+func transportTitle(t string) string {
+	words := strings.Split(t, "_")
+	for i, w := range words {
+		if w != "" {
+			words[i] = strings.ToUpper(w[:1]) + strings.ToLower(w[1:])
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // transportRoutesEnabled reports whether a transport can run here. Daily, MoQ
@@ -1269,7 +1284,7 @@ func acceptWebSocket(w http.ResponseWriter, r *http.Request) (*websocket.Conn, b
 // stream their calls, and, when one telephony provider is selected with a
 // public proxy host, the webhook that tells the provider where to stream.
 func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
-	if isTelephony(s.args.Transport) {
+	if isTelephony(s.args.Transport) && s.args.Transport != transportAmazonConnect {
 		xmlTemplates := map[string]string{
 			transportTwilio: fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <Response>
@@ -1310,6 +1325,10 @@ func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
 	}
 
 	handle := func(w http.ResponseWriter, r *http.Request, pathToken string) {
+		if s.isAmazonConnectRequest(r) {
+			s.handleAmazonConnectWS(w, r)
+			return
+		}
 		if !s.authorizeWebSocket(w, r, pathToken) {
 			return
 		}
@@ -1325,6 +1344,10 @@ func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
 		args := &WebSocketRunnerArguments{
 			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
+			Header:        r.Header,
+			// Admitted without Connect's bearer token, so it cannot become a
+			// Connect session.
+			genericTelephony: true,
 		}
 		args.CLIArgs = s.args
 		s.runWebSocketBot(args)
@@ -1333,6 +1356,50 @@ func (s *server) setupTelephonyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ws/{token}", func(w http.ResponseWriter, r *http.Request) {
 		handle(w, r, r.PathValue("token"))
 	})
+}
+
+// isAmazonConnectRequest reports whether a /ws upgrade is Amazon Connect's.
+// Connect marks its upgrade request with the A2A extensions header, which lets
+// the runner tell it apart from other providers before the connection is
+// accepted.
+func (s *server) isAmazonConnectRequest(r *http.Request) bool {
+	if s.args.Transport == transportAmazonConnect {
+		return true
+	}
+	return s.args.Transport == "" && len(r.Header.Values("A2A-Extensions")) > 0
+}
+
+// handleAmazonConnectWS authenticates an Amazon Connect upgrade with the API
+// key Connect sends as a bearer token, then runs the bot.
+func (s *server) handleAmazonConnectWS(w http.ResponseWriter, r *http.Request) {
+	apiKey := os.Getenv("AMAZON_CONNECT_A2A_API_KEY")
+	bearer := r.Header.Get("Authorization")
+	if apiKey == "" || !hmac.Equal([]byte(bearer), []byte("Bearer "+apiKey)) {
+		if apiKey != "" {
+			slog.Warn("runner: Amazon Connect connection rejected: invalid bearer token")
+		} else {
+			slog.Warn("runner: Amazon Connect connection rejected: AMAZON_CONNECT_A2A_API_KEY is not set")
+		}
+		// Refused before the upgrade, which fails with an HTTP 403.
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("A2A-Extensions", amazonconnect.ExtensionURI)
+	conn, ok := acceptWebSocket(w, r)
+	if !ok {
+		return
+	}
+	body, ok := s.webSocketSessionBody(conn)
+	if !ok {
+		return
+	}
+	args := &WebSocketRunnerArguments{
+		BaseArguments: newRunnerArguments(body, uuid.NewString()),
+		WebSocket:     conn,
+		Header:        r.Header,
+	}
+	args.CLIArgs = s.args
+	s.runWebSocketBot(args)
 }
 
 // runWebSocketBot runs the bot for a WebSocket session for as long as it lasts.
@@ -1364,6 +1431,7 @@ func (s *server) setupWebSocketRoutes(mux *http.ServeMux) {
 			BaseArguments: newRunnerArguments(body, uuid.NewString()),
 			WebSocket:     conn,
 			TransportType: transportWebSocket,
+			Header:        r.Header,
 		}
 		args.CLIArgs = s.args
 		s.runWebSocketBot(args)
@@ -1515,7 +1583,7 @@ func printStartupMessage(out io.Writer, args *Args) {
 		p("🚀 Bot ready! (LiveKit)")
 		printOpenOrDisabled(out, args, transportLiveKit, "LiveKit")
 	case isTelephony(args.Transport):
-		p("🚀 Bot ready! (%s)", strings.ToUpper(args.Transport[:1])+args.Transport[1:])
+		p("🚀 Bot ready! (%s)", transportTitle(args.Transport))
 		if !printOpenOrDisabled(out, args, args.Transport, "Telephony") {
 			break
 		}
@@ -1720,7 +1788,8 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 	fs.StringVar(&a.Host, "host", defaultHost, "Host address")
 	fs.IntVar(&a.Port, "port", 7860, "Port number")
 	transportUsage := "Restrict the server to a single transport (daily, livekit, moq, sip, webrtc, websocket, " +
-		"twilio, telnyx, plivo, exotel) and set it as the default for /start. Omit to support all transports. " +
+		"twilio, telnyx, plivo, exotel, amazon_connect) and set it as the default for /start. " +
+		"Omit to support all transports. " +
 		"`-t eval` is deprecated and ignored: an eval harness connects to the server's /ws route."
 	fs.StringVar(&a.Transport, "transport", "", transportUsage)
 	fs.StringVar(&a.Transport, "t", "", transportUsage)
@@ -1762,7 +1831,7 @@ func addFlags(fs *flag.FlagSet) *rawFlags {
 var supportedTransports = map[string]bool{ //nolint:gochecknoglobals // a fixed set
 	transportWebRTC: true, transportWebSocket: true, transportLiveKit: true,
 	transportTwilio: true, transportTelnyx: true, transportPlivo: true, transportExotel: true,
-	transportDaily: true, transportMoQ: true, transportSIP: true,
+	transportAmazonConnect: true, transportDaily: true, transportMoQ: true, transportSIP: true,
 }
 
 // ErrInvalidArgs reports command-line arguments the runner cannot parse, such
@@ -1787,7 +1856,7 @@ func (f *rawFlags) resolve() (*Args, error) {
 	}
 	if a.Transport != "" && !supportedTransports[a.Transport] {
 		return nil, fmt.Errorf("%w: transport %q is not supported; choose one of daily, livekit, moq, sip, "+
-			"webrtc, websocket, twilio, telnyx, plivo, exotel", ErrInvalidArgs, a.Transport)
+			"webrtc, websocket, twilio, telnyx, plivo, exotel, amazon_connect", ErrInvalidArgs, a.Transport)
 	}
 	if a.WSAuth != wsAuthNone && a.WSAuth != wsAuthToken {
 		return nil, fmt.Errorf("%w: --ws-auth must be none or token, got %q", ErrInvalidArgs, a.WSAuth)
