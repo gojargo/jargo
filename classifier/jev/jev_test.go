@@ -91,7 +91,7 @@ func stub(
 // replyWith answers with one answer named "answer".
 func replyWith(answer string) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"model": "jev-1.13.0", "answers": {"answer": %s}, "usage": %s}`, answer, usageReply)
+		_, _ = fmt.Fprintf(w, `{"model": "jev-1.16.0", "answers": {"answer": %s}, "usage": %s}`, answer, usageReply)
 	}
 }
 
@@ -126,7 +126,7 @@ func TestClientSendsOneQuestionWithAuth(t *testing.T) {
 		t.Fatalf("sent %s with %q", r.path, r.auth)
 	}
 	body, _ := json.Marshal(r.body)
-	want := `{"model":"jev-1.13.0","questions":{"answer":{"instructions":"a greeting?","type":"noul"}},"state":"hello"}`
+	want := `{"model":"jev-1.16.0","questions":{"answer":{"instructions":"a greeting?","type":"noul"}},"state":"hello"}`
 	if string(body) != want {
 		t.Fatalf("body = %s\nwant %s", body, want)
 	}
@@ -195,7 +195,7 @@ func TestClientErrors(t *testing.T) {
 			_, _ = io.WriteString(w, `["answers"]`)
 		}, "not a JSON object"},
 		{"a reply without answers", func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = io.WriteString(w, `{"model": "jev-1.13.0"}`)
+			_, _ = io.WriteString(w, `{"model": "jev-1.16.0"}`)
 		}, "no answers"},
 	}
 	for _, tc := range cases {
@@ -575,7 +575,7 @@ func TestScoreWithStructuredLevels(t *testing.T) {
 
 func TestAskSendsEveryQuestionInOneRequest(t *testing.T) {
 	client, s := stub(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintf(w, `{"model": "jev-1.13.0", "answers": {
+		_, _ = fmt.Fprintf(w, `{"model": "jev-1.16.0", "answers": {
 			"greeting": {"type": "noul", "noul": 0.9},
 			"mood": {"type": "score", "score": 0.2, "probabilities": {"0": 0.8, "1": 0.2}, "confidence": 0.8}
 		}, "usage": %s}`, usageReply)

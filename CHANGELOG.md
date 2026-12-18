@@ -502,6 +502,8 @@ Fish Audio TTS defaults to the `s3-pro` model, and S3 models take the bracket ex
 
 AssemblyAI TTS defaults to the Montgomery voice (`aai-montgomery`), and only in English or with no language set: in another language a service without a voice speaks the server's default voice for it.
 
+The Jev classifier asks `jev-1.16.0` by default.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
