@@ -76,7 +76,9 @@ func TTFATReported(t *testing.T, svc processor.Processor) (frames.TTFATMetricsDa
 	go func() { runDone <- worker.Run(context.Background(), workers.Params{}) }()
 	t.Cleanup(func() {
 		worker.StopWhenDone()
-		<-runDone
+		if err := <-runDone; err != nil {
+			t.Errorf("worker run: %v", err)
+		}
 	})
 
 	convo := frames.NewLLMContext("sys")
