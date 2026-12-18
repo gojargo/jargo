@@ -508,6 +508,8 @@ ElevenLabs realtime STT defaults to the `scribe_v3_live` model.
 
 Deepgram STT holds an idle session open through the STT base's keepalive: after 3 seconds without audio, checked every second, it sends Deepgram's KeepAlive message in place of silence, rather than a KeepAlive every 5 seconds whatever the traffic. A trailing slash on the base URL is dropped.
 
+**Breaking:** Gladia STT connects to Gladia Connect's EU address (`https://eu.api.gladia.io/v2/live`) with `solaria-3` by default. US accounts set `URL` to `https://us.api.gladia.io/v2/live`; Gladia Classic accounts set `https://api.gladia.io/v2/live` and `Model: "solaria-1"`. `Config.Region` is deprecated: with the default URL it picks that region's Connect address. A final transcript Gladia's own endpointing closed is no longer finalized; only the answer to a finalize is.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1189,6 +1191,8 @@ ElevenLabs realtime STT takes `CommitStrategyTurnPrediction`, which adds model-p
 `jargo.Version()` and `jargo.UserAgent()` name the library's version as the build records it. Deepgram STT, TTS and LLM requests send `jargo/<version>` as their User-Agent; the RTVI and Speechify version reports read the same function.
 
 Cartesia turns STT, Deepgram Flux STT and Sarvam realtime STT take a `ConnectionTimeout`: how long to wait for the server to confirm a new connection before treating it as failed (10 seconds when zero).
+
+Gladia STT speaks to Gladia Connect: `Profile`, `Diarization` (one transcript frame per speaker run, with `SpeakerFormat` applied locally) and `DiarizationConfig`, `AutoSpeechThreshold`, the `ReceiveCommittedText` and `ReceiveLifecycleEvents` message filters, a finalize sent when the user stops speaking (its from_finalize answer is the finalized transcript), Gladia's `error` messages reported, its session warnings logged, a keep_alive message on an idle session, and a 401 that says which address the key may belong to.
 
 ### Deprecated
 

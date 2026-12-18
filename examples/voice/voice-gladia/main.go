@@ -9,8 +9,6 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -29,19 +27,13 @@ import (
 	"github.com/gojargo/jargo/workers"
 )
 
-// errInvalidRegion is returned for a GLADIA_REGION Gladia does not serve.
-var errInvalidRegion = errors.New("invalid GLADIA_REGION")
-
-// gladiaRegion is GLADIA_REGION, us-west by default.
-func gladiaRegion() (string, error) {
-	region := os.Getenv("GLADIA_REGION")
-	if region == "" {
-		region = "us-west"
+// gladiaURL is GLADIA_URL, Gladia Connect's EU address by default. A US
+// account sets https://us.api.gladia.io/v2/live.
+func gladiaURL() string {
+	if u := os.Getenv("GLADIA_URL"); u != "" {
+		return u
 	}
-	if region != "us-west" && region != "eu-west" {
-		return "", fmt.Errorf("%w: %s", errInvalidRegion, region)
-	}
-	return region, nil
+	return "https://eu.api.gladia.io/v2/live"
 }
 
 // transportParams builds each transport's parameters when that transport is
@@ -62,13 +54,9 @@ const systemInstruction = "You are a helpful assistant in a voice conversation. 
 func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) error {
 	slog.Info("Starting bot")
 
-	region, err := gladiaRegion()
-	if err != nil {
-		return err
-	}
 	stt := gladia.NewSTT(gladia.Config{
 		APIKey:         os.Getenv("GLADIA_API_KEY"),
-		Region:         region,
+		URL:            gladiaURL(),
 		LanguageConfig: &gladia.LanguageConfig{Languages: []string{"en"}},
 	})
 

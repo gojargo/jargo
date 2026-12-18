@@ -35,7 +35,7 @@ func TestSettingsCarryTheAudioShape(t *testing.T) {
 		"encoding":    "wav/pcm",
 		"bit_depth":   float64(16),
 		"channels":    float64(1),
-		"model":       "solaria-1",
+		"model":       "solaria-3",
 		"sample_rate": float64(16000),
 	}
 	for k, w := range want {

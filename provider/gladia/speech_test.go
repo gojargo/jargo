@@ -1,6 +1,7 @@
 package gladia
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/gojargo/jargo/processor/turns"
@@ -47,9 +48,10 @@ func TestSpeechBoundariesAreIgnoredWhenThePipelineDetects(t *testing.T) {
 // TestTranscriptsAreUnaffectedByTheDetectionSetting covers the other messages:
 // whichever side detects speech, the transcripts themselves are read the same.
 func TestTranscriptsAreUnaffectedByTheDetectionSetting(t *testing.T) {
-	m := message{Type: msgTranscript, Data: &messageData{IsFinal: true}}
-	m.Data.Utterance.Text = "hello there"
-	m.Data.Utterance.Language = "en"
+	m := message{
+		Type: msgTranscript,
+		Data: json.RawMessage(`{"is_final": true, "utterance": {"text": "hello there", "language": "en"}}`),
+	}
 
 	for _, vad := range []bool{false, true} {
 		s := &stream{vad: vad}
@@ -57,7 +59,7 @@ func TestTranscriptsAreUnaffectedByTheDetectionSetting(t *testing.T) {
 		if !ok {
 			t.Fatalf("the transcript was dropped with detection set to %v", vad)
 		}
-		if got.Text != "hello there" || !got.Final || !got.EndOfTurn || got.Language != "en" {
+		if got.Text != "hello there" || !got.Final || got.EndOfTurn || got.Language != "en" {
 			t.Errorf("transcript mapped to %+v", got)
 		}
 		if got.Speech != stt.SpeechUnknown {
