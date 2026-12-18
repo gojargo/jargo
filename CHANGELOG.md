@@ -506,6 +506,8 @@ The Jev classifier asks `jev-1.16.0` by default.
 
 ElevenLabs realtime STT defaults to the `scribe_v3_live` model.
 
+Deepgram STT holds an idle session open through the STT base's keepalive: after 3 seconds without audio, checked every second, it sends Deepgram's KeepAlive message in place of silence, rather than a KeepAlive every 5 seconds whatever the traffic. A trailing slash on the base URL is dropped.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

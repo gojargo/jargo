@@ -28,6 +28,9 @@ func TestDeriveDeepgramURLs(t *testing.T) {
 		// With a path.
 		{"wss://host/v1/listen", "wss://host/v1/listen", "https://host/v1/listen"},
 		{"http://host/v1/listen", "ws://host/v1/listen", "http://host/v1/listen"},
+		// A trailing slash is dropped, so the routes join without doubling it.
+		{"http://localhost:8080/", "ws://localhost:8080", "http://localhost:8080"},
+		{"https://proxy.example.com/deepgram", "wss://proxy.example.com/deepgram", "https://proxy.example.com/deepgram"},
 	} {
 		ws, http := deriveDeepgramURLs(tc.base)
 		if ws != tc.wantWS || http != tc.wantHTTP {

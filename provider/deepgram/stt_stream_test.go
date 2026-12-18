@@ -182,6 +182,45 @@ func TestACloseStuckBehindASendStillClosesTheConnection(t *testing.T) {
 	}
 }
 
+// An idle session is held open by the base, which checks every second and
+// steps in after 3 seconds without audio.
+func TestAnIdleSessionIsKeptAliveByTheBase(t *testing.T) {
+	t.Parallel()
+	c := &connector{}
+	if got, want := c.Keepalive(), (stt.KeepaliveOptions{Timeout: 3 * time.Second, Interval: time.Second}); got != want {
+		t.Errorf("Keepalive() = %+v, want %+v", got, want)
+	}
+}
+
+// The keepalive is Deepgram's KeepAlive message in place of the silence, which
+// would be billed.
+func TestAnIdleConnectionGetsDeepgramKeepaliveMessages(t *testing.T) {
+	t.Parallel()
+	endpoint, got := listenServer(t)
+	cfg := sttConfigFor(endpoint)
+	c := &connector{cfg: cfg, live: newSettings(cfg)}
+	s, ok := openSession(t, c).(stt.KeepaliveSender)
+	if !ok {
+		t.Fatal("the session sends no keepalive of its own")
+	}
+	if err := s.SendKeepalive(make([]byte, 3200)); err != nil {
+		t.Fatalf("SendKeepalive: %v", err)
+	}
+	select {
+	case msg := <-got.text:
+		if msg != `{"type":"KeepAlive"}` {
+			t.Errorf("sent %s, want a KeepAlive message", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no KeepAlive message arrived")
+	}
+	select {
+	case a := <-got.audio:
+		t.Errorf("sent %d bytes of audio, want none", len(a))
+	default:
+	}
+}
+
 // TestConnectDescribesTheSession checks the session is dialed with Deepgram's
 // token scheme and describes the audio it is about to receive. Deepgram takes
 // all of it as query parameters, so getting it wrong transcribes the wrong
