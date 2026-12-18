@@ -33,6 +33,11 @@ The judge, user and simulator blocks the scenarios include sit in `scenarios/`.
   To judge with Zoom's Decisions API, set
   `factory: evals.judges.zoom_classifier` (add `model: zoom-decisions-pro` for
   the larger model), which needs `ZOOM_AI_API_KEY`.
+  To judge with NVIDIA Nemotron Decision, set
+  `factory: evals.judges.nemotron_classifier`, which needs `NVIDIA_API_KEY`,
+  or `endpoint:` set to a self-hosted server's base URL, such as
+  `http://localhost:8080/v1` for llama.cpp's `llama-server` or
+  `http://localhost:30000/v1` for SGLang.
 - **A local LLM.** The explainer, and the caller in simulations, run
   `gemma4:12b` on [Ollama](https://ollama.com):
 

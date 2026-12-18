@@ -9,6 +9,7 @@ import (
 
 	"github.com/gojargo/jargo/classifier/google/decisions"
 	"github.com/gojargo/jargo/classifier/jev"
+	"github.com/gojargo/jargo/classifier/nemotron"
 	zoomdecisions "github.com/gojargo/jargo/classifier/zoom/decisions"
 )
 
@@ -26,9 +27,13 @@ const googleClassifierFactory = "evals.judges.google_classifier"
 // zoomClassifierFactory is the name ZoomClassifier is registered under.
 const zoomClassifierFactory = "evals.judges.zoom_classifier"
 
+// nemotronClassifierFactory is the name NemotronClassifier is registered under.
+const nemotronClassifierFactory = "evals.judges.nemotron_classifier"
+
 // SuiteClassifierTimeout is how long a suite classifier has to answer a
-// question. Jev, and Google's and Zoom's Decisions APIs answer in a few hundred
-// milliseconds, so a question still waiting this long is one to ask again.
+// question. Jev, Nemotron Decision, and Google's and Zoom's Decisions APIs
+// answer in a few hundred milliseconds, so a question still waiting this long
+// is one to ask again.
 const SuiteClassifierTimeout = 2500 * time.Millisecond
 
 // errNoTypesafeKey reports judging with Jev without its API key.
@@ -40,6 +45,10 @@ var errNoGoogleKey = errors.New("eval: judging with Google Decisions needs an AP
 
 // errNoZoomKey reports judging with Zoom's Decisions API without its API key.
 var errNoZoomKey = errors.New("eval: judging with Zoom Decisions needs an API key: set ZOOM_AI_API_KEY")
+
+// errNoNVIDIAKey reports judging with Nemotron Decision on NVIDIA's API catalog
+// without its API key.
+var errNoNVIDIAKey = errors.New("eval: judging with Nemotron Decision needs an API key: set NVIDIA_API_KEY")
 
 // TypesafeClassifier is TypeSafe's Jev, a hosted classifier that answers in a
 // few hundred milliseconds. It is the factory registered as
@@ -101,6 +110,32 @@ func ZoomClassifier(config map[string]any) (any, error) {
 	return zoomdecisions.New(zoomdecisions.Config{
 		APIKey:  apiKey,
 		Model:   cmp.Or(model, zoomdecisions.DefaultModel),
+		Timeout: SuiteClassifierTimeout,
+	})
+}
+
+// NemotronClassifier is NVIDIA Nemotron Decision, an open classifier that
+// answers in tens of milliseconds. It is the factory registered as
+// "evals.judges.nemotron_classifier".
+//
+// config is the `judge.eval:` block, with an optional `model` and `endpoint`
+// (a self-hosted server's base URL, such as "http://localhost:8080/v1" for
+// llama.cpp's llama-server); NVIDIA's API catalog and its model otherwise. This
+// is harness code, the factory the release suite names, so the API key comes
+// from NVIDIA_API_KEY, and its absence is an error when NVIDIA's API catalog is
+// asked.
+func NemotronClassifier(config map[string]any) (any, error) {
+	endpoint, _ := config["endpoint"].(string)
+	baseURL := strings.TrimRight(cmp.Or(endpoint, nemotron.DefaultBaseURL), "/")
+	apiKey := os.Getenv("NVIDIA_API_KEY")
+	if apiKey == "" && baseURL == nemotron.DefaultBaseURL {
+		return nil, errNoNVIDIAKey
+	}
+	model, _ := config["model"].(string)
+	return nemotron.New(nemotron.Config{
+		APIKey:  apiKey,
+		Model:   cmp.Or(model, nemotron.DefaultModel),
+		BaseURL: baseURL,
 		Timeout: SuiteClassifierTimeout,
 	})
 }

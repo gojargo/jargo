@@ -1194,6 +1194,8 @@ Cartesia turns STT, Deepgram Flux STT and Sarvam realtime STT take a `Connection
 
 Gladia STT speaks to Gladia Connect: `Profile`, `Diarization` (one transcript frame per speaker run, with `SpeakerFormat` applied locally) and `DiarizationConfig`, `AutoSpeechThreshold`, the `ReceiveCommittedText` and `ReceiveLifecycleEvents` message filters, a finalize sent when the user stops speaking (its from_finalize answer is the finalized transcript), Gladia's `error` messages reported, its session warnings logged, a keep_alive message on an idle session, and a 401 that says which address the key may belong to.
 
+`classifier/nemotron`: a classifier backed by NVIDIA Nemotron Decision, asking NVIDIA's API catalog (which needs a key) or a self-hosted llama-server, SGLang or vLLM endpoint (which does not). Eval suites can judge with it as `evals.judges.nemotron_classifier`.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
