@@ -1128,6 +1128,8 @@ OpenAI Responses: the healthcare configurations of gpt-6-astra, gpt-6.1-sol, gpt
 
 Bedrock: `Config.ServiceTier` and `LLMSettings.ServiceTier` pick the service tier that serves a request (`reserved`, `priority`, `default` or `flex`), sent as Converse's `serviceTier`.
 
+Google STT: `STTConfig.Encoding` names the encoding of the input audio as Google's `ExplicitDecodingConfig.AudioEncoding` does (`MULAW`, `ALAW`, ...); empty keeps `LINEAR16`. `Validate` refuses a name Google does not have.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
