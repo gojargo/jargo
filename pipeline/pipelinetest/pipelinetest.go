@@ -55,6 +55,42 @@ func NewSleepFrame(sleep ...time.Duration) *SleepFrame {
 	return f
 }
 
+// DefaultWaitUntilTimeout is how long a WaitUntilFrame waits for its condition
+// when not told otherwise.
+const DefaultWaitUntilTimeout = 5 * time.Second
+
+// waitUntilPoll is how often RunTest checks a WaitUntilFrame's condition.
+const waitUntilPoll = 10 * time.Millisecond
+
+// WaitUntilFrame is a system frame that holds back the frames RunTest sends
+// after it until a condition holds. Like a SleepFrame it is not sent itself,
+// but the next frame goes as soon as the condition is true instead of after a
+// fixed delay, so a test waiting for an asynchronous result does not depend on
+// how fast the machine is.
+type WaitUntilFrame struct {
+	frames.BaseSystemFrame
+
+	// Condition is called until it returns true. It runs on the pipeline's
+	// loop.
+	Condition func() bool
+	// Timeout is how long to wait before failing the test.
+	Timeout time.Duration
+}
+
+// NewWaitUntilFrame builds a WaitUntilFrame waiting for condition, for timeout
+// or for DefaultWaitUntilTimeout when it is not given.
+func NewWaitUntilFrame(condition func() bool, timeout ...time.Duration) *WaitUntilFrame {
+	f := &WaitUntilFrame{
+		BaseSystemFrame: frames.NewBaseSystemFrame("WaitUntilFrame"),
+		Condition:       condition,
+		Timeout:         DefaultWaitUntilTimeout,
+	}
+	if len(timeout) > 0 {
+		f.Timeout = timeout[0]
+	}
+	return f
+}
+
 // HeartbeatsObserver watches for the heartbeat frames a target processor pushes
 // and calls a callback with each one, for testing timing and lifecycle events.
 type HeartbeatsObserver struct {
@@ -127,7 +163,8 @@ type Options struct {
 	// pipeline, compared like ExpectedDownFrames.
 	ExpectedUpFrames []frames.Frame
 	// FramesToSend are sent once the pipeline has started, in order. A
-	// SleepFrame among them is not sent but pauses the sending.
+	// SleepFrame or WaitUntilFrame among them is not sent but holds back the
+	// frames after it.
 	FramesToSend []frames.Frame
 	// FramesToSendDirection is the direction FramesToSend travel: downstream
 	// frames enter at the start of the pipeline, upstream frames at the end.
@@ -151,10 +188,16 @@ type Options struct {
 // errNotStarted reports a pipeline that did not start in time.
 var errNotStarted = errors.New("the pipeline did not start")
 
+// errConditionTimeout reports a WaitUntilFrame whose condition did not hold
+// in time.
+var errConditionTimeout = errors.New("the condition did not hold")
+
 // RunTest runs p in a pipeline between two QueuedFrameProcessors, sends it
 // opts.FramesToSend once the pipeline has started, and runs it to the end. It
 // returns the frames that came out of the end of the pipeline (down) and of its
-// start (up), after failing tb if they are not those opts expects.
+// start (up), after failing tb if they are not those opts expects. It also
+// fails tb when the pipeline does not start within opts.StartTimeout, or a
+// WaitUntilFrame's condition does not hold within its timeout.
 //
 // The pipeline runs on a loop of its own, and the frames are sent by a task of
 // that loop, so the frames sent between two SleepFrames are queued together:
@@ -235,7 +278,8 @@ func RunTest(tb testing.TB, p processor.Processor, opts Options) (down, up []fra
 }
 
 // pushFrames sends opts.FramesToSend to worker once its pipeline has started,
-// sleeping where a SleepFrame says to, and then an EndFrame when sendEndFrame
+// sleeping where a SleepFrame says to and waiting where a WaitUntilFrame says
+// to, and then an EndFrame when sendEndFrame
 // is set. It runs as a task of the pipeline's loop.
 func pushFrames(
 	ctx context.Context, worker *pipeline.Worker, pipelineStarted *tasks.Event, opts Options, sendEndFrame bool,
@@ -253,10 +297,31 @@ func pushFrames(
 			}
 			continue
 		}
+		if w, ok := f.(*WaitUntilFrame); ok {
+			if err := waitUntil(ctx, w); err != nil {
+				return err
+			}
+			continue
+		}
 		worker.QueueFrame(f, opts.FramesToSendDirection)
 	}
 	if sendEndFrame {
 		worker.QueueFrame(frames.NewEndFrame())
+	}
+	return nil
+}
+
+// waitUntil polls w's condition until it holds, and fails once w's timeout
+// has passed.
+func waitUntil(ctx context.Context, w *WaitUntilFrame) error {
+	deadline := time.Now().Add(w.Timeout)
+	for !w.Condition() {
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%w within %v", errConditionTimeout, w.Timeout)
+		}
+		if err := tasks.Sleep(ctx, waitUntilPoll); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -1064,6 +1064,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the bridge uses the bus and name of the worker running its pipeline, so it
   can be built before the worker is added to a runner.
 
+- `pipelinetest.WaitUntilFrame` holds back the frames `RunTest` sends after it
+  until a condition holds, so a test waiting for an asynchronous result does
+  not depend on how fast the machine is. `RunTest` fails the test when the
+  condition does not hold within the frame's timeout (5 s by default).
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
