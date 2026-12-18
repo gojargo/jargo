@@ -511,6 +511,12 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	if holder, ok := syn.(SettingsHolder); ok && lang != "" {
 		b.nameLanguage(holder.Settings())
 	}
+	// A sentence never ends inside a speaker tag, so sentence aggregation
+	// gives the service each tag whole.
+	if len(b.Speakers()) > 0 && b.textAggregationMode == TextAggregationModeToken {
+		slog.Warn("speakers need sentence text aggregation; with token aggregation, "+
+			"frames and the context don't carry the speaker", "service", name)
+	}
 	b.Events().Register(service.EventConnected, false)
 	b.Events().Register(service.EventDisconnected, false)
 	b.Events().Register(EventTTSRequest, false)
@@ -998,12 +1004,33 @@ func (b *Base) CurrentSettings() any {
 	return nil
 }
 
+// rebroadcastMetadata broadcasts the service's metadata again after a settings
+// change, when the change altered the speakers it voices or, with expressive
+// conversation on, what it can perform. speakers and capabilities are what
+// they were before the change.
+func (b *Base) rebroadcastMetadata(
+	ctx context.Context, speakers []string, capabilities *expressive.ExpressionCapabilities,
+) {
+	switch {
+	case !slices.Equal(b.Speakers(), speakers):
+		// With no speakers left, the frame still tells the LLM to stop writing
+		// their tags.
+		f := b.ServiceMetadataFrame()
+		if f == nil {
+			f = frames.NewTTSMetadataFrame(b.Name())
+		}
+		_ = b.BroadcastFrameInstance(ctx, f)
+	case b.exprFormatter != nil && !reflect.DeepEqual(b.exprFormatter.Capabilities(), capabilities):
+		b.BroadcastServiceMetadata(ctx)
+	}
+}
+
 // updateSettings merges an update into the provider's own settings and lets it
 // act on what changed. A provider whose new settings only take effect on a
 // fresh connection reconnects for itself: unlike a transcription session, which
-// the base owns, a synthesizer owns its own connection. With expressive
-// conversation on, the service's metadata is broadcast again when the change
-// alters what it can perform.
+// the base owns, a synthesizer owns its own connection. The service's metadata
+// is broadcast again when the change alters the speakers it voices or, with
+// expressive conversation on, what it can perform.
 func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFrame) {
 	holder, ok := b.syn.(SettingsHolder)
 	if !ok {
@@ -1041,17 +1068,14 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 	// when nothing changed.
 	b.nameLanguage(delta)
 
-	// A setting such as the model can change what the service performs, which
-	// is broadcast again with expressive conversation on.
+	// A setting such as the model can change what the service performs, and
+	// one such as the voices the speakers it voices.
 	var capabilities *expressive.ExpressionCapabilities
 	if b.exprFormatter != nil {
 		capabilities = b.exprFormatter.Capabilities()
 	}
-	defer func() {
-		if b.exprFormatter != nil && !reflect.DeepEqual(b.exprFormatter.Capabilities(), capabilities) {
-			b.BroadcastServiceMetadata(ctx)
-		}
-	}()
+	speakers := b.Speakers()
+	defer b.rebroadcastMetadata(ctx, speakers, capabilities)
 
 	changed, err := settings.Apply(store, delta)
 	if err != nil {
@@ -1348,7 +1372,9 @@ func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ proc
 	if b.exprFormatter != nil && expressiveTextType(textType) {
 		// Text of its own, apart from any response it is spoken in the middle of.
 		b.exprFormatter.RestateDelivery()
-		b.speakExpression(ctx, textFrame, speakContextID, true)
+		for part := range b.speakerParts(textFrame, speakContextID) {
+			b.speakExpression(ctx, part, speakContextID, true)
+		}
 		b.exprFormatter.RestateDelivery()
 	} else {
 		b.handleAggregatedText(ctx, textFrame, speakContextID)
@@ -1416,14 +1442,15 @@ func (b *Base) handleAggregatedText(ctx context.Context, src *frames.AggregatedT
 	if contextID == "" {
 		contextID = b.createContextID()
 	}
-	switch {
-	case b.skipsSynthesis(src.TextType):
+	if b.skipsSynthesis(src.TextType) {
 		b.pushSkippedText(ctx, src, contextID)
-	case b.exprFormatter != nil && expressiveTextType(src.TextType):
-		b.speakExpression(ctx, src, contextID, false)
-	default:
-		if text, ok := b.trimText(src.Text); ok {
-			b.speakText(ctx, src, text, contextID, nil, false)
+		return
+	}
+	for f := range b.speakerParts(src, contextID) {
+		if b.exprFormatter != nil && expressiveTextType(f.TextType) {
+			b.speakExpression(ctx, f, contextID, false)
+		} else if text, ok := b.trimText(f.Text); ok {
+			b.speakText(ctx, f, text, contextID, nil, false)
 		}
 	}
 }
@@ -1892,6 +1919,7 @@ func (b *Base) pushSpokenText(
 	f := frames.NewTTSTextFrame(text, src.TextType)
 	f.RawText = src.RawText
 	f.SegmentID = src.ID()
+	f.Speaker = src.Speaker
 	f.WillBeSpoken = true
 	f.ContextID = contextID
 	f.AppendToContext = appendToContext
@@ -1908,15 +1936,20 @@ func (b *Base) pushSpokenText(
 }
 
 // ServiceMetadataFrame implements service.MetadataDescriber, describing this
-// synthesizer to the rest of the pipeline. With expressive conversation on, a
-// TTSMetadataFrame carries its expression adapter's capabilities; otherwise
-// nothing is broadcast.
+// synthesizer to the rest of the pipeline. A TTSMetadataFrame carries the
+// speakers the service voices, if several, and with expressive conversation
+// on, its expression adapter's capabilities. Nothing is broadcast when there is
+// nothing to say.
 func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
-	if b.exprFormatter == nil {
+	speakers := b.Speakers()
+	if b.exprFormatter == nil && len(speakers) == 0 {
 		return nil
 	}
 	f := frames.NewTTSMetadataFrame(b.Name())
-	f.Expression = b.ExpressionAdapter().Capabilities()
+	if b.exprFormatter != nil {
+		f.Expression = b.ExpressionAdapter().Capabilities()
+	}
+	f.Speakers = speakers
 	return f
 }
 

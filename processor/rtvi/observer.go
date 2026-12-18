@@ -750,6 +750,12 @@ func (o *Observer) clientSupportsFlowNodes() bool {
 	return o.clientIsAtLeast([3]int{2, 4, 0})
 }
 
+// clientSupportsBotSpeakers reports whether the connected client knows the
+// speaker of bot output, which came with protocol 2.5.0.
+func (o *Observer) clientSupportsBotSpeakers() bool {
+	return o.clientIsAtLeast([3]int{2, 5, 0})
+}
+
 // rawTextEnabled reports whether the raw text messages pick chooses are sent:
 // turned on, and to a client that knows them.
 func (o *Observer) rawTextEnabled(pick func(ObserverParams) bool) bool {

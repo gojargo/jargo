@@ -1098,6 +1098,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The universal deliveries `afraid`, `assertive`, `laughing`, `mumbling`
   and `soothing` (`expressive.DeliveryAfraid` and so on).
 
+TTS services that voice several speakers. A synthesizer implementing `tts.MultiSpeaker` names its speakers; the LLM is taught to open each speaker's lines with a tag (`<s0>` for the first, from `text.SpeakerInstructions`), the TTS base reads the tags out of the text it speaks and shows clients, carries the speaker on `AggregatedTextFrame`, `TTSTextFrame` and `AggregatedTextProgressFrame` (`Speaker`), and tells the provider with `Base.CurrentSpeaker`. `TTSMetadataFrame.Speakers` announces the speakers, again when a settings change alters them, and the assistant aggregator writes each tag back into the context where the speaker changes. Speakers need sentence text aggregation.
+
+RTVI protocol 2.5.0: `bot-output` carries `speaker` when the bot speaks with several voices, sent to clients of 2.5.0 or later. The 2.5.0 specification ships in `processor/rtvi/spec/2.5.0`.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

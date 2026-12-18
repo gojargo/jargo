@@ -1038,6 +1038,9 @@ type ttsContext struct {
 	// speaking in this context, created with its first expressive unit. Part of
 	// expressive conversation (alpha).
 	spoken *spoken.Expression
+	// speaker is the speaker of the text being spoken in this context, for a
+	// service that voices several speakers.
+	speaker *frames.TranscriptionSpeaker
 }
 
 // setTTSContext records what a context carries.

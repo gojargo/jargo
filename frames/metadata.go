@@ -123,6 +123,9 @@ type TTSMetadataFrame struct {
 	// Expression is the expression tags the service can perform, or nil when
 	// it performs none. Part of expressive conversation (alpha).
 	Expression *expressive.ExpressionCapabilities
+	// Speakers is the names of the speakers the service voices, for a service
+	// that voices several, or nil for a single voice.
+	Speakers []string
 }
 
 // NewTTSMetadataFrame builds a TTSMetadataFrame for the named service.

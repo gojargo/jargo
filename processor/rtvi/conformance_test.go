@@ -784,8 +784,14 @@ func runSession(t *testing.T, clientVersion string, params rtvi.ObserverParams) 
 	s.push(frames.NewTTSStartedFrame())
 	s.push(frames.NewBotStartedSpeakingFrame())
 	s.push(frames.NewTTSAudioRawFrame(bytes.Repeat([]byte{1, 0}, 160), 16000, 1))
-	s.push(segment("It's sunny.", frames.TextTypeSentence))
-	s.push(frames.NewTTSTextFrame("It's sunny.", frames.TextTypeSentence))
+	// A bot that speaks with several voices says who speaks each segment.
+	speaker := &frames.TranscriptionSpeaker{Label: "Harper", Number: 1}
+	spoken := segment("It's sunny.", frames.TextTypeSentence)
+	spoken.Speaker = speaker
+	s.push(spoken)
+	said := frames.NewTTSTextFrame("It's sunny.", frames.TextTypeSentence)
+	said.Speaker = speaker
+	s.push(said)
 	s.push(frames.NewInterruptionFrame())
 	s.push(frames.NewBotStoppedSpeakingFrame())
 	s.push(frames.NewTTSStoppedFrame())

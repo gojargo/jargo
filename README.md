@@ -247,7 +247,7 @@ onto jargo almost line for line, so its design knowledge carries over.
 
 Clients carry over too. The [development runner](docs/guides/runner.md) serves
 Pipecat's prebuilt browser UI over the same `/api/offer` WebRTC signaling, and
-the RTVI processor speaks protocol `2.4.0` (and answers `1.x` clients in their
+the RTVI processor speaks protocol `2.5.0` (and answers `1.x` clients in their
 own version), so existing RTVI clients connect without changes.
 
 ## Documentation
