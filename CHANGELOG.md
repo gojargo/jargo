@@ -469,6 +469,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carries `"strict": null` (`responses.Tool.Strict`). `frames.Tool` gains
   `DefaultParameters`, `Properties` and `Required`.
 
+- Word tracking for TTS services with word timestamps treats any single word
+  in angle brackets as markup, unless it starts with `<`, `=` or `>`, such
+  as Gradium's `<[happy]>`. Before, a word with no spaces counted only if it
+  started with a digit or `#`, as in `<500ms>` or `<#0.5#>`. Text like
+  `<@name>` or `<$5>` is now left out of the bot's transcript, while
+  comparisons like `3 < 5 and 7 > 2` are still kept. The service's markup is
+  also left out of the text a force-complete emits, and a unit that is only
+  markup still records its LLM text in the context.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

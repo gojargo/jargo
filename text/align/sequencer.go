@@ -300,7 +300,9 @@ func (s *AggregatedFrameSequencer) emitWord(
 	}
 
 	var out []frames.Frame
-	if frameText != "" {
+	// Text that is only markup has nothing to show, but the LLM's text it
+	// covers still reaches the context.
+	if frameText != "" || strings.TrimSpace(rawText) != "" {
 		out = append(out, s.buildWordFrame(frameText, pts, emitContextID, segmentID, rawText, suppress, slotIFS))
 	}
 	if active != nil && active.tracker != nil && !suppress {
@@ -421,8 +423,10 @@ func (s *AggregatedFrameSequencer) forceCompleteSlotLocked(
 	if remaining == "" && rawRemaining == "" {
 		return nil
 	}
-	word := s.buildWordFrame(remaining, lastWordPTS, slot.contextID,
-		slot.frame.ID(), rawRemaining, false, slot.includesInterFrame)
+	// The service's <...> markup is never spoken, so it is not emitted as words
+	// either.
+	word := s.buildWordFrame(strings.TrimRightFunc(stripCompleteMarkup(remaining), unicode.IsSpace), lastWordPTS,
+		slot.contextID, slot.frame.ID(), rawRemaining, false, slot.includesInterFrame)
 	// That frame carries the rest of the text, so the progress view has to reach
 	// the end alongside it.
 	slot.tracker.TakeRemainingAsSpoken()

@@ -5,10 +5,10 @@ import (
 	"unicode"
 )
 
-// What counts as a tag is decided in one place, markupEnd, by the character
-// right after the '<': a tag opens with a letter, '/', '!' or '?' (<break/>,
-// </spell>, <!-- -->), or is a single digit- or '#'-led word such as Rime's
-// <500.0>, <400ms> or MiniMax's <#0.5#>. Any other '<' is content, so
+// What counts as a tag is decided in one place, markupEnd, by the text after
+// the '<': a tag opens with a letter, '/', '!' or '?' (<break/>, </spell>,
+// <!-- -->), or is a single word with no spaces, such as Rime's <500.0>,
+// MiniMax's <#0.5#> or Gradium's <[happy]>. Any other '<' is content, so
 // comparisons like "3 < 5 and 7 > 2" or "a <= b" are left alone.
 //
 // Two views of markup are built on that rule, and they differ on a single
@@ -62,13 +62,8 @@ func tagEnd(runes []rune, pos int, fragment bool) int {
 		}
 		return -1
 	}
-	// A digit- or '#'-led tag is a single word: a space ends it as no tag.
-	var oneWord bool
-	switch first := runes[pos+1]; {
-	case first < unicode.MaxASCII && unicode.IsLetter(first), first == '/', first == '!', first == '?':
-	case unicode.IsDigit(first), first == '#':
-		oneWord = true
-	default:
+	opens, oneWord := tagOpening(runes[pos+1])
+	if !opens {
 		return -1
 	}
 	for i := pos + 2; i < len(runes); i++ {
@@ -83,6 +78,21 @@ func tagEnd(runes []rune, pos int, fragment bool) int {
 		return len(runes)
 	}
 	return -1
+}
+
+// tagOpening reports whether a tag can open with first, the rune after its
+// '<', and whether it is then a single word. A tag opens with a letter, '/',
+// '!' or '?'; any other tag is a single word not opening with '<', '=' or '>',
+// which a space ends as no tag.
+func tagOpening(first rune) (opens, oneWord bool) {
+	switch {
+	case first < unicode.MaxASCII && unicode.IsLetter(first), first == '/', first == '!', first == '?':
+		return true, false
+	case !unicode.IsSpace(first) && first != '<' && first != '=' && first != '>':
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 // hasMarkup reports whether text holds a tag, or a '<' that could still open
