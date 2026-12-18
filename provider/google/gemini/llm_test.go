@@ -469,6 +469,59 @@ func TestGenerateWithToolsStatusError(t *testing.T) {
 	}
 }
 
+// runThinkingInference runs one inference on a service with thought summaries
+// on, whose reply holds parts, and returns the answer and the request sent.
+func runThinkingInference(t *testing.T, parts string) (string, map[string]any) {
+	t.Helper()
+	srv := newGenServer(t, `{"candidates":[{"content":{"role":"model","parts":`+parts+`},"finishReason":"STOP"}]}`)
+	budget := 512
+	svc := serviceFor(srv, &testShaper{base: srv.URL}, Config{
+		APIKey: "k", Model: "gemini-2.5-flash", Thinking: &ThinkingConfig{Budget: &budget, IncludeThoughts: true},
+	})
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Summarize the call.")
+	got, err := svc.RunInference(t.Context(), convo, llm.InferenceOptions{})
+	if err != nil {
+		t.Fatalf("RunInference: %v", err)
+	}
+	return got, srv.body
+}
+
+// With thought summaries on, the reply is the answer, not the thought summary
+// before it.
+func TestRunInferenceSkipsThoughtParts(t *testing.T) {
+	got, body := runThinkingInference(t, `[
+		{"text":"**Summarizing the call**\nI'm weighing what the user asked...","thought":true},
+		{"text":"The caller wants to reschedule to Friday at 3pm."}]`)
+
+	cfg, _ := body["generationConfig"].(map[string]any)
+	thinking, _ := cfg["thinkingConfig"].(map[string]any)
+	if thinking["includeThoughts"] != true {
+		t.Errorf("thinkingConfig = %v, want thought summaries asked for", thinking)
+	}
+	if got != "The caller wants to reschedule to Friday at 3pm." {
+		t.Errorf("answer = %q, want the answer alone", got)
+	}
+}
+
+// An answer split across several text parts comes back whole, thoughts left
+// out.
+func TestRunInferenceJoinsAnswerParts(t *testing.T) {
+	got, _ := runThinkingInference(t, `[
+		{"text":"Thinking it over.","thought":true},{"text":"Friday "},{"text":"at 3pm."}]`)
+	if got != "Friday at 3pm." {
+		t.Errorf("answer = %q, want the parts joined", got)
+	}
+}
+
+// A reply that holds only a thought summary has no answer text.
+func TestRunInferenceOnlyThoughtPartsReturnsNothing(t *testing.T) {
+	got, _ := runThinkingInference(t, `[{"text":"Thinking it over.","thought":true}]`)
+	if got != "" {
+		t.Errorf("answer = %q, want none", got)
+	}
+}
+
 // TestRunInferenceAnswersOnce checks the one-shot path: the request addresses
 // the non-streaming method, carries the instruction and bound this inference was
 // given, and the answer is handed straight back.

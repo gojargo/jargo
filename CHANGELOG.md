@@ -922,6 +922,8 @@ Gradium TTS ends the audio context of a request the server reports an error for,
 
 OpenAI and xAI realtime: a message an `LLMMessagesAppendFrame` appends as the assistant goes in as `output_text`, which the API takes for an assistant message, and the API's report of that item no longer opens a model response.
 
+Gemini: a one-shot inference returns the whole answer, joining the text of every answer part of the first candidate, rather than its first part alone.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client

@@ -247,15 +247,19 @@ func (s *LLMService) answerText(answer genChunk) string {
 	if len(answer.Candidates) > 0 {
 		s.handleFinishReason(answer.Candidates[0].FinishReason)
 	}
-	for _, c := range answer.Candidates {
-		for _, p := range c.Content.Parts {
-			// A thought is the model reasoning, not its answer.
-			if p.text() != "" && !p.Thought {
-				return p.text()
-			}
+	if len(answer.Candidates) == 0 {
+		return ""
+	}
+	// The answer text, which can be split across several parts, leaving out
+	// thought summaries: parts with Thought set, which come back when
+	// IncludeThoughts is on.
+	var text strings.Builder
+	for _, p := range answer.Candidates[0].Content.Parts {
+		if p.text() != "" && !p.Thought {
+			text.WriteString(p.text())
 		}
 	}
-	return ""
+	return text.String()
 }
 
 // SupportsResponseSchema implements llm.ResponseSchemaSupporter.
