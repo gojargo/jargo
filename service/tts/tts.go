@@ -1640,12 +1640,24 @@ func (b *Base) transformForTTS(ctx context.Context, text string, textType frames
 	return b.prepareText(transformed), true
 }
 
+// TextPreparer is an optional interface a Synthesizer implements to shape the
+// text it is given, after every transform and the expression markup, such as
+// to keep markup whole for word tracking. What it returns is both sent and
+// tracked; the base adds the trailing space a TrailingSpaceRequirer needs
+// after it.
+type TextPreparer interface {
+	PrepareTextForTTS(text string) string
+}
+
 // prepareText applies the last shaping the provider needs before it is given
-// the text: a trailing space, for a provider that would otherwise read the
+// the text: its own (see TextPreparer), then a trailing space, for a provider that would otherwise read the
 // punctuation ending a sentence aloud. See TrailingSpaceRequirer. It only makes
 // sense on sentence-sized inputs: streaming tokens, the text's own whitespace is
 // authoritative, and a space appended to every token would split words.
 func (b *Base) prepareText(text string) string {
+	if p, ok := b.syn.(TextPreparer); ok {
+		text = p.PrepareTextForTTS(text)
+	}
 	if b.appendTrailingSpace && !b.isStreamingTokens() && !strings.HasSuffix(text, " ") {
 		return text + " "
 	}

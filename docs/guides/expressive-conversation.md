@@ -23,6 +23,7 @@ service performs them instead of reading them aloud.
 | `^^words^^` | Stress those words. |
 | `[[name]]` | A sound at one point, such as `[[laugh]]`. |
 | `[[pause N]]` | A silence of N milliseconds. |
+| `[[react: words]]` | Another speaker says those words while the line goes on, such as `[[react: oh no]]`. Only on a service that voices several speakers. |
 
 ## Turning it on
 
@@ -358,6 +359,7 @@ speaks only the words.
 | Azure | DragonHD and DragonHD Omni voices | style markers |
 | Camb.ai | `mars-instruct` | its emotion tags, several as one tag |
 | Gemini TTS (Gemini API) | Gemini 3.8 models | free-text style with each request; audio tags; emphasis in capitals |
+| Gradium | the multi-speaker service (`gradium.NewMultiSpeakerTTS`) | emotions, stated where each part starts; emphasis; reactions with several voices |
 
 The Gemini 3.8 adapter (`gemini.TTSExpressionAdapter`) is the one `speech.NewGeminiTTS`
 uses for Gemini 3.8 models on the Gemini API.

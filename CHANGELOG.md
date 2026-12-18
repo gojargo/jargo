@@ -478,6 +478,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   also left out of the text a force-complete emits, and a unit that is only
   markup still records its LLM text in the context.
 
+Gradium TTS sends the configured model (`TTSConfig.Model`, `"default"` when empty) in each request's setup, so a model change applies from the next request instead of being warned about.
+
+**Breaking:** Gradium TTS sends `JSONConfig` to the server as a JSON object rather than as a string, and `TTSConfig.Validate` rejects a `JSONConfig` that is not a JSON object.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -904,6 +908,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The WhatsApp client compares the webhook's `hub.verify_token` in constant
   time.
 
+Gradium TTS ends the audio context of a request the server reports an error for, instead of pushing a stray `TTSStoppedFrame` past it.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client
@@ -1101,6 +1107,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 TTS services that voice several speakers. A synthesizer implementing `tts.MultiSpeaker` names its speakers; the LLM is taught to open each speaker's lines with a tag (`<s0>` for the first, from `text.SpeakerInstructions`), the TTS base reads the tags out of the text it speaks and shows clients, carries the speaker on `AggregatedTextFrame`, `TTSTextFrame` and `AggregatedTextProgressFrame` (`Speaker`), and tells the provider with `Base.CurrentSpeaker`. `TTSMetadataFrame.Speakers` announces the speakers, again when a settings change alters them, and the assistant aggregator writes each tag back into the context where the speaker changes. Speakers need sentence text aggregation.
 
 RTVI protocol 2.5.0: `bot-output` carries `speaker` when the bot speaks with several voices, sent to clients of 2.5.0 or later. The 2.5.0 specification ships in `processor/rtvi/spec/2.5.0`.
+
+Gradium multi-speaker TTS: `gradium.NewMultiSpeakerTTS` voices several speakers (`Voices`, `SpeakerNames`) with Gradium's multi-stream model, one request per audio context, reporting each word with its speaker and another speaker's reaction as backchannel text. With expressive conversation on, `gradium.ExpressionAdapter` writes Gradium's emotions, sounds, emphasis, pauses and backchannels. An interrupted request is ended by reconnecting, since Gradium cannot cancel one.
+
+Gradium TTS model settings: `TTSConfig.Temp`, `PaddingBonus` and `RewriteRules`, also in `TTSSettings`, sent in each request's `json_config` over the same keys of `JSONConfig`, and a change applies from the next request.
+
+`tts.TextPreparer`, an optional interface for a synthesizer that shapes the text it is sent and tracked, after every transform and the expression markup.
 
 ### Deprecated
 

@@ -175,6 +175,27 @@ they name none, with rules for some forty languages; a
 keeps what is already buffered. An aggregator built by hand takes its language
 too, as `text.NewSimpleAggregator(frames.TextTypeSentence, "de")`.
 
+#### Several speakers
+
+A TTS service can voice several speakers, such as the two hosts of a podcast.
+Its synthesizer implements `tts.MultiSpeaker`, naming the speakers in order,
+and the LLM is taught to open each speaker's lines with a tag, `<s0>` for the
+first; text before the first tag is the first speaker's:
+
+```text
+<s0>Welcome back to the show.<s1>Thanks for having me.
+```
+
+The service reads the tags out of the text it speaks and shows clients, and
+carries the speaker on its frames as `Speaker`, by name and place from 1;
+the provider reads it with `Base.CurrentSpeaker` while it synthesizes. The
+assistant aggregator writes the tags back into the context where the speaker
+changes, so the LLM reads who said what, and RTVI clients of protocol 2.5.0
+get each `bot-output` with its `speaker`. A tag naming no speaker falls back
+to the first. The speakers need sentence text aggregation. Gradium's
+`gradium.NewMultiSpeakerTTS` voices several speakers with one model, which
+times the turns, overlaps and reactions between them.
+
 #### Pronunciations
 
 A voice guesses a name or a term it does not know from its spelling.
