@@ -73,10 +73,13 @@ type STTConfig struct {
 	// kHz) and resampled to 16 kHz otherwise.
 	SampleRate int
 	// Language is the spoken language as a BCP-47 tag, passed to Rime
-	// unchanged. Rime documents "en" and "es". Empty uses "en".
+	// unchanged. Rime documents "ar", "cmn", "de", "en", "es", "fr", "hi",
+	// "id", "it", "ja", "ko", "nl" and "pt"; a regional or script variant
+	// resolves to its canonical tag. Empty uses "en".
 	Language language.Language
 	// Mode is "written" for written formatting or "verbatim" for verbatim
-	// recognition; empty uses "written".
+	// recognition; empty uses "written". Rime offers verbatim in every
+	// language but "id".
 	Mode string `validate:"omitempty,oneof=written verbatim"`
 	// ContextTerms are recognition hints, kept in order. Each term must be
 	// nonempty, and the terms joined with ", " must fit in 1,024 UTF-8 bytes.

@@ -1116,6 +1116,8 @@ Gradium TTS model settings: `TTSConfig.Temp`, `PaddingBonus` and `RewriteRules`,
 
 OpenRouter: `ProviderPreferences.TEE` routes only to TEE endpoints, where the request is encrypted to a key held inside the provider's enclave.
 
+Rime TTS speaks Dutch (`nld`, and `nl` on the WebSocket v1 API). The Rime STT documentation lists every language Rime transcribes.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
