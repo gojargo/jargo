@@ -193,6 +193,7 @@ type aaiRun struct {
 
 	mu    sync.Mutex
 	down  []frames.Frame
+	up    []frames.Frame
 	ended []string
 }
 
@@ -202,11 +203,16 @@ func runAAI(t *testing.T, cfg Config) *aaiRun {
 	cfg.APIKey, cfg.BaseURL, cfg.SampleRate = "k", endpoint, 16000
 	r := &aaiRun{svc: NewSTT(cfg), got: got, done: make(chan error, 1)}
 	r.task = pipeline.NewWorker(pipeline.New(r.svc), pipeline.WorkerConfig{
-		IdleTimeout: -1, ReachedDownstreamFilter: pipeline.AnyFrame,
+		IdleTimeout: -1, ReachedDownstreamFilter: pipeline.AnyFrame, ReachedUpstreamFilter: pipeline.AnyFrame,
 	})
 	event.On(&r.task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		r.mu.Lock()
 		r.down = append(r.down, f)
+		r.mu.Unlock()
+	})
+	event.On(&r.task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		r.mu.Lock()
+		r.up = append(r.up, f)
 		r.mu.Unlock()
 	})
 	event.On(r.svc.Events(), EventEndOfTurn, func(_ context.Context, transcript string) {

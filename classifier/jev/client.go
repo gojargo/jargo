@@ -32,7 +32,7 @@ const (
 	DefaultBaseURL = "https://api.typesafe.ai"
 	// DefaultModel is the Jev model to ask. Pinned so thresholds tuned against
 	// it hold.
-	DefaultModel = "jev-1.13.0"
+	DefaultModel = "jev-1.16.0"
 	// DefaultTimeout is how long to wait for a reply before giving up.
 	DefaultTimeout = 10 * time.Second
 	// defaultMaxRetries is how many times a request Jev refused because it was

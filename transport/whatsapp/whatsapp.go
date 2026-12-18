@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -130,7 +131,8 @@ func (c *Client) serveHTTP(w http.ResponseWriter, r *http.Request) {
 // number) when the mode and verify token match.
 func (c *Client) verify(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	if q.Get("hub.mode") != "subscribe" || q.Get("hub.verify_token") != c.cfg.VerifyToken {
+	token := q.Get("hub.verify_token")
+	if q.Get("hub.mode") != "subscribe" || subtle.ConstantTimeCompare([]byte(token), []byte(c.cfg.VerifyToken)) != 1 {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

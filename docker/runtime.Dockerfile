@@ -16,7 +16,7 @@
 #   ENTRYPOINT ["/usr/local/bin/bot"]
 
 # ---- collect the native runtime libraries from Debian + the ONNX release ----
-FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587 AS libs
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS libs
 ARG ORT_VERSION=1.32.0
 # Where the ONNX Runtime comes from: github, Microsoft's release archive, or
 # nuget, Microsoft's Microsoft.ML.OnnxRuntime package, whose libonnxruntime.so

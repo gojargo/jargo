@@ -649,7 +649,7 @@ func TestUnlistedModelThatCanThinkWarnedAbout(t *testing.T) {
 // TestGemini25RunsAtGooglesDefaultWithoutWarning checks Gemini 2.5, whose
 // default is a budget, gets no level and no warning.
 func TestGemini25RunsAtGooglesDefaultWithoutWarning(t *testing.T) {
-	for _, model := range []string{"gemini-2.5-flash", "gemini-2.5-flash-preview"} {
+	for _, model := range []string{"gemini-2.5-flash-lite", "gemini-2.5-flash-preview"} {
 		t.Run(model, func(t *testing.T) {
 			g, warnings := thinkingFor(t, model)
 			if _, ok := g["thinking_level"]; ok {
@@ -657,6 +657,19 @@ func TestGemini25RunsAtGooglesDefaultWithoutWarning(t *testing.T) {
 			}
 			if strings.Contains(warnings, "thinking default") {
 				t.Errorf("logs = %q, want no warning", warnings)
+			}
+		})
+	}
+}
+
+// TestReroutedGemini25ModelsGetTheirSuccessorsLevel checks gemini-2.5-flash and
+// gemini-2.5-pro, served by Gemini 3 models, get a level.
+func TestReroutedGemini25ModelsGetTheirSuccessorsLevel(t *testing.T) {
+	for model, level := range map[string]string{"gemini-2.5-flash": "minimal", "gemini-2.5-pro": "low"} {
+		t.Run(model, func(t *testing.T) {
+			g, _ := thinkingFor(t, model)
+			if g["thinking_level"] != level {
+				t.Errorf("generation_config = %v, want thinking level %s", g, level)
 			}
 		})
 	}

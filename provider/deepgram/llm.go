@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/service/llm"
@@ -134,6 +135,8 @@ func (thinkShaper) Endpoint(baseURL string) string { return baseURL + "/think" }
 
 func (thinkShaper) Authorize(req *http.Request, apiKey string) {
 	req.Header.Set("Authorization", "Token "+apiKey)
+	// Before DefaultHeaders, which may name another client.
+	req.Header.Set("User-Agent", jargo.UserAgent())
 }
 
 // thinkRequest shapes each request into what /v1/think accepts.

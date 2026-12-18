@@ -14,6 +14,7 @@ import (
 	"github.com/gojargo/jargo/provider/elevenlabs"
 	"github.com/gojargo/jargo/provider/fish"
 	"github.com/gojargo/jargo/provider/google/gemini"
+	"github.com/gojargo/jargo/provider/gradium"
 	"github.com/gojargo/jargo/provider/inworld"
 	"github.com/gojargo/jargo/provider/minimax"
 	"github.com/gojargo/jargo/provider/mistral"
@@ -27,6 +28,7 @@ func adapters() map[string]expressive.ExpressionAdapter {
 		"cartesia":      cartesia.ExpressionAdapter{},
 		"elevenlabs":    elevenlabs.AudioTagExpressionAdapter{},
 		"fish":          fish.S2ExpressionAdapter{},
+		"gradium":       gradium.ExpressionAdapter{},
 		"gemini":        gemini.TTSExpressionAdapter{},
 		"inworld":       inworld.ExpressionAdapter{},
 		"inworld flash": inworld.FlashExpressionAdapter{},
@@ -111,6 +113,7 @@ func TestEachKindOfBreathTheServicePerformsIsOffered(t *testing.T) {
 		"elevenlabs":    {"light breath", "deep breath", "exhale"},
 		"fish":          {"light breath", "deep breath", "exhale"},
 		"gemini":        {"light breath", "deep breath", "exhale"},
+		"gradium":       {},
 		"inworld":       {"light breath"},
 		"inworld flash": {"light breath"},
 		"minimax":       {"light breath", "deep breath", "exhale"},

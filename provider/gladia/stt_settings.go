@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"strings"
 
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/settings"
@@ -36,7 +37,22 @@ type STTSettings struct {
 	MessagesConfig settings.Opt[*MessagesConfig] `settings:"messages_config"`
 	// EnableVAD lets Gladia's own voice-activity detection drive the turn.
 	EnableVAD settings.Opt[bool] `settings:"enable_vad"`
+	// Profile is the latency profile.
+	Profile settings.Opt[string] `settings:"profile"`
+	// Diarization labels speakers.
+	Diarization settings.Opt[bool] `settings:"diarization"`
+	// DiarizationConfig configures diarization.
+	DiarizationConfig settings.Opt[*DiarizationConfig] `settings:"diarization_config"`
+	// SpeakerFormat formats each diarized speaker run. It is applied locally,
+	// so it takes effect without a new session.
+	SpeakerFormat settings.Opt[string] `settings:"speaker_format"`
 }
+
+// localSTTFields are the settings applied locally to transcripts. They are
+// never sent to Gladia, and a change to one reaches the open session.
+//
+//nolint:gochecknoglobals // a fixed set
+var localSTTFields = []string{"speaker_format"}
 
 // newSTTSettings is the starting state, taken from what the service was built
 // with once its defaults are applied, and the configured settings over it.
@@ -58,6 +74,13 @@ func newSTTSettings(cfg Config) *STTSettings {
 	s.RealtimeProcessing = optMap(cfg.RealtimeProcessing)
 	s.MessagesConfig = optPtr(cfg.MessagesConfig)
 	s.EnableVAD = settings.Set(cfg.EnableVAD)
+	s.Profile = optString(cfg.Profile)
+	s.Diarization = settings.Cleared[bool]()
+	if cfg.Diarization != nil {
+		s.Diarization = settings.Set(*cfg.Diarization)
+	}
+	s.DiarizationConfig = optPtr(cfg.DiarizationConfig)
+	s.SpeakerFormat = optString(cfg.SpeakerFormat)
 	if cfg.Settings != nil {
 		if _, err := settings.Apply(s, cfg.Settings); err != nil {
 			slog.Warn("gladia: the configured settings could not be applied", "err", err)
@@ -72,6 +95,14 @@ func optPtr[T any](p *T) settings.Opt[*T] {
 		return settings.Cleared[*T]()
 	}
 	return settings.Set(p)
+}
+
+// optString is a string as a setting, holding no value when empty.
+func optString(v string) settings.Opt[string] {
+	if v == "" {
+		return settings.Cleared[string]()
+	}
+	return settings.Set(v)
 }
 
 // optMap is a map as a setting, holding no value when empty.
@@ -210,11 +241,11 @@ func gladiaLanguage(l language.Language) string {
 // UpdateSettings leaves the session open now as it is, implementing
 // stt.SettingsUpdater: the change is stored, and the next session is
 // initialized with it. A caller is warned that the change has not reached the
-// session.
+// session, except for the local speaker_format, which has.
 func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
-	if len(changed) > 0 {
+	if pending := changed.Except(localSTTFields...); len(pending) > 0 {
 		slog.Warn("gladia: settings updated, but not applied to the open session",
-			"fields", changed.String())
+			"fields", strings.Join(pending, ", "))
 	}
 	return false, nil
 }

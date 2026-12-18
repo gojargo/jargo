@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gojargo/jargo/bus"
@@ -1124,28 +1125,46 @@ func TestCancelJobGroupIgnoresCancellable(t *testing.T) {
 // together.
 func TestJobTimeoutCoversTheWaitForReadiness(t *testing.T) {
 	t.Parallel()
-	env := newTestEnv(t)
+	// The bubble's clock moves only when every goroutine in it waits, so the
+	// wait for the worker takes exactly as long as the test says.
+	synctest.Test(t, func(t *testing.T) {
+		env := newTestEnv(t)
 
-	parent := newStubWorker("parent")
-	env.setup(parent)
+		parent := newStubWorker("parent")
+		env.setup(parent)
 
-	readying := make(chan struct{})
-	go func() {
-		defer close(readying)
-		time.Sleep(250 * time.Millisecond)
+		var err error
+		asked := make(chan struct{})
+		go func() {
+			defer close(asked)
+			_, err = parent.Job(env.ctx, "worker", jobcontext.Request{Timeout: time.Second}, nil)
+		}()
+		synctest.Wait()
+
+		time.Sleep(600 * time.Millisecond)
 		env.setup(newStubWorker("worker"))
-	}()
-	started := time.Now()
-	_, err := parent.Job(env.ctx, "worker", jobcontext.Request{Timeout: 300 * time.Millisecond}, nil)
-	elapsed := time.Since(started)
-	<-readying
+		synctest.Wait()
 
-	if !errors.Is(err, jobcontext.ErrJob) {
-		t.Fatalf("error = %v, want an ErrJob", err)
-	}
-	if elapsed >= 450*time.Millisecond {
-		t.Errorf("the job took %v, want under 450ms", elapsed)
-	}
+		// 0.4 s of the timeout is left once the worker is ready.
+		time.Sleep(300 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-asked:
+			t.Fatal("the job ended before its timeout")
+		default:
+		}
+
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case <-asked:
+		default:
+			t.Fatal("the job outlived its timeout")
+		}
+		if !errors.Is(err, jobcontext.ErrJob) {
+			t.Fatalf("error = %v, want an ErrJob", err)
+		}
+	})
 }
 
 // requestHoldingBus is a local bus whose sending of a job request blocks until

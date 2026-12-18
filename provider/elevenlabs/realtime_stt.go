@@ -30,7 +30,7 @@ const (
 	// realtimeSTTPath is the streaming transcription endpoint.
 	realtimeSTTPath = "/v1/speech-to-text/realtime"
 	// defaultRealtimeSTTModel is a current streaming transcription model.
-	defaultRealtimeSTTModel = "scribe_v2_realtime"
+	defaultRealtimeSTTModel = "scribe_v3_live"
 	// realtimeSTTFallbackRate is the rate audio at a rate ElevenLabs does not
 	// take is resampled to.
 	realtimeSTTFallbackRate = 16000
@@ -53,6 +53,11 @@ const (
 	// CommitStrategyVAD lets ElevenLabs commit a segment when its own detector
 	// hears a pause.
 	CommitStrategyVAD CommitStrategy = "vad"
+	// CommitStrategyTurnPrediction adds commits the model predicts at the end
+	// of a turn to ElevenLabs' silence detection, which stays as a fallback.
+	// Use it with the scribe_v3_live model. The pipeline's own turn and
+	// interruption strategies keep running independently.
+	CommitStrategyTurnPrediction CommitStrategy = "turn_prediction"
 )
 
 // realtimeSTTRates are the rates ElevenLabs takes raw 16-bit PCM at, each
@@ -120,6 +125,11 @@ type RealtimeSTTConfig struct {
 	// SilenceThresholdSecs is how long the service waits through silence before
 	// committing an utterance (0.192 to 3.0); 0 uses its default.
 	SilenceThresholdSecs *float64 `validate:"omitempty,min=0.192,max=3"`
+	// EndOfTurnThreshold is the end-of-turn confidence a predicted commit needs
+	// (0.7 to 0.95); nil uses the ElevenLabs default of 0.9. Only read with
+	// CommitStrategyTurnPrediction, where the silence threshold remains a
+	// separate fallback.
+	EndOfTurnThreshold *float64 `validate:"omitempty,min=0.7,max=0.95"`
 	// VADThreshold is how confident the detector must be that speech is present
 	// (0 to 1); nil uses the service default.
 	VADThreshold *float64 `validate:"omitempty,min=0,max=1"`
@@ -143,13 +153,14 @@ type RealtimeSTTConfig struct {
 	// options above may also be changed while the pipeline runs, through an
 	// STTUpdateSettingsFrame (see RealtimeSTTSettings). A change reopens the
 	// session, which is configured when it opens. The detector options are
-	// only read with CommitStrategyVAD.
+	// only read in the server commit modes, CommitStrategyVAD and
+	// CommitStrategyTurnPrediction.
 
 	// CommitStrategy is how a transcript segment ends; empty uses
 	// CommitStrategyManual, where the pipeline's VAD commits each segment and
 	// the transcript it gets back is finalized. A segment ElevenLabs commits
 	// itself does not end the turn.
-	CommitStrategy CommitStrategy `validate:"omitempty,oneof=manual vad"`
+	CommitStrategy CommitStrategy `validate:"omitempty,oneof=manual vad turn_prediction"`
 	// IncludeTimestamps has the committed transcript carry the timing of each
 	// of its words.
 	IncludeTimestamps bool
@@ -180,7 +191,9 @@ type RealtimeSTTService struct {
 // which transcribes one delimited utterance per request, this holds a
 // connection open, streams the audio and reports partial transcripts as they
 // come. Each segment is committed when the pipeline's VAD hears the user stop,
-// or, with CommitStrategyVAD, when ElevenLabs' own detector hears a pause. That
+// or, with CommitStrategyVAD, when ElevenLabs' own detector hears a pause, or,
+// with CommitStrategyTurnPrediction, also when its model predicts the turn
+// has ended. That
 // commit delimits the transcript, not the turn: the pipeline still decides
 // where the turn ends.
 func NewRealtimeSTT(cfg RealtimeSTTConfig) *RealtimeSTTService {
@@ -217,8 +230,13 @@ type RealtimeSTTSettings struct {
 	NoVerbatim settings.Opt[bool] `settings:"no_verbatim"`
 	// VADSilenceThresholdSecs is how long the service waits through silence
 	// before committing an utterance (0.192 to 3.0). This and the three below
-	// are only read with CommitStrategyVAD.
+	// are only read in the server commit modes, CommitStrategyVAD and
+	// CommitStrategyTurnPrediction.
 	VADSilenceThresholdSecs settings.Opt[float64] `settings:"vad_silence_threshold_secs"`
+	// EndOfTurnThreshold is the end-of-turn confidence a predicted commit
+	// needs (0.7 to 0.95). Only read with CommitStrategyTurnPrediction; unset
+	// uses the ElevenLabs default of 0.9.
+	EndOfTurnThreshold settings.Opt[float64] `settings:"end_of_turn_threshold"`
 	// VADThreshold is the detector's sensitivity (0.1 to 0.9, lower is more
 	// sensitive).
 	VADThreshold settings.Opt[float64] `settings:"vad_threshold"`
@@ -249,6 +267,7 @@ func newRealtimeSTTSettings(cfg RealtimeSTTConfig) *RealtimeSTTSettings {
 	}
 	setOpt(&s.NoVerbatim, cfg.NoVerbatim)
 	setOpt(&s.VADSilenceThresholdSecs, cfg.SilenceThresholdSecs)
+	setOpt(&s.EndOfTurnThreshold, cfg.EndOfTurnThreshold)
 	setOpt(&s.VADThreshold, cfg.VADThreshold)
 	if cfg.MinSpeechMS > 0 {
 		s.MinSpeechDurationMs = settings.Set(cfg.MinSpeechMS)
@@ -357,8 +376,11 @@ func (c *realtimeSTTConnector) endpoint(sampleRate int) string {
 	if c.cfg.IncludeLanguageDetection {
 		q.Set("include_language_detection", "true")
 	}
+	if c.cfg.CommitStrategy == CommitStrategyTurnPrediction {
+		query.SetFloatOpt(q, "end_of_turn_threshold", s.EndOfTurnThreshold.Ptr())
+	}
 	// The detector is ElevenLabs' only when it commits the segments.
-	if c.cfg.CommitStrategy == CommitStrategyVAD {
+	if c.cfg.CommitStrategy == CommitStrategyVAD || c.cfg.CommitStrategy == CommitStrategyTurnPrediction {
 		query.SetFloatOpt(q, "vad_silence_threshold_secs", s.VADSilenceThresholdSecs.Ptr())
 		query.SetFloatOpt(q, "vad_threshold", s.VADThreshold.Ptr())
 		query.SetIntOpt(q, "min_speech_duration_ms", s.MinSpeechDurationMs.Ptr())
@@ -439,8 +461,8 @@ func (s *realtimeSTTStream) Send(audio []byte) error {
 }
 
 // Finalize commits the segment when the VAD hears the user stop, implementing
-// stt.Finalizer: an empty chunk with the commit flag set. With
-// CommitStrategyVAD ElevenLabs commits on its own, and nothing is sent.
+// stt.Finalizer: an empty chunk with the commit flag set. In the server commit
+// modes ElevenLabs commits on its own, and nothing is sent.
 func (s *realtimeSTTStream) Finalize() error {
 	if !s.manual {
 		return nil

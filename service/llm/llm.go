@@ -587,6 +587,10 @@ type Base struct {
 	// takes part in, which feeds the instruction. Guarded by systemMu. See
 	// expression.go.
 	expression expressionState
+	// ttsSpeakers is the speakers the TTS service downstream voices, from its
+	// latest TTSMetadataFrame, when it voices several: the LLM is taught to tag
+	// each line with its speaker. Guarded by systemMu.
+	ttsSpeakers []string
 
 	// loggedThinkingDefaultModel is the model the thinking default was last
 	// reported for, so it is reported once per model rather than on every

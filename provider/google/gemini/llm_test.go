@@ -469,6 +469,59 @@ func TestGenerateWithToolsStatusError(t *testing.T) {
 	}
 }
 
+// runThinkingInference runs one inference on a service with thought summaries
+// on, whose reply holds parts, and returns the answer and the request sent.
+func runThinkingInference(t *testing.T, parts string) (string, map[string]any) {
+	t.Helper()
+	srv := newGenServer(t, `{"candidates":[{"content":{"role":"model","parts":`+parts+`},"finishReason":"STOP"}]}`)
+	budget := 512
+	svc := serviceFor(srv, &testShaper{base: srv.URL}, Config{
+		APIKey: "k", Model: "gemini-2.5-flash", Thinking: &ThinkingConfig{Budget: &budget, IncludeThoughts: true},
+	})
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Summarize the call.")
+	got, err := svc.RunInference(t.Context(), convo, llm.InferenceOptions{})
+	if err != nil {
+		t.Fatalf("RunInference: %v", err)
+	}
+	return got, srv.body
+}
+
+// With thought summaries on, the reply is the answer, not the thought summary
+// before it.
+func TestRunInferenceSkipsThoughtParts(t *testing.T) {
+	got, body := runThinkingInference(t, `[
+		{"text":"**Summarizing the call**\nI'm weighing what the user asked...","thought":true},
+		{"text":"The caller wants to reschedule to Friday at 3pm."}]`)
+
+	cfg, _ := body["generationConfig"].(map[string]any)
+	thinking, _ := cfg["thinkingConfig"].(map[string]any)
+	if thinking["includeThoughts"] != true {
+		t.Errorf("thinkingConfig = %v, want thought summaries asked for", thinking)
+	}
+	if got != "The caller wants to reschedule to Friday at 3pm." {
+		t.Errorf("answer = %q, want the answer alone", got)
+	}
+}
+
+// An answer split across several text parts comes back whole, thoughts left
+// out.
+func TestRunInferenceJoinsAnswerParts(t *testing.T) {
+	got, _ := runThinkingInference(t, `[
+		{"text":"Thinking it over.","thought":true},{"text":"Friday "},{"text":"at 3pm."}]`)
+	if got != "Friday at 3pm." {
+		t.Errorf("answer = %q, want the parts joined", got)
+	}
+}
+
+// A reply that holds only a thought summary has no answer text.
+func TestRunInferenceOnlyThoughtPartsReturnsNothing(t *testing.T) {
+	got, _ := runThinkingInference(t, `[{"text":"Thinking it over.","thought":true}]`)
+	if got != "" {
+		t.Errorf("answer = %q, want none", got)
+	}
+}
+
 // TestRunInferenceAnswersOnce checks the one-shot path: the request addresses
 // the non-streaming method, carries the instruction and bound this inference was
 // given, and the answer is handed straight back.
@@ -523,12 +576,16 @@ func TestServiceRunsOneShotInferences(t *testing.T) {
 func TestSupportsPrefill(t *testing.T) {
 	cases := map[string]bool{
 		// Models that continue a trailing model turn.
-		"gemini-2.0-flash":  true,
-		"gemini-2.5-flash":  true,
-		"gemini-2.5-pro":    true,
-		"gemini-3-pro":      true,
-		"gemini-3.1-flash":  true,
-		"gemini-pro-latest": true,
+		"gemini-2.0-flash":              true,
+		"gemini-2.5-flash-lite":         true,
+		"gemini-3-pro":                  true,
+		"models/gemini-3-flash-preview": true,
+		"gemini-3.1-flash":              true,
+		"gemini-pro-latest":             true,
+		// Names Google serves with a newer model, which refuses.
+		"gemini-2.5-flash":      false,
+		"gemini-2.5-pro":        false,
+		"models/gemini-2.5-pro": false,
 		// Models that refuse the request instead.
 		"gemini-3.5-flash":      false,
 		"gemini-3.5-flash-lite": false,
@@ -572,7 +629,7 @@ func TestRequestBodyPrefillFixup(t *testing.T) {
 			"want 3 ending in a user turn", n, refuses[len(refuses)-1][keyRole])
 	}
 
-	continues := contentsOf("gemini-2.5-flash")
+	continues := contentsOf("gemini-2.5-flash-lite")
 	if n := len(continues); n != 2 || continues[n-1][keyRole] != "model" {
 		t.Errorf("a model that continues one got %d contents ending in %v, "+
 			"want the model turn left last", n, continues[len(continues)-1][keyRole])

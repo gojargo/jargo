@@ -87,6 +87,7 @@ func deriveDeepgramURLs(baseURL string) (wsURL, httpURL string) {
 		host = baseURL
 	}
 
+	host = strings.TrimRight(host, "/")
 	if scheme == "ws://" || scheme == "http://" {
 		return "ws://" + host, "http://" + host
 	}

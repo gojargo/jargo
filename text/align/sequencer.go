@@ -299,9 +299,16 @@ func (s *AggregatedFrameSequencer) emitWord(
 		suppress = active.tracker.Suppress()
 	}
 
+	var speaker *frames.TranscriptionSpeaker
+	if active != nil {
+		speaker = active.frame.Speaker
+	}
 	var out []frames.Frame
-	if frameText != "" {
-		out = append(out, s.buildWordFrame(frameText, pts, emitContextID, segmentID, rawText, suppress, slotIFS))
+	// Text that is only markup has nothing to show, but the LLM's text it
+	// covers still reaches the context.
+	if frameText != "" || strings.TrimSpace(rawText) != "" {
+		out = append(out,
+			s.buildWordFrame(frameText, pts, emitContextID, segmentID, rawText, suppress, slotIFS, speaker))
 	}
 	if active != nil && active.tracker != nil && !suppress {
 		out = append(out, s.buildProgressFrame(active, pts))
@@ -421,8 +428,10 @@ func (s *AggregatedFrameSequencer) forceCompleteSlotLocked(
 	if remaining == "" && rawRemaining == "" {
 		return nil
 	}
-	word := s.buildWordFrame(remaining, lastWordPTS, slot.contextID,
-		slot.frame.ID(), rawRemaining, false, slot.includesInterFrame)
+	// The service's <...> markup is never spoken, so it is not emitted as words
+	// either.
+	word := s.buildWordFrame(strings.TrimRightFunc(stripCompleteMarkup(remaining), unicode.IsSpace), lastWordPTS,
+		slot.contextID, slot.frame.ID(), rawRemaining, false, slot.includesInterFrame, slot.frame.Speaker)
 	// That frame carries the rest of the text, so the progress view has to reach
 	// the end alongside it.
 	slot.tracker.TakeRemainingAsSpoken()
@@ -599,17 +608,21 @@ func (s *AggregatedFrameSequencer) buildProgressFrame(
 		slot.tracker.AccumulatedUserFacingText(),
 		slot.tracker.RemainingUserFacingText(false),
 	)
+	f.Speaker = slot.frame.Speaker
 	f.SetPTS(pts)
 	return f
 }
 
 // buildWordFrame builds the frame for one spoken word. segmentID is the id of
-// the frame the word was spoken in, or zero for a word no slot recognized.
+// the frame the word was spoken in, or zero for a word no slot recognized, and
+// speaker who says it, for a TTS service that voices several speakers.
 func (s *AggregatedFrameSequencer) buildWordFrame(
 	text string, pts int64, contextID string, segmentID uint64, rawText string, suppress, includesInterFrame bool,
+	speaker *frames.TranscriptionSpeaker,
 ) *frames.TTSTextFrame {
 	f := frames.NewTTSTextFrame(text, frames.TextTypeWord)
 	f.SegmentID = segmentID
+	f.Speaker = speaker
 	f.SetPTS(pts)
 	f.ContextID = contextID
 	f.RawText = rawText

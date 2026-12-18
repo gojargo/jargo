@@ -256,7 +256,7 @@ func wordTimestampsIncludeInterFrameSpaces(lang string) bool {
 func (s *realtimeSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	q.Set("output_format", outputFormat(s.Rate()))
+	q.Set("output_format", s.outputFormat())
 	if s.cfg.AutoMode != nil {
 		q.Set("auto_mode", strconv.FormatBool(*s.cfg.AutoMode))
 	}
@@ -318,7 +318,7 @@ func (s *realtimeSynthesizer) handleMessage(data []byte) error {
 			return fmt.Errorf("%w: decode audio: %w", errRealtimeTTS, err)
 		}
 		if s.host != nil {
-			f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
+			f := frames.NewTTSAudioRawFrame(pcm, s.audioRate(), 1)
 			f.ContextID = id
 			s.host.AppendToAudioContext(id, f)
 		}

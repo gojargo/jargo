@@ -247,15 +247,19 @@ func (s *LLMService) answerText(answer genChunk) string {
 	if len(answer.Candidates) > 0 {
 		s.handleFinishReason(answer.Candidates[0].FinishReason)
 	}
-	for _, c := range answer.Candidates {
-		for _, p := range c.Content.Parts {
-			// A thought is the model reasoning, not its answer.
-			if p.text() != "" && !p.Thought {
-				return p.text()
-			}
+	if len(answer.Candidates) == 0 {
+		return ""
+	}
+	// The answer text, which can be split across several parts, leaving out
+	// thought summaries: parts with Thought set, which come back when
+	// IncludeThoughts is on.
+	var text strings.Builder
+	for _, p := range answer.Candidates[0].Content.Parts {
+		if p.text() != "" && !p.Thought {
+			text.WriteString(p.text())
 		}
 	}
-	return ""
+	return text.String()
 }
 
 // SupportsResponseSchema implements llm.ResponseSchemaSupporter.
@@ -406,6 +410,8 @@ func (s *LLMService) handleFinishReason(reason string) {
 // given a trailing user turn instead. Prefixes are matched from the start of
 // the id, and gemini-3.5-flash is left out although it accepts a trailing model
 // turn, because it shares its prefix with gemini-3.5-flash-lite, which does not.
+// Models are matched by the name modelName resolves, so a name Google reroutes
+// is matched as the model serving it.
 //
 //nolint:gochecknoglobals // fixed lookup table
 var prefillSupportedPatterns = []string{
@@ -418,6 +424,7 @@ var prefillSupportedPatterns = []string{
 // supportsPrefill reports whether model continues a trailing model turn rather
 // than refusing the request that carries one.
 func supportsPrefill(model string) bool {
+	model = modelName(model)
 	for _, p := range prefillSupportedPatterns {
 		if strings.HasPrefix(model, p) {
 			return true

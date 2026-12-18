@@ -191,13 +191,6 @@ type Connector interface {
 	ModelPath(model string) string
 }
 
-// HistoryConfigGate is an optional interface a Connector implements when the
-// deployment it dials does not take the history configuration in the setup
-// message. The service then leaves it out.
-type HistoryConfigGate interface {
-	SupportsHistoryConfig() bool
-}
-
 // NonBlockingToolsGate is an optional interface a Connector implements when the
 // deployment it dials does not follow the model on non-blocking tool calls. The
 // service then asks the connector, rather than the model, whether to declare
@@ -483,11 +476,6 @@ func (s *LLMService) setup(ctx context.Context) (map[string]any, error) {
 		"inputAudioTranscription":  map[string]any{},
 		"outputAudioTranscription": map[string]any{},
 		"sessionResumption":        resumption,
-	}
-	// The conversation the session is seeded with goes in as client content,
-	// which the API has to be told to expect.
-	if gate, ok := s.connector.(HistoryConfigGate); !ok || gate.SupportsHistoryConfig() {
-		setup["historyConfig"] = map[string]any{"initialHistoryInClientContent": true}
 	}
 	if cwc := live.ContextWindowCompression.Or(nil); cwc != nil && cwc.Enabled {
 		// Compression always slides the window.
@@ -777,7 +765,7 @@ func (s *LLMService) createInitialResponse(ctx context.Context, forReconnect boo
 		return
 	}
 
-	gemini3 := isGemini3(s.model())
+	gemini3 := usesGemini3Protocol(s.model())
 	trigger := s.inferenceOnContextInitialization()
 	if forReconnect {
 		trigger = !gemini3
@@ -975,15 +963,15 @@ func (s *LLMService) completeTurn(ctx context.Context) {
 	s.sendTurnComplete(ctx, map[string]any{keyTurnComplete: true})
 }
 
-// sendTurnComplete sends client content that completes the turn. The 3.x
-// models want that, but also run no inference without a realtime input, so one
-// follows.
+// sendTurnComplete sends client content that completes the turn. The models of
+// Gemini 3.x and newer want that, but also run no inference without a realtime
+// input, so one follows.
 func (s *LLMService) sendTurnComplete(ctx context.Context, content map[string]any) {
 	if err := s.send(map[string]any{keyClientContent: content}); err != nil {
 		s.handleSendError(ctx, err)
 		return
 	}
-	if isGemini3(s.model()) {
+	if usesGemini3Protocol(s.model()) {
 		if err := s.send(map[string]any{keyRealtimeInput: map[string]any{keyText: " "}}); err != nil {
 			s.handleSendError(ctx, err)
 		}

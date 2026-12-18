@@ -201,35 +201,40 @@ const (
 // thinkingDefaults is the lowest reasoning effort OpenAI documents for each
 // model, sent when the caller does not configure Reasoning, keyed by model
 // name. The pro models accept nothing below "medium", and gpt-5-pro only
-// "high".
+// "high". A healthcare configuration accepts the same efforts as the model it
+// pairs with.
 //
 //nolint:gochecknoglobals // a lookup table
 var thinkingDefaults = map[string]string{
-	"gpt-5":         effortMinimal,
-	"gpt-5-mini":    effortMinimal,
-	"gpt-5-nano":    effortMinimal,
-	"gpt-5-pro":     effortHigh,
-	"gpt-5.1":       effortNone,
-	"gpt-5.2":       effortNone,
-	"gpt-5.2-pro":   effortMedium,
-	"gpt-5.4":       effortNone,
-	"gpt-5.4-mini":  effortNone,
-	"gpt-5.4-nano":  effortNone,
-	"gpt-5.4-pro":   effortMedium,
-	"gpt-5.5":       effortNone,
-	"gpt-5.5-pro":   effortMedium,
-	"gpt-5.6-luna":  effortNone,
-	"gpt-5.6-sol":   effortNone,
-	"gpt-5.6-terra": effortNone,
-	"gpt-6-astra":   effortLow,
-	"gpt-6-luna":    effortNone,
-	"gpt-6-sol":     effortNone,
-	"gpt-6.1-sol":   effortLow,
-	"gpt-6.1-terra": effortNone,
-	"gpt-6.2-astra": effortLow,
-	"gpt-6.2-sol":   effortLow,
-	"o3":            effortLow,
-	"o3-pro":        effortLow,
+	"gpt-5":                    effortMinimal,
+	"gpt-5-mini":               effortMinimal,
+	"gpt-5-nano":               effortMinimal,
+	"gpt-5-pro":                effortHigh,
+	"gpt-5.1":                  effortNone,
+	"gpt-5.2":                  effortNone,
+	"gpt-5.2-pro":              effortMedium,
+	"gpt-5.4":                  effortNone,
+	"gpt-5.4-mini":             effortNone,
+	"gpt-5.4-nano":             effortNone,
+	"gpt-5.4-pro":              effortMedium,
+	"gpt-5.5":                  effortNone,
+	"gpt-5.5-pro":              effortMedium,
+	"gpt-5.6-luna":             effortNone,
+	"gpt-5.6-sol":              effortNone,
+	"gpt-5.6-terra":            effortNone,
+	"gpt-6-astra":              effortLow,
+	"gpt-6-astra-healthcare":   effortLow,
+	"gpt-6-luna":               effortNone,
+	"gpt-6-sol":                effortNone,
+	"gpt-6.1-sol":              effortLow,
+	"gpt-6.1-sol-healthcare":   effortLow,
+	"gpt-6.1-terra":            effortNone,
+	"gpt-6.2-astra":            effortLow,
+	"gpt-6.2-astra-healthcare": effortLow,
+	"gpt-6.2-sol":              effortLow,
+	"gpt-6.2-sol-healthcare":   effortLow,
+	"o3":                       effortLow,
+	"o3-pro":                   effortLow,
 }
 
 // modelName is the name a model id refers to, the key it is looked up by in

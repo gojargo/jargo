@@ -384,7 +384,7 @@ func parseMessage(typ websocket.MessageType, data []byte) (sttMessage, error) {
 		if len(data) < 2+n {
 			return sttMessage{}, fmt.Errorf("%w: binary message is shorter than its header length", errSTTProtocol)
 		}
-		headers, body = data[2:2+n], data[2+n:]
+		headers, body = data[2:2+n], data[2+n:] //nolint:gosec // the length is checked just above
 	}
 	return sttMessage{path: headerValue(headers, "path"), headers: headers, body: body}, nil
 }

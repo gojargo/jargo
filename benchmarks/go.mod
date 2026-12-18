@@ -10,18 +10,18 @@ replace github.com/gojargo/jargo => ../
 
 tool golang.org/x/perf/cmd/benchstat
 
-require github.com/gojargo/jargo v1.7.0
+require github.com/gojargo/jargo v1.8.0
 
 require (
 	github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794 // indirect
 	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/coder/websocket v1.8.16 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
-	github.com/petermattis/goid v0.0.0-20261202000921-637b57f4e54c // indirect
+	github.com/petermattis/goid v0.0.0-20261217195242-a75ce129392c // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
 	go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp v1.48.0 // indirect

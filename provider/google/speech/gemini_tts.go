@@ -31,9 +31,9 @@ const (
 	GeminiTTSSampleRate = 24000
 	// defaultGeminiTTSModel and defaultGeminiAPITTSModel are the models used
 	// when none is configured, on Cloud Text-to-Speech and on the Gemini API.
-	// The two serve different models: the Gemini API retires
-	// gemini-3.1-flash-tts-preview on December 18, 2026, in favor of
-	// gemini-3.8-flash-lite-tts, which Cloud Text-to-Speech does not serve.
+	// The two serve different models: the Gemini API shuts
+	// gemini-3.1-flash-tts-preview down on December 18, 2026, and serves
+	// gemini-3.8-flash-lite-tts, which Cloud Text-to-Speech does not.
 	defaultGeminiTTSModel    = "gemini-3.1-flash-tts-preview"
 	defaultGeminiAPITTSModel = "gemini-3.8-flash-lite-tts"
 	// defaultGeminiTTSVoice is the voice used when none is configured.
@@ -85,8 +85,8 @@ type SpeakerConfig struct {
 // credentials and the models "gemini-3.1-flash-tts-preview" (the default),
 // "gemini-2.5-flash-tts", "gemini-2.5-flash-lite-preview-tts" and
 // "gemini-2.5-pro-tts". The Gemini API takes an API key and the models
-// "gemini-3.8-flash-lite-tts" (the default), "gemini-3.8-flash-tts" and
-// "gemini-3.1-flash-tts-preview".
+// "gemini-3.8-flash-lite-tts" (the default) and "gemini-3.8-flash-tts"; it
+// shuts "gemini-3.1-flash-tts-preview" down on December 18, 2026.
 //
 // Gemini 3.8 models on the Gemini API read the text as a verbatim transcript:
 // the prompt is sent as the request's speech style, and only momentary vocal

@@ -22,6 +22,9 @@ type LLMSettings struct {
 	// Effort is how much reasoning the model spends before answering, sent as
 	// outputConfig.effort.
 	Effort settings.Opt[string] `settings:"effort"`
+	// ServiceTier is the service tier that serves the request, sent as
+	// serviceTier.type.
+	ServiceTier settings.Opt[string] `settings:"service_tier"`
 	// EnablePromptCaching puts cache points after the system prompt and the
 	// tools.
 	EnablePromptCaching settings.Opt[bool] `settings:"enable_prompt_caching"`
@@ -55,6 +58,9 @@ func newLLMSettings(cfg Config) *LLMSettings {
 	if cfg.Effort != "" {
 		s.Effort = settings.Set(cfg.Effort)
 	}
+	if cfg.ServiceTier != "" {
+		s.ServiceTier = settings.Set(cfg.ServiceTier)
+	}
 	s.EnablePromptCaching = settings.Set(cfg.EnablePromptCaching)
 	s.AdditionalModelRequestFields = settings.Set(maps.Clone(cfg.AdditionalModelRequestFields))
 	return s
@@ -74,6 +80,7 @@ type requestSettings struct {
 	stopSequences []string
 	latency       string
 	effort        string
+	serviceTier   string
 	cachePrompt   bool
 	additional    map[string]any
 }
@@ -90,6 +97,7 @@ func (s *LLMService) requestSettings() requestSettings {
 		rs.stopSequences = slices.Clone(l.StopSequences.Or(nil))
 		rs.latency = l.Latency.Or("")
 		rs.effort = l.Effort.Or("")
+		rs.serviceTier = l.ServiceTier.Or("")
 		rs.cachePrompt = l.EnablePromptCaching.Or(false)
 		rs.additional = maps.Clone(l.AdditionalModelRequestFields.Or(nil))
 	})

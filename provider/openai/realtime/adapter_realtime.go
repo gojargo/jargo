@@ -16,8 +16,12 @@ import (
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
-// contentInputText is the content type of text a client sends.
-const contentInputText = "input_text"
+// The content types of a message's text: input_text for any message but the
+// assistant's, output_text for the assistant's.
+const (
+	contentInputText  = "input_text"
+	contentOutputText = "output_text"
+)
 
 // toolTypeFunction is the type of a function tool.
 const toolTypeFunction = "function"

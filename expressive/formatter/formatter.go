@@ -35,6 +35,8 @@
 //     can stand within another span.
 //   - [[name]] is a [Sound], a sound at one point ([[laugh]]), or a [Pause],
 //     [[pause N]] for N milliseconds.
+//   - [[react: words]] is a [Reaction], words another speaker says while the
+//     line goes on, for a service that voices several speakers.
 //
 // The brackets decide a tag's kind, except that a universal name, or one the
 // TTS service declares, keeps its kind in the other kind's brackets: [[warm]]
@@ -88,7 +90,8 @@ var (
 	// the words it delivers.
 	tagRe = regexp.MustCompile(
 		`<<([` + word + ` '\-/]+?):[ \t]*([^<>\n]+?)>>` +
-			`|<<([` + word + ` '\-:/]*)>>|\[\[([` + word + ` '\-:/]*)\]\]|\^\^([^\n]+?)\^\^`)
+			`|<<([` + word + ` '\-:/]*)>>|\[\[react:[ \t]*([^\[\]<>\n]*?)[ \t]*\]\]` +
+			`|\[\[([` + word + ` '\-:/]*)\]\]|\^\^([^\n]+?)\^\^`)
 	emphasisRe = regexp.MustCompile(`\^\^([^\n]+?)\^\^`)
 	// unfinishedRe is what is left of a tag the unit ended in the middle of.
 	unfinishedRe = regexp.MustCompile(
@@ -157,7 +160,8 @@ func (p TagPattern) ReplaceAllString(s, repl string) string {
 	return b.String()
 }
 
-// Segment is a piece of a unit: a [Text], a [Sound] or a [Pause].
+// Segment is a piece of a unit: a [Text], a [Sound], a [Pause] or a
+// [Reaction].
 type Segment interface {
 	// Bounds is where the segment was written in the unit: its start and end
 	// offsets, tags included.
@@ -256,6 +260,26 @@ func (p Pause) DurationWithin(c *expressive.ExpressionCapabilities) int {
 func (p Pause) Reported(c *expressive.ExpressionCapabilities) ReportedSound {
 	return ReportedSound{TextType: frames.TextTypeExpressionPause, Text: strconv.Itoa(p.DurationWithin(c))}
 }
+
+// Reaction is words another speaker says while a line goes on, written
+// [[react: oh no]], for a service that voices several speakers. The service
+// reports it as the other speaker says it, so it has no span.
+type Reaction struct {
+	// Words is what the other speaker says.
+	Words string
+	// Start is where its tag starts in the unit.
+	Start int
+	// End is where it ends.
+	End int
+}
+
+// Bounds implements [Segment].
+func (r Reaction) Bounds() (start, end int) { return r.Start, r.End }
+
+func (Reaction) isSegment() {}
+
+// Tag is the reaction written as a tag.
+func (r Reaction) Tag() string { return "[[react: " + r.Words + "]]" }
 
 // performable is a sound or a pause: a tag that stands at one point.
 type performable interface {
@@ -387,30 +411,7 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 	if whole {
 		f.activeDelivery = nil
 	}
-	// The names the service declares, and the universal names it performs,
-	// keep their kind in either brackets.
-	declared := f.Capabilities()
-	if declared == nil {
-		declared = &expressive.ExpressionCapabilities{}
-	}
-	sounds := map[string]bool{}
-	for _, t := range declared.Sounds {
-		sounds[t.Name] = true
-	}
-	for _, name := range expressive.Sounds() {
-		if performs(declared.SoundName, string(name)) {
-			sounds[string(name)] = true
-		}
-	}
-	delivery := map[string]bool{expressive.NeutralDelivery: true}
-	for _, t := range declared.Delivery {
-		delivery[t.Name] = true
-	}
-	for _, name := range expressive.Deliveries() {
-		if performs(declared.DeliveryName, string(name)) {
-			delivery[string(name)] = true
-		}
-	}
+	sounds, delivery := f.declaredNames()
 	var segments []Segment
 	position := 0
 	for _, m := range tagRe.FindAllStringSubmatchIndex(unit, -1) {
@@ -419,8 +420,12 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		case m[4] >= 0:
 			span := []string{deliveryName(unit[m[2]:m[3]])}
 			segments = f.addSpan(segments, span, unit[m[4]:m[5]], m[4], nil, false)
-		case m[10] >= 0:
-			segments = f.addSpan(segments, []string{expressive.EmphasisDelivery}, unit[m[10]:m[11]], m[10], nil, false)
+		case m[12] >= 0:
+			segments = f.addSpan(segments, []string{expressive.EmphasisDelivery}, unit[m[12]:m[13]], m[12], nil, false)
+		case m[8] >= 0:
+			if m[9] > m[8] {
+				segments = append(segments, Reaction{Words: unit[m[8]:m[9]], Start: m[0], End: m[1]})
+			}
 		default:
 			segments = f.addTag(segments, unit, m, sounds, delivery)
 		}
@@ -431,6 +436,34 @@ func (f *ExpressionFormatter) Parse(unit string, whole bool) []Segment {
 		f.activeDelivery = responseDelivery
 	}
 	return segments
+}
+
+// declaredNames is the sounds and deliveries the service declares, and the
+// universal ones it performs, which keep their kind in either brackets.
+func (f *ExpressionFormatter) declaredNames() (sounds, delivery map[string]bool) {
+	declared := f.Capabilities()
+	if declared == nil {
+		declared = &expressive.ExpressionCapabilities{}
+	}
+	sounds = map[string]bool{}
+	for _, t := range declared.Sounds {
+		sounds[t.Name] = true
+	}
+	for _, name := range expressive.Sounds() {
+		if performs(declared.SoundName, string(name)) {
+			sounds[string(name)] = true
+		}
+	}
+	delivery = map[string]bool{expressive.NeutralDelivery: true}
+	for _, t := range declared.Delivery {
+		delivery[t.Name] = true
+	}
+	for _, name := range expressive.Deliveries() {
+		if performs(declared.DeliveryName, string(name)) {
+			delivery[string(name)] = true
+		}
+	}
+	return sounds, delivery
 }
 
 // RestateDelivery has the next request state its delivery from its start.
@@ -519,10 +552,13 @@ func (f *ExpressionFormatter) Format(
 		r.sentenceDelivery, r.sentenceScope = f.sentenceDelivery(segments, r.capabilities)
 	}
 	for _, segment := range moveClosingPunctuation(segments) {
-		if t, isText := segment.(Text); isText {
-			r.addWords(t)
-		} else if p, ok := segment.(performable); ok {
-			r.addSound(p)
+		switch s := segment.(type) {
+		case Text:
+			r.addWords(s)
+		case Reaction:
+			r.addReaction(s)
+		case performable:
+			r.addSound(s)
 		}
 	}
 	if r.hasLast && !r.token {
@@ -569,6 +605,18 @@ type request struct {
 	hasLast       bool
 	// trimmed is whether the unit's first words have been trimmed.
 	trimmed bool
+}
+
+// addReaction formats another speaker's reaction at its place, or leaves it
+// out when the service can't voice one.
+func (r *request) addReaction(s Reaction) {
+	if r.capabilities == nil || !r.capabilities.Reactions {
+		r.f.warnUnperformed(s.Tag())
+		return
+	}
+	if a, ok := r.f.adapter().(expressive.ReactionAdapter); ok {
+		r.parts = append(r.parts, a.FormatReaction(s.Words))
+	}
 }
 
 // addSound formats a sound or pause at its place, or leaves it out when the
@@ -733,8 +781,8 @@ func (f *ExpressionFormatter) addTag(
 	switch {
 	case isDeliveryTag:
 		content = unit[m[6]:m[7]]
-	case m[8] >= 0:
-		content = unit[m[8]:m[9]]
+	case m[10] >= 0:
+		content = unit[m[10]:m[11]]
 	}
 	content = strings.TrimSpace(content)
 	written := unit[m[0]:m[1]]

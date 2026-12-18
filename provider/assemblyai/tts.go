@@ -31,9 +31,20 @@ import (
 const (
 	// ttsURL is the Streaming TTS WebSocket in the US.
 	ttsURL = "wss://tts.us.assemblyai.com/v1/ws"
-	// defaultTTSVoiceID is Audrey, a voice from AssemblyAI's public voice
-	// library.
-	defaultTTSVoiceID = "49c443a4-8a1d-5f7e-b70b-98bdbd9823c3"
+	// defaultTTSVoiceID is Montgomery, a voice from AssemblyAI's public voice
+	// library. It is spoken when no voice is set and the language is English
+	// or not set; in another language the server picks that language's
+	// default voice.
+	defaultTTSVoiceID = "aai-montgomery"
+	// ttsLanguageEnglish is English as the Streaming TTS API names it.
+	ttsLanguageEnglish = "english"
+	// errorCodeVoiceNotPaired refuses a voice that is not ready on the
+	// session's model.
+	errorCodeVoiceNotPaired = 3014
+	// notPairedHint is added to a voice_not_paired refusal when no model was
+	// named.
+	notPairedHint = "No model was set, so the session ran the server's default model; for a " +
+		"custom voice ready only on assemblyai-tts-1, set Model: \"assemblyai-tts-1\""
 	// ttsUserAgent identifies the client to AssemblyAI on the handshake.
 	ttsUserAgent = "AssemblyAI/1.0 (integration=jargo)"
 
@@ -110,12 +121,18 @@ type TTSConfig struct {
 	URL string
 	// VoiceID is the voice: any voice by its ID, an AssemblyAI voice by its
 	// library slug, such as "aai-jane", or a cloned voice by the slug the
-	// AssemblyAI dashboard shows. Empty uses Audrey.
+	// AssemblyAI dashboard shows. Empty uses Montgomery when Language is
+	// English or unset, and otherwise the server's default voice for that
+	// language.
 	VoiceID string
-	// Model names the model, such as "assemblyai-tts-1"; empty leaves it to the
-	// server, which runs the language's default model.
+	// Model names the model: "assemblyai-tts-1-1", which speaks 25 languages,
+	// or "assemblyai-tts-1", which speaks English, Spanish, German, French,
+	// Italian and Portuguese. Empty runs the server's default model,
+	// assemblyai-tts-1-1. A custom voice works only on a model it is ready on,
+	// so one ready only on assemblyai-tts-1 needs that model named.
 	Model string
-	// Language is the language the session speaks; the zero value leaves it to
+	// Language is the language the session speaks. Set it to the language of
+	// the text, as the server does not detect it; the zero value leaves it to
 	// the server, which speaks the voice's own language.
 	Language language.Language
 	// SampleRate is the PCM rate requested and emitted downstream; 0 uses the
@@ -139,9 +156,6 @@ func (c TTSConfig) withDefaults() TTSConfig {
 	if c.URL == "" {
 		c.URL = ttsURL
 	}
-	if c.VoiceID == "" {
-		c.VoiceID = defaultTTSVoiceID
-	}
 	return c
 }
 
@@ -157,7 +171,8 @@ type TTSService struct {
 // followed by a Flush). With tts.TextAggregationModeToken the turn's text streams as it
 // is generated and is flushed when the turn ends. Interruptions send Cancel,
 // which keeps the session open, and per-word timings drive word-level
-// TTSTextFrame output.
+// TTSTextFrame output. In Japanese, Chinese and Cantonese the timings are per
+// character, and the word frames keep the text's own spacing.
 //
 // The session is configured at connect time, so changing the voice, language or
 // model reconnects. A session lasts at most an hour; the service replaces it
@@ -253,6 +268,8 @@ type synthesizer struct {
 	renewAt          time.Time
 	maxGenerateChars int
 	wordBoundaries   bool
+	// sessionLanguage is the language Begin reports the session speaks.
+	sessionLanguage string
 	// reconnectDelay is the wait an Error asked for before the next connection
 	// attempt.
 	reconnectDelay time.Duration
@@ -298,11 +315,17 @@ func (s *synthesizer) buildURL() string {
 	q.Set("sample_rate", strconv.Itoa(s.Rate()))
 	q.Set("encoding", defaultEncoding)
 	q.Set("word_boundaries", "true")
-	// Unset values are left to the server's defaults.
-	if voice := s.live.Voice.Or(""); voice != "" {
+	// Unset values are left to the server's defaults, but for the voice: in
+	// English, or with no language set, it is Montgomery.
+	lang := s.live.Language.Or("")
+	voice := s.live.Voice.Or("")
+	if voice == "" && (lang == "" || lang == ttsLanguageEnglish) {
+		voice = defaultTTSVoiceID
+	}
+	if voice != "" {
 		q.Set("voice_id", voice)
 	}
-	if lang := s.live.Language.Or(""); lang != "" {
+	if lang != "" {
 		q.Set("language", lang)
 	}
 	if model := s.live.Model.Or(""); model != "" {
@@ -446,6 +469,7 @@ func (s *synthesizer) resetSessionState() {
 	s.renewAt = time.Time{}
 	s.maxGenerateChars = maxGenerateChars
 	s.wordBoundaries = false
+	s.sessionLanguage = ""
 }
 
 // CloseConnectionContexts forgets the bookkeeping of the contexts a replaced
@@ -766,11 +790,13 @@ func (s *synthesizer) handleBegin(m *ttsServerMessage) {
 	}
 	s.maxGenerateChars = maxGenerateChars
 	s.wordBoundaries = false
+	s.sessionLanguage = ""
 	if c := m.Configuration; c != nil {
 		if c.Limits != nil && c.Limits.MaxGenerateTextLength > 0 {
 			s.maxGenerateChars = c.Limits.MaxGenerateTextLength
 		}
 		s.wordBoundaries = c.WordBoundaries
+		s.sessionLanguage = c.Language
 	}
 	s.mu.Unlock()
 	slog.Debug("assemblyai tts session started", "session", m.ID, "configuration", m.Configuration)
@@ -841,9 +867,25 @@ func (s *synthesizer) handleWordBoundaries(m *ttsServerMessage) {
 		words = append(words, align.WordTiming{Word: w.Word, Offset: (offsetMs + w.Start) / 1000})
 	}
 	if len(words) > 0 && s.host != nil {
-		s.host.AddWordTimestamps(contextID, words, tts.WordTimingOptions{})
+		s.host.AddWordTimestamps(contextID, words, tts.WordTimingOptions{IncludesInterFrameSpaces: s.isUnspacedLanguage()})
 	}
 	s.maybeCloseContext(contextID)
+}
+
+// isUnspacedLanguage reports whether the session speaks a language written
+// without spaces between words. Its WordBoundaries list a unit per Han or kana
+// character, so the word frames carry the text's own spacing.
+//
+// The session's language is the one Begin reports, which is the voice's own
+// when no language is set.
+func (s *synthesizer) isUnspacedLanguage() bool {
+	s.mu.Lock()
+	lang := s.sessionLanguage
+	s.mu.Unlock()
+	if lang == "" {
+		lang = s.live.Language.Or("")
+	}
+	return unspacedTTSLanguages[lang]
 }
 
 // handleError reports an Error frame. The server closes the session right
@@ -860,6 +902,9 @@ func (s *synthesizer) handleError(ctx context.Context, m *ttsServerMessage) {
 		label += " " + m.ErrorType
 	}
 	text := fmt.Sprintf("AssemblyAI TTS error %s: %s", label, m.Error)
+	if m.ErrorCode == errorCodeVoiceNotPaired && s.live.Model.Or("") == "" {
+		text += " (" + notPairedHint + ")"
+	}
 
 	s.mu.Lock()
 	begun := s.sessionID != ""
@@ -1009,7 +1054,8 @@ type ttsServerMessage struct {
 // ttsConfiguration is the part of a session's configuration Begin reports that
 // the service reads.
 type ttsConfiguration struct {
-	WordBoundaries bool `json:"word_boundaries"`
+	WordBoundaries bool   `json:"word_boundaries"`
+	Language       string `json:"language"`
 	Limits         *struct {
 		MaxGenerateTextLength int `json:"max_generate_text_length"`
 	} `json:"limits"`
@@ -1024,16 +1070,61 @@ type ttsWord struct {
 
 // assemblyaiTTSLanguages are the languages the Streaming TTS API speaks, each
 // under the full English name it takes, unlike the STT APIs, which take short
-// codes.
+// codes. assemblyai-tts-1 speaks the first six, and assemblyai-tts-1-1 all 25.
+//
+// Hong Kong Chinese (zh-HK) is read as Cantonese, which the API names apart
+// from Mandarin ("chinese"). The API's Norwegian is Bokmål, the closest it has
+// to Nynorsk as well.
 //
 //nolint:gochecknoglobals // lookup table, read-only
 var assemblyaiTTSLanguages = map[language.Language]string{
-	language.German:     "german",
-	language.English:    "english",
-	language.Spanish:    "spanish",
-	language.French:     "french",
-	language.Italian:    "italian",
-	language.Portuguese: "portuguese",
+	language.German:              "german",
+	language.English:             ttsLanguageEnglish,
+	language.Spanish:             "spanish",
+	language.French:              "french",
+	language.Italian:             "italian",
+	language.Portuguese:          "portuguese",
+	language.Afrikaans:           "afrikaans",
+	language.Arabic:              "arabic",
+	language.Catalan:             "catalan",
+	language.MandarinChinese:     ttsLanguageChinese,
+	language.Danish:              "danish",
+	language.Finnish:             "finnish",
+	language.Hebrew:              "hebrew",
+	language.Hindi:               "hindi",
+	language.Japanese:            ttsLanguageJapanese,
+	language.Korean:              "korean",
+	language.NorwegianBokmal:     ttsLanguageNorwegian,
+	language.Dutch:               "dutch",
+	language.NorwegianNynorsk:    ttsLanguageNorwegian,
+	language.Norwegian:           ttsLanguageNorwegian,
+	language.Romanian:            "romanian",
+	language.Russian:             "russian",
+	language.Swedish:             "swedish",
+	language.Turkish:             "turkish",
+	language.Urdu:                "urdu",
+	language.Vietnamese:          "vietnamese",
+	language.YueChineseCantonese: ttsLanguageCantonese,
+	language.Chinese:             ttsLanguageChinese,
+	language.ChineseHK:           ttsLanguageCantonese,
+}
+
+// The language names the API takes more than once, or that are looked up.
+const (
+	ttsLanguageChinese   = "chinese"
+	ttsLanguageCantonese = "cantonese"
+	ttsLanguageJapanese  = "japanese"
+	ttsLanguageNorwegian = "norwegian"
+)
+
+// unspacedTTSLanguages are the languages written without spaces between words.
+// Their WordBoundaries list a unit per Han or kana character.
+//
+//nolint:gochecknoglobals // lookup table, read-only
+var unspacedTTSLanguages = map[string]bool{
+	ttsLanguageJapanese:  true,
+	ttsLanguageChinese:   true,
+	ttsLanguageCantonese: true,
 }
 
 // assemblyaiTTSLanguage maps a Language to the name the Streaming TTS API

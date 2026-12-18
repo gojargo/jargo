@@ -1,6 +1,7 @@
 package rtvi_test
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"testing/synctest"
@@ -117,4 +118,61 @@ func TestAnExpressionSoundIsKeptFromOlderClients(t *testing.T) {
 			})
 		})
 	}
+}
+
+// speakAsNolan is a segment Nolan says, one of the bot's voices: announced,
+// its word spoken, and its progress to the end.
+func speakAsNolan(t *testing.T, version string) ([]rtvi.Message, *frames.TranscriptionSpeaker) {
+	t.Helper()
+	nolan := &frames.TranscriptionSpeaker{Label: "Nolan", Number: 2}
+	seg := segment("I did.", frames.TextTypeSentence)
+	seg.Speaker = nolan
+	word := spokenText("I did.", frames.TextTypeWord)
+	word.SegmentID = seg.ID()
+	progress := frames.NewAggregatedTextProgressFrame(seg.ID(), "", "I did.", frames.TextTypeSentence, "I did.", "")
+	progress.Speaker = nolan
+	return outputHarness(t, rtvi.DefaultObserverParams(), version, speaking(), seg, word, progress), nolan
+}
+
+func TestEveryMessageOfASegmentCarriesItsSpeaker(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		msgs, nolan := speakAsNolan(t, rtvi.ProtocolVersion)
+
+		type report struct {
+			status  rtvi.SpokenStatus
+			speaker *frames.TranscriptionSpeaker
+		}
+		var got []report
+		for _, d := range outputs(msgs) {
+			got = append(got, report{d.SpokenStatus, d.Speaker})
+		}
+		want := []report{{rtvi.SpokenNew, nolan}, {rtvi.SpokenCompleted, nolan}}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("reports = %+v, want %+v", got, want)
+		}
+	})
+}
+
+func TestTheSpeakerIsKeptFromOlderClients(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		msgs, _ := speakAsNolan(t, "2.4.0")
+
+		got := outputs(msgs)
+		if len(got) != 2 {
+			t.Fatalf("got %d bot-output messages, want 2", len(got))
+		}
+		for _, d := range got {
+			raw, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var data map[string]any
+			if err := json.Unmarshal(raw, &data); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := data["speaker"]; ok {
+				t.Errorf("data %s carries the speaker", raw)
+			}
+		}
+	})
 }

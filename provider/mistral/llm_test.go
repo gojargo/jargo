@@ -17,6 +17,12 @@ import (
 // request body Mistral would have received.
 func sentBody(t *testing.T, cfg chat.LLMConfig, convo *frames.LLMContext) map[string]any {
 	t.Helper()
+	return sentMistralBody(t, mistral.LLMConfig{LLMConfig: cfg}, convo)
+}
+
+// sentMistralBody is sentBody for a config carrying Mistral's own fields.
+func sentMistralBody(t *testing.T, cfg mistral.LLMConfig, convo *frames.LLMContext) map[string]any {
+	t.Helper()
 
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +84,7 @@ func TestSeedIsSentUnderMistralsName(t *testing.T) {
 
 	// The caller's config is not rewritten under them.
 	cfg := chat.LLMConfig{APIKey: "k", Seed: &seed}
-	mistral.NewLLM(cfg)
+	mistral.NewLLM(mistral.LLMConfig{LLMConfig: cfg})
 	if cfg.Seed == nil || *cfg.Seed != seed {
 		t.Error("the constructor emptied the seed on the caller's own config")
 	}
@@ -128,7 +134,7 @@ func TestASeedSetAtRuntimeIsSentAsRandomSeed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	svc := mistral.NewLLM(chat.LLMConfig{APIKey: "k", BaseURL: srv.URL})
+	svc := mistral.NewLLM(mistral.LLMConfig{APIKey: "k", BaseURL: srv.URL})
 	delta := &chat.LLMSettings{}
 	delta.Seed = settings.Set(7)
 	update := frames.NewLLMUpdateSettingsFrame(delta)
@@ -161,6 +167,60 @@ func TestOpenAIsFieldsMistralDoesNotTakeAreLeftOff(t *testing.T) {
 		if _, ok := body[field]; ok {
 			t.Errorf("body carries %s: %v", field, body)
 		}
+	}
+}
+
+// TestThePromptCacheKeyIsSent checks the configured prompt cache key reaches
+// Mistral, that none is sent unless configured, and that a caller's Extra
+// field wins over it.
+func TestThePromptCacheKeyIsSent(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Hello")
+
+	body := sentMistralBody(t, mistral.LLMConfig{APIKey: "k", PromptCacheKey: "conv-1"}, convo)
+	if body["prompt_cache_key"] != "conv-1" {
+		t.Errorf("prompt_cache_key = %v, want conv-1", body["prompt_cache_key"])
+	}
+
+	body = sentBody(t, chat.LLMConfig{APIKey: "k"}, convo)
+	if _, ok := body["prompt_cache_key"]; ok {
+		t.Errorf("body carries a prompt_cache_key none was configured for: %v", body)
+	}
+
+	body = sentMistralBody(t, mistral.LLMConfig{
+		APIKey: "k", Extra: map[string]any{"prompt_cache_key": "mine"}, PromptCacheKey: "conv-1",
+	}, convo)
+	if body["prompt_cache_key"] != "mine" {
+		t.Errorf("prompt_cache_key = %v, want the caller's Extra field", body["prompt_cache_key"])
+	}
+}
+
+// TestAPromptCacheKeySetAtRuntimeIsSent checks the key is a setting: an update
+// reaches the next request.
+func TestAPromptCacheKeySetAtRuntimeIsSent(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	svc := mistral.NewLLM(mistral.LLMConfig{APIKey: "k", BaseURL: srv.URL})
+	delta := &mistral.LLMSettings{PromptCacheKey: settings.Set("conv-2")}
+	update := frames.NewLLMUpdateSettingsFrame(delta)
+	if err := svc.Base.ProcessFrame(t.Context(), update, processor.Downstream); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Hello")
+	if err := svc.Generate(t.Context(), convo, func(string) error { return nil }); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if body["prompt_cache_key"] != "conv-2" {
+		t.Errorf("prompt_cache_key = %v, want the key the update set", body["prompt_cache_key"])
 	}
 }
 

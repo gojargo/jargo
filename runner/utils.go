@@ -9,10 +9,13 @@ import (
 	"os"
 	"strings"
 
+	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/internal/jsonmsg"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/livekit"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/transport/wsserver"
+	"github.com/gojargo/jargo/transport/wsserver/amazonconnect"
 	"github.com/gojargo/jargo/transport/wsserver/evalws"
 	"github.com/gojargo/jargo/transport/wsserver/exotel"
 	"github.com/gojargo/jargo/transport/wsserver/plivo"
@@ -23,11 +26,13 @@ import (
 
 // The telephony providers the runner recognizes.
 const (
-	transportTwilio  = "twilio"
-	transportTelnyx  = "telnyx"
-	transportPlivo   = "plivo"
-	transportExotel  = "exotel"
-	transportUnknown = "unknown"
+	transportTwilio = "twilio"
+	transportTelnyx = "telnyx"
+	transportPlivo  = "plivo"
+	transportExotel = "exotel"
+	// transportAmazonConnect is Amazon Connect's agent-to-agent (A2A) protocol.
+	transportAmazonConnect = "amazon_connect"
+	transportUnknown       = "unknown"
 	// transportEval is an eval harness, recognized from its eval-connect
 	// message rather than a provider's handshake.
 	transportEval = "eval"
@@ -44,7 +49,20 @@ var ErrMissingTransportParams = errors.New("runner: missing transport params")
 // ErrUnsupportedProvider is returned for a telephony provider the runner does
 // not recognize.
 var ErrUnsupportedProvider = errors.New(
-	"runner: unsupported telephony provider; supported providers: twilio, telnyx, plivo, exotel")
+	"runner: unsupported telephony provider; supported providers: twilio, telnyx, plivo, exotel, amazon_connect")
+
+// ErrAmazonConnectNotAdmitted is returned for an Amazon Connect INIT_SESSION
+// arriving on a socket the runner admitted without Connect's bearer token.
+var ErrAmazonConnectNotAdmitted = errors.New("runner: Amazon Connect sessions must connect with the Connect " +
+	"bearer token, which this socket was not admitted with")
+
+// ErrAmazonConnectNoInitReply is returned when the Amazon Connect serializer
+// gives no reply to INIT_SESSION.
+var ErrAmazonConnectNoInitReply = errors.New("runner: the Amazon Connect serializer produced no INIT_SESSION reply")
+
+// ErrAmazonConnectInitRejected is returned when the Amazon Connect serializer
+// answers INIT_SESSION with an error. The error reply is still sent to Connect.
+var ErrAmazonConnectInitRejected = errors.New("runner: Amazon Connect rejected the INIT_SESSION request as malformed")
 
 // ErrSerializerRequired is returned when a plain WebSocket session has no
 // serializer configured.
@@ -77,6 +95,14 @@ type TransportParams struct {
 	Telnyx    func() WebSocketParams
 	Plivo     func() WebSocketParams
 	Exotel    func() WebSocketParams
+	// AmazonConnect configures an Amazon Connect A2A session. The runner turns
+	// audio on or off and sets the serializer from Connect's INIT_SESSION, so
+	// plain parameters do:
+	//
+	//	AmazonConnect: func() runner.WebSocketParams {
+	//		return runner.WebSocketParams{Params: wsserver.DefaultParams()}
+	//	},
+	AmazonConnect func() WebSocketParams
 	// Eval configures the transport an eval harness connecting to /ws gets. A
 	// nil Serializer defaults to the eval serializer, so a bot only has to opt
 	// in:
@@ -90,7 +116,7 @@ type TransportParams struct {
 // configured reports whether p sets any transport's parameters.
 func (p TransportParams) configured() bool {
 	return p.WebRTC != nil || p.LiveKit != nil || p.WebSocket != nil || p.Twilio != nil ||
-		p.Telnyx != nil || p.Plivo != nil || p.Exotel != nil || p.Eval != nil
+		p.Telnyx != nil || p.Plivo != nil || p.Exotel != nil || p.AmazonConnect != nil || p.Eval != nil
 }
 
 // TransportOverride sets transport parameters every transport shares, on
@@ -157,6 +183,8 @@ func (p TransportParams) webSocketParams(key string, overrides []TransportOverri
 		build, field = p.Plivo, "Plivo"
 	case transportExotel:
 		build, field = p.Exotel, "Exotel"
+	case transportAmazonConnect:
+		build, field = p.AmazonConnect, "AmazonConnect"
 	default:
 		return WebSocketParams{}, fmt.Errorf("%w: %q", ErrUnsupportedProvider, key)
 	}
@@ -254,6 +282,9 @@ func detectProvider(message map[string]any) string {
 		return transportPlivo
 	case isStart && has(start, "stream_sid") && has(start, "call_sid") && has(start, "account_sid"):
 		return transportExotel
+	case amazonconnect.IsInitSession(message):
+		// A JSON-RPC INIT_SESSION request.
+		return transportAmazonConnect
 	default:
 		return transportUnknown
 	}
@@ -291,11 +322,12 @@ func evalFlags(body map[string]any) evalws.ConnectionFlags {
 const levelTrace = slog.LevelDebug - 4
 
 // readMessage reads the next message as a JSON object, logging it as which
-// message it is. A message that is not one reads as an empty object.
-func readMessage(ctx context.Context, args *WebSocketRunnerArguments, which string) (map[string]any, error) {
+// message it is, and returns it with its raw text. A message that is not one
+// reads as an empty object.
+func readMessage(ctx context.Context, args *WebSocketRunnerArguments, which string) (map[string]any, string, error) {
 	_, data, err := args.WebSocket.Read(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	slog.Log(ctx, levelTrace, "runner: "+which+" message: "+string(data))
 	m := map[string]any{}
@@ -304,7 +336,7 @@ func readMessage(ctx context.Context, args *WebSocketRunnerArguments, which stri
 			m = map[string]any{}
 		}
 	}
-	return m, nil
+	return m, string(data), nil
 }
 
 // ParseTelephonyWebSocket reads a telephony provider's opening messages and
@@ -317,6 +349,13 @@ func readMessage(ctx context.Context, args *WebSocketRunnerArguments, which stri
 // the transport type is "eval" and the call data's Body holds the connection's
 // eval flags. No second message is read, so the harness's next message reaches
 // the eval transport.
+//
+// Amazon Connect is recognized from its first message alone too, its
+// INIT_SESSION request: the transport type is "amazon_connect", and the call
+// data holds what INIT_SESSION says, the raw message in InitMessage. The next
+// message (CHANNEL_STATE) is left for the transport's serializer. A socket the
+// runner admitted without Connect's bearer token fails with
+// ErrAmazonConnectNotAdmitted instead.
 //
 // It is idempotent: the messages it reads are gone from the socket, so a
 // successful parse is kept on args and returned again. A parse that fails is
@@ -337,7 +376,7 @@ func ParseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 }
 
 func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments) (string, *CallData, error) {
-	first, err := readMessage(ctx, args, "First")
+	first, firstRaw, err := readMessage(ctx, args, "First")
 	if err != nil {
 		return "", nil, fmt.Errorf("%w: %w", ErrHandshakeClosed, err)
 	}
@@ -347,7 +386,17 @@ func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 		return transportEval, &CallData{Body: evalFlagsBody(flags)}, nil
 	}
 
-	second, err := readMessage(ctx, args, "Second")
+	if detectTransportType(first) == transportAmazonConnect {
+		// INIT_SESSION is recognized from the first message alone. The next
+		// message (CHANNEL_STATE) is left for the transport's serializer.
+		if args.genericTelephony {
+			return "", nil, ErrAmazonConnectNotAdmitted
+		}
+		slog.Debug("runner: Detected transport: amazon_connect (from first message)")
+		return transportAmazonConnect, amazonConnectCallData(first, firstRaw), nil
+	}
+
+	second, _, err := readMessage(ctx, args, "Second")
 	if err != nil {
 		slog.Warn("runner: Only received one WebSocket message, expected two")
 		second = map[string]any{}
@@ -404,21 +453,109 @@ func parseTelephonyWebSocket(ctx context.Context, args *WebSocketRunnerArguments
 	return transportType, data, nil
 }
 
+// amazonConnectCallData is the call data of Amazon Connect's INIT_SESSION
+// request, message, whose raw text is raw. IsInitSession has checked its shape.
+func amazonConnectCallData(message map[string]any, raw string) *CallData {
+	rpcMessage := object(object(message, "params"), "message")
+	parts, _ := rpcMessage["parts"].([]any)
+	part, _ := parts[0].(map[string]any)
+	init := object(object(part, "data"), "initSession")
+
+	mode := amazonconnect.InteractionHandoff
+	if m, ok := init["interactionMode"].(string); ok {
+		mode = m
+	}
+	var finishTypes []string
+	list, _ := init["supportedFinishTypes"].([]any)
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			finishTypes = append(finishTypes, s)
+		}
+	}
+	var history []map[string]any
+	items, _ := init["history"].([]any)
+	for _, v := range items {
+		if item, ok := v.(map[string]any); ok {
+			history = append(history, item)
+		}
+	}
+	contactContext, _ := init["contactContext"].(map[string]any)
+
+	return &CallData{
+		StreamID:    field(rpcMessage, "contextId"),
+		CallID:      field(init, "contactArn"),
+		ContextID:   field(rpcMessage, "contextId"),
+		InstanceARN: field(init, "instanceArn"),
+		ContactARN:  field(init, "contactArn"),
+		IsAudio: jsonmsg.Truthy(init["audioInputConfiguration"]) ||
+			jsonmsg.Truthy(init["audioOutputConfiguration"]),
+		InteractionMode:      mode,
+		SupportedFinishTypes: finishTypes,
+		History:              history,
+		ContactContext:       contactContext,
+		InitMessage:          raw,
+	}
+}
+
 // createTelephonyTransport builds the WebSocket transport for a detected
 // telephony provider, with the provider's serializer built from the call data
 // the handshake carried.
-func createTelephonyTransport(args *WebSocketRunnerArguments, params WebSocketParams, transportType string,
-	callData *CallData,
+func createTelephonyTransport(ctx context.Context, args *WebSocketRunnerArguments, params WebSocketParams,
+	transportType string, callData *CallData,
 ) (transport.Transport, error) {
 	// Telephony audio never carries a WAV header.
 	params.AddWAVHeader = false
 	slog.Info("runner: using pre-detected telephony provider", "provider", transportType)
 
+	if transportType == transportAmazonConnect {
+		return createAmazonConnectTransport(ctx, args, params, callData)
+	}
 	serializer, err := telephonySerializer(transportType, callData)
 	if err != nil {
 		return nil, err
 	}
 	params.Serializer = serializer
+	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params), nil
+}
+
+// createAmazonConnectTransport builds the transport of an Amazon Connect
+// session. INIT_SESSION decides voice or chat: the serializer answers it
+// before the transport starts reading, and the pipeline then starts on the
+// next message.
+func createAmazonConnectTransport(ctx context.Context, args *WebSocketRunnerArguments, params WebSocketParams,
+	callData *CallData,
+) (transport.Transport, error) {
+	serializer, err := amazonconnect.New(amazonconnect.Config{})
+	if err != nil {
+		return nil, err
+	}
+	serializer.SetTraceContext(args.Header.Get("traceparent"))
+	fs, err := serializer.Deserialize([]byte(callData.InitMessage))
+	if err != nil {
+		return nil, err
+	}
+	reply := amazonconnect.TakeRawReply(fs)
+	if reply == "" {
+		return nil, ErrAmazonConnectNoInitReply
+	}
+	if err := args.WebSocket.Write(ctx, websocket.MessageText, []byte(reply)); err != nil {
+		return nil, err
+	}
+	var answer map[string]any
+	if err := json.Unmarshal([]byte(reply), &answer); err != nil {
+		return nil, err
+	}
+	if has(answer, "error") {
+		return nil, ErrAmazonConnectInitRejected
+	}
+	params.Serializer = serializer
+	params.AudioInEnabled = serializer.IsAudioSession()
+	params.AudioOutEnabled = serializer.IsAudioSession()
+	// Silence filler would open response tasks that never close, and Connect
+	// needs audio delivered at or ahead of realtime.
+	params.AudioOutAutoSilence = new(false)
+	params.AudioOutEndSilenceSecs = new(0)
+	params.AudioOutSkipPacing = true
 	return wsserver.NewTransport(args.WebSocket, params.Serializer, params.Params), nil
 }
 
@@ -469,6 +606,14 @@ func telephonySerializer(transportType string, callData *CallData) (wsserver.Ser
 // can personalize the call without parsing them again. An eval harness gets the
 // eval transport, configured by params.Eval, with the flags its eval-connect
 // message carried.
+//
+// An Amazon Connect session, configured by params.AmazonConnect, gets the
+// amazonconnect serializer, which answers INIT_SESSION on the socket before the
+// transport reads. Audio in and out follow what INIT_SESSION negotiated (on for
+// voice, off for chat), the transport's silence filler and end silence are
+// off, and audio is sent without realtime pacing. A malformed INIT_SESSION is
+// answered with Connect's error reply and fails with
+// ErrAmazonConnectInitRejected.
 func CreateTransport(ctx context.Context, args Arguments, params TransportParams,
 	overrides ...TransportOverride,
 ) (transport.Transport, error) {
@@ -510,7 +655,7 @@ func CreateTransport(ctx context.Context, args Arguments, params TransportParams
 		if err != nil {
 			return nil, err
 		}
-		return createTelephonyTransport(a, p, transportType, data)
+		return createTelephonyTransport(ctx, a, p, transportType, data)
 
 	case *LiveKitRunnerArguments:
 		p, err := params.mediaParams("livekit", "LiveKit", params.LiveKit, overrides)

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/language"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/turns"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
@@ -69,7 +71,21 @@ const (
 	msgTurn          = "Turn"
 	msgSpeechStarted = "SpeechStarted"
 	msgTermination   = "Termination"
+	msgError         = "Error"
 )
+
+// sttErrorCodeCategories are the categories of the codes an Error message
+// carries; any other code is errclass.Unknown. 3006 and 3007 reject the
+// session's own settings or audio, so they recur on every reconnect until the
+// configuration changes.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var sttErrorCodeCategories = map[int]errclass.Category{
+	1008: errclass.Authentication,
+	3006: errclass.InvalidRequest,
+	3007: errclass.InvalidRequest,
+	3009: errclass.RateLimit,
+}
 
 // The settings names, as an update spells them.
 const (
@@ -726,6 +742,10 @@ type turnMessage struct {
 	Words              []turnWord `json:"words"`
 	LanguageCode       string     `json:"language_code"`
 	LanguageConfidence float64    `json:"language_confidence"`
+	// ErrorCode and Error are what an Error message carries: AssemblyAI sends
+	// one when a server error occurs before it closes the session.
+	ErrorCode *int   `json:"error_code"`
+	Error     string `json:"error"`
 }
 
 // BufferAudio holds audio that arrived while no session was open, implementing
@@ -842,6 +862,7 @@ func (s *stream) Finalize() error {
 // it has ended and, when turns are formatted, once it is formatted; anything
 // else is interim. A Termination is the acknowledgment of a Terminate: it ends
 // the read when the session is being terminated, and is passed over otherwise.
+// An Error is reported, categorized by its code, and the read goes on.
 //
 // With the pipeline deciding the turns, a final turn closes the utterance only
 // when it answers a ForceEndpoint, which its formatting confirms. With
@@ -869,6 +890,9 @@ func (s *stream) Recv() ([]stt.Result, error) {
 				return nil, io.EOF
 			}
 			continue
+		case msgError:
+			s.handleError(m)
+			continue
 		case msgSpeechStarted:
 			// With the pipeline deciding the turns its own VAD reports the
 			// speech, so there is nothing to propose.
@@ -884,6 +908,25 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			return res, nil
 		}
 	}
+}
+
+// handleError reports an Error message from AssemblyAI, categorized by its
+// code.
+func (s *stream) handleError(m turnMessage) {
+	label := ""
+	category := errclass.Unknown
+	if m.ErrorCode != nil {
+		label = " [" + strconv.Itoa(*m.ErrorCode) + "]"
+		if c, ok := sttErrorCodeCategories[*m.ErrorCode]; ok {
+			category = c
+		}
+	}
+	text := "AssemblyAI STT error" + label + ": " + m.Error
+	if s.c == nil || s.c.svc == nil {
+		slog.Error(text)
+		return
+	}
+	s.c.svc.PushError(s.ctx, text, nil, processor.WithErrorCategory(category))
 }
 
 // turnResults maps a Turn message to results, nil for one that carries none.

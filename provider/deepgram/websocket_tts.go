@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
@@ -340,6 +341,7 @@ func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
 
 	header := http.Header{}
 	header.Set("Authorization", authToken(s.cfg.APIKey))
+	header.Set("User-Agent", jargo.UserAgent())
 	s.mu.Lock()
 	endpoint := s.endpoint
 	s.mu.Unlock()
@@ -534,6 +536,7 @@ func (s *wsSynth) RunTTS(ctx context.Context, text, _ string, yield func(f frame
 		ef.Err = err
 		return yield(ef)
 	}
+	tts.StartUsageMetrics(ctx, text)
 	return nil
 }
 

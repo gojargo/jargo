@@ -747,6 +747,7 @@ func (o *Observer) segmentMessages(seg segment) []Message {
 			Spoken:       &spoken,
 			WillBeSpoken: &willBeSpoken,
 			Delivery:     seg.delivery,
+			Speaker:      o.botSpeaker(agg.Speaker),
 		}
 		switch {
 		case !willBeSpoken:
@@ -833,7 +834,17 @@ func (o *Observer) progressMessages(fr *frames.AggregatedTextProgressFrame) []Me
 			RemainingText:   seg.Remaining,
 		},
 		Delivery: fr.Delivery,
+		Speaker:  o.botSpeaker(fr.Speaker),
 	})}
+}
+
+// botSpeaker is the speaker who says a segment's text, for a client that
+// knows the speaker of bot output.
+func (o *Observer) botSpeaker(speaker *frames.TranscriptionSpeaker) *frames.TranscriptionSpeaker {
+	if !o.clientSupportsBotSpeakers() {
+		return nil
+	}
+	return speaker
 }
 
 // metricsMessage converts a MetricsFrame into an RTVI metrics message, grouping

@@ -292,19 +292,24 @@ func (f *TranscriptionFinalizedFrame) String() string {
 }
 
 // TranscriptionSpeaker is a speaker an STT service's diarization told apart in a
-// transcription stream.
+// transcription stream, or a voice of the bot.
 //
-// Labels are opaque and provider-specific. Numbers count speakers in the order
-// they first appeared in the service's session, so they read the same whatever
-// labels the provider uses. Both only hold within that session: a provider that
-// restarts its labels, after a reconnect say, may give a known label, and so its
-// number, to a different person, and a service that diarizes each speech
-// segment separately keeps no labels across segments.
+// For a transcription, labels are opaque and provider-specific. Numbers count
+// speakers in the order they first appeared in the service's session, so they
+// read the same whatever labels the provider uses. Both only hold within that
+// session: a provider that restarts its labels, after a reconnect say, may give
+// a known label, and so its number, to a different person, and a service that
+// diarizes each speech segment separately keeps no labels across segments.
+//
+// For the bot's speech, from a TTS service that voices several speakers, the
+// label is the speaker's name and the number their place among the service's
+// speakers.
 type TranscriptionSpeaker struct {
-	// Label is the provider's label for the speaker ("A", "S1", "2").
+	// Label is the provider's label for a transcribed speaker ("A", "S1", "2"),
+	// or the name of one of the bot's speakers.
 	Label string `json:"label"`
-	// Number is the speaker's place in the order speakers first appeared,
-	// starting at 1.
+	// Number is the speaker's place, starting at 1: in the order transcribed
+	// speakers first appeared, or among the bot's speakers.
 	Number int `json:"number"`
 }
 
@@ -505,6 +510,10 @@ type AggregatedTextFrame struct {
 	// WillBeSpoken reports whether the TTS service will speak this frame. The
 	// service sets it just before synthesis.
 	WillBeSpoken bool
+	// Speaker is the speaker who says the text, for a TTS service that voices
+	// several speakers: their name and their place in the service's speakers.
+	// Nil for a single voice.
+	Speaker *TranscriptionSpeaker
 }
 
 // NewAggregatedTextFrame builds an AggregatedTextFrame of the given text type.
@@ -569,6 +578,9 @@ type AggregatedTextProgressFrame struct {
 	// the text where its delivery does. Nil when the text carries no delivery.
 	// Part of expressive conversation (alpha).
 	Delivery []string
+	// Speaker is the speaker who says the text, for a TTS service that voices
+	// several speakers.
+	Speaker *TranscriptionSpeaker
 }
 
 // NewAggregatedTextProgressFrame builds an AggregatedTextProgressFrame.

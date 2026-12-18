@@ -97,6 +97,7 @@ var rimeLanguages = map[language.Language]string{
 	language.Hindi:      "hin",
 	language.Italian:    "ita",
 	language.Japanese:   "jpn",
+	language.Dutch:      "nld",
 	language.Portuguese: "por",
 }
 
@@ -123,6 +124,7 @@ var rimeV1Languages = map[language.Language]string{
 	language.Hindi:      "hi",
 	language.Italian:    "it",
 	language.Japanese:   "ja",
+	language.Dutch:      "nl",
 	language.Portuguese: "pt",
 }
 

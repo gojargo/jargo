@@ -36,7 +36,7 @@ PROTOC_GEN_GO_VERSION ?= v1.36.12
 PROTOC_GEN_GO_GRPC_VERSION ?= v1.6.2
 GOVULNCHECK_VERSION ?= v1.11.0
 GITLEAKS_IMAGE ?= ghcr.io/gitleaks/gitleaks:latest
-SEMGREP_IMAGE ?= semgrep/semgrep:1.179.0
+SEMGREP_IMAGE ?= semgrep/semgrep:1.190.0
 SEMGREP_SARIF ?= semgrep.sarif
 
 COVERPROFILE ?= coverage.out
@@ -93,8 +93,8 @@ MOONSHINE_WHEEL = moonshine_voice-$(MOONSHINE_VERSION)-py3-none-manylinux_2_34_$
 # commit is checked. The build fetches and statically links espeak-ng and
 # OpenJTalk; the ONNX Runtime it links against is the one deps-onnx installs,
 # so a process running both Piper and the VAD loads one copy of it.
-PIPER_VERSION ?= v1.9.0
-PIPER_COMMIT ?= 6383ff2c30fcae15d2a6a32aab6e9ebb5cd82d84
+PIPER_VERSION ?= v1.9.2
+PIPER_COMMIT ?= d38c23a6bfcd8f35341a01f44136883a622402bd
 PIPER_JOBS ?= $(shell nproc)
 
 ##@ General

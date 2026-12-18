@@ -180,7 +180,8 @@ func (t *WordCompletionTracker) frameShare(word, overflow, spoken string) string
 // The segment map is deliberately left where it is, since nothing here was
 // actually spoken; forceCompleted answers for it from now on.
 func (t *WordCompletionTracker) forceComplete(word string) bool {
-	t.frameWord, t.frameSet = string(t.ttsRunes[t.segmentMap.RawPos():]), true
+	// The service's <...> markup is never spoken, so it is not emitted either.
+	t.frameWord, t.frameSet = stripCompleteMarkup(string(t.ttsRunes[t.segmentMap.RawPos():])), true
 	t.userFacingPos = len(t.userFacingRunes)
 	if t.hasLLM {
 		// The whole remainder is this frame's by definition, tags included.

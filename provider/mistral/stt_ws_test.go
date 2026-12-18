@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -538,6 +539,47 @@ func TestSTTLanguageIsNotSentToAnUnsupportedModel(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "does not support a language hint") {
 		t.Errorf("logs = %q, want a warning that the hint is ignored", logs.String())
+	}
+}
+
+func TestSTTContextBiasIsForwardedWhenTheModelSupportsIt(t *testing.T) {
+	endpoint, seen := sttServer(t, nil)
+	c := sttConn(endpoint, func(c *STTConfig) {
+		c.Model = sttLanguageModel
+		c.ContextBias = []string{"Voxtral", "Harmattan"}
+	})
+	s, err := c.Connect(context.Background(), 16000)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	session, _ := seen.await(t)["session"].(map[string]any)
+	if got := session["context_bias"]; !reflect.DeepEqual(got, []any{"Voxtral", "Harmattan"}) {
+		t.Errorf("context_bias = %v, want [Voxtral Harmattan]", got)
+	}
+	if got := seen.query.Get("model"); got != sttLanguageModel {
+		t.Errorf("model = %q, want %q", got, sttLanguageModel)
+	}
+}
+
+// The default 2602 model does not accept session-level context biasing.
+func TestSTTContextBiasIsNotSentToAnUnsupportedModel(t *testing.T) {
+	logs := captureWarnings(t)
+	endpoint, seen := sttServer(t, nil)
+	c := sttConn(endpoint, func(c *STTConfig) { c.ContextBias = []string{"Voxtral"} })
+	s, err := c.Connect(context.Background(), 16000)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+
+	session, _ := seen.await(t)["session"].(map[string]any)
+	if _, ok := session["context_bias"]; ok {
+		t.Errorf("context_bias = %v was sent to a model that takes none", session["context_bias"])
+	}
+	if !strings.Contains(logs.String(), "does not support context biasing") {
+		t.Errorf("logs = %q, want a warning that the bias is ignored", logs.String())
 	}
 }
 

@@ -8,31 +8,29 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
-	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/stt"
 	"github.com/gojargo/jargo/service/wsservice"
 	"github.com/gojargo/jargo/service/wsutil"
-	"github.com/gojargo/jargo/tasks"
 )
 
 const (
 	// listenPath is the live-transcription route appended to the derived host.
 	listenPath = "/v1/listen"
-	// keepAlivePeriod is how often the session is held open. Deepgram closes a
-	// connection that carries nothing for 10 seconds, and asks for a keepalive
-	// every 3 to 5 seconds, so the interval is the slow end of what it asks for
-	// rather than the fast end of what it tolerates.
-	keepAlivePeriod = 5 * time.Second
-	defaultSTTModel = "nova-3"
-	defaultEncoding = "linear16"
-	defaultChannels = 1
+	// keepaliveTimeout and keepaliveInterval hold an idle session open.
+	// Deepgram closes a connection that gets no audio for 10 seconds, so an
+	// idle one is sent a KeepAlive message every 3 to 4 seconds.
+	keepaliveTimeout  = 3 * time.Second
+	keepaliveInterval = time.Second
+	defaultSTTModel   = "nova-3"
+	defaultEncoding   = "linear16"
+	defaultChannels   = 1
 )
 
 // The messages Deepgram sends on a live transcription session. Only Results
@@ -453,39 +451,29 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 
 	header := http.Header{}
 	header.Set("Authorization", authToken(c.cfg.APIKey))
+	header.Set("User-Agent", jargo.UserAgent())
 
 	wsURL, _ := deriveDeepgramURLs(c.cfg.BaseURL)
 	conn, err := c.cfg.Websocket.Dial(ctx, wsURL+listenPath+"?"+q.Encode(), header, 0)
 	if err != nil {
 		return nil, err
 	}
-	s := &stream{
+	return &stream{
 		conn: conn, ctx: ctx, closeWait: c.closeStreamTimeout,
 		requestFinalize: c.requestFinalize,
-		tasks:           c.taskManager(),
 		diarize:         c.live.Diarize.Or(false),
-	}
-	s.keepaliveTask = s.tasks.CreateTask(ctx, "keepalive", s.keepaliveTaskHandler)
-	return s, nil
+	}, nil
 }
 
-// taskManager is the task manager of the service the connector drives, nil
-// when it drives none.
-func (c *connector) taskManager() *tasks.Manager {
-	if c.svc == nil {
-		return nil
-	}
-	return c.svc.TaskManager()
+// Keepalive asks the base to hold an idle session open, implementing
+// stt.Keepaliver.
+func (c *connector) Keepalive() stt.KeepaliveOptions {
+	return stt.KeepaliveOptions{Timeout: keepaliveTimeout, Interval: keepaliveInterval}
 }
 
 type stream struct {
 	conn *wsutil.Conn
 	ctx  context.Context
-	// tasks runs the keepalive task, which Close cancels: Close runs while the
-	// session's context is still live.
-	tasks         *tasks.Manager
-	keepaliveTask *tasks.Task
-	closeOnce     sync.Once
 	// closeWait bounds telling Deepgram the session is ending.
 	closeWait time.Duration
 	// requestFinalize records a finalize asked for with the service; nil for a
@@ -616,30 +604,16 @@ func (s *stream) Finalize() error {
 	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"Finalize"}`))
 }
 
-// keepaliveTaskHandler sends a periodic KeepAlive so Deepgram does not close
-// an idle connection during silence.
-func (s *stream) keepaliveTaskHandler(ctx context.Context) {
-	for {
-		if tasks.Sleep(ctx, keepAlivePeriod) != nil {
-			return
-		}
-		err := s.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
-		if err != nil && ctx.Err() == nil {
-			// Deepgram closes the session ten seconds after the last thing it
-			// heard, so a keepalive that does not land is the session about to
-			// go with it.
-			slog.Warn("keeping the deepgram transcription session alive failed", "err", err)
-		}
-	}
+// SendKeepalive sends Deepgram's KeepAlive message in place of the silence,
+// so the silence is not billed, implementing stt.KeepaliveSender.
+func (s *stream) SendKeepalive([]byte) error {
+	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"KeepAlive"}`))
 }
 
 // Close asks Deepgram to flush and then closes the socket. An open session
 // holds one of the account's concurrent connections, so the socket is closed
 // whether or not the ask went out (see sendCloseStream).
 func (s *stream) Close() error {
-	s.closeOnce.Do(func() {
-		_ = s.tasks.CancelTask(context.Background(), s.keepaliveTask, processor.DefaultCancelTaskTimeout)
-	})
 	open := sendCloseStream(s.ctx, s.conn, s.closeWait)
 	if !open {
 		return nil

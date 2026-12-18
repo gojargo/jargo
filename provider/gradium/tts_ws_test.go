@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -312,7 +313,7 @@ func TestTTSStreamsTheAudio(t *testing.T) {
 }
 
 // TestTTSSendsTheJSONConfig checks the optional model configuration is
-// forwarded on the setup when it is given.
+// forwarded on the setup, as an object, when it is given.
 func TestTTSSendsTheJSONConfig(t *testing.T) {
 	t.Parallel()
 	endpoint, url := newTTSEndpoint(t)
@@ -323,8 +324,8 @@ func TestTTSSendsTheJSONConfig(t *testing.T) {
 	if err := s.RunTTS(t.Context(), "hello", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
-	if got := endpoint.awaitSent(t, 1)[0]["json_config"]; got != `{"speed":1.2}` {
-		t.Errorf("json_config = %v, want the configured string", got)
+	if got := endpoint.awaitSent(t, 1)[0]["json_config"]; !reflect.DeepEqual(got, map[string]any{"speed": 1.2}) {
+		t.Errorf("json_config = %v, want the configured object", got)
 	}
 }
 
@@ -390,7 +391,7 @@ func TestTTSSetsUpARequestOnce(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
-		setUp := s.setupContexts["c1"]
+		setUp := s.requests["c1"] != nil
 		s.mu.Unlock()
 		if !setUp {
 			break

@@ -29,7 +29,7 @@ func TestDefaultTransportParamsAudioOnWithoutParams(t *testing.T) {
 }
 
 func TestDefaultTransportParamsTelephonyGetsWebSocketParams(t *testing.T) {
-	for _, key := range []string{"twilio", "telnyx", "plivo", "exotel", "websocket"} {
+	for _, key := range []string{"twilio", "telnyx", "plivo", "exotel", "amazon_connect", "websocket"} {
 		params, err := TransportParams{}.webSocketParams(key, nil)
 		if err != nil || !params.AudioInEnabled {
 			t.Fatalf("%s: params = %+v, %v, want audio in", key, params, err)

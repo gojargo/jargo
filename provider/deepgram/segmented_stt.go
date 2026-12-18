@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
@@ -523,6 +524,7 @@ func (t *segmentedTranscriber) postSegment(ctx context.Context, wav []byte) ([]b
 	}
 	req.Header.Set("Authorization", authToken(t.cfg.APIKey))
 	req.Header.Set("Content-Type", "audio/wav")
+	req.Header.Set("User-Agent", jargo.UserAgent())
 	resp, err := t.http.Do(req)
 	if err != nil {
 		return nil, err

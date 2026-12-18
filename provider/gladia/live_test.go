@@ -199,8 +199,9 @@ func TestRecvReturnsATranscript(t *testing.T) {
 		t.Fatalf("Recv returned %d results, want 1", len(results))
 	}
 	r := results[0]
-	if r.Text != "bonjour" || !r.Final || !r.EndOfTurn || r.Language != "fr" {
-		t.Errorf("result = %+v, want the final French transcript", r)
+	// Gladia's own endpointing closed the utterance, which does not finalize it.
+	if r.Text != "bonjour" || !r.Final || r.EndOfTurn || r.FromFinalize || r.Language != "fr" {
+		t.Errorf("result = %+v, want the final French transcript, not finalized", r)
 	}
 }
 

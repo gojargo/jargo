@@ -5,6 +5,7 @@ import (
 
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/provider/mistral"
+	"github.com/gojargo/jargo/provider/openai/chat"
 )
 
 // TestConfigValidateSTT pins which STTConfig fields the provider requires.
@@ -33,5 +34,6 @@ func TestNewServices(t *testing.T) {
 // TestNewLLM checks the Mistral OpenAI-compatible LLM shim wires the right
 // service name and default model into the shared client.
 func TestNewLLM(t *testing.T) {
-	providertest.CompatLLM(t, "MistralLLM", "mistral-small-latest", providertest.Builder(mistral.NewLLM))
+	build := func(cfg chat.LLMConfig) *mistral.LLMService { return mistral.NewLLM(mistral.LLMConfig{LLMConfig: cfg}) }
+	providertest.CompatLLM(t, "MistralLLM", "mistral-small-latest", providertest.Builder(build))
 }

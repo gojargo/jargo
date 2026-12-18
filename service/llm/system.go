@@ -8,6 +8,7 @@ import (
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/settings"
+	ttstext "github.com/gojargo/jargo/text"
 )
 
 // The system instruction a service sends is composed rather than stored whole:
@@ -78,6 +79,10 @@ func (b *Base) composeSystemInstruction() {
 		if p != "" {
 			parts = append(parts, p)
 		}
+	}
+	// The speaker tags, when the TTS service voices several speakers.
+	if len(b.ttsSpeakers) > 0 {
+		parts = append(parts, ttstext.SpeakerInstructions(b.ttsSpeakers))
 	}
 	// With expressive conversation on, how to read perception and the
 	// expression tags the TTS service performs. They come and go with the

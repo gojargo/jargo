@@ -539,9 +539,20 @@ const (
 // sendMessageItem puts text into the conversation for the model to take in,
 // without answering it.
 func (s *LLMService) sendMessageItem(ctx context.Context, text, role string) {
+	// An assistant message's text is output_text. Any other message's is
+	// input_text.
+	contentType := contentInputText
+	if role == roleAssistant {
+		contentType = contentOutputText
+	}
 	item := NewConversationItem(ItemMessage)
 	item.Role = role
-	item.Content = []ItemContent{{Type: contentInputText, Text: text}}
+	item.Content = []ItemContent{{Type: contentType, Text: text}}
+	// The API reports the item back as added. That echo is not the model
+	// starting a response.
+	s.mu.Lock()
+	s.addedManually[item.ID] = true
+	s.mu.Unlock()
 	s.SendClientEvent(ctx, NewConversationItemCreateEvent(item))
 }
 

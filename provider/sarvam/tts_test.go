@@ -424,7 +424,7 @@ func TestStartOpensASession(t *testing.T) {
 		"speech_sample_rate":   wantRate,
 		"target_language_code": "en-IN",
 		"model":                defaultTTSModel,
-		"speaker":              "shubh",
+		"speaker":              ttsModelConfigs[defaultTTSModel].defaultSpeaker,
 		"enable_preprocessing": true,
 		"min_buffer_size":      50.0,
 		"max_chunk_length":     150.0,
@@ -549,8 +549,8 @@ func TestAServerErrorIsReportedOnceAndEndsTheTurn(t *testing.T) {
 	server := newTTSFakeServer(t, onText(map[string]any{
 		"type": "error", "data": map[string]any{"message": "Unable to process text"},
 	}))
-	b := NewTTS(TTSConfig{APIKey: "k", URL: server.url})
-	r := runPipeline(t, b.Base)
+	b := buildTTS(TTSConfig{APIKey: "k", URL: server.url}, tts.WithStopFrameTimeout(10*time.Second))
+	r := runPipeline(t, b)
 
 	startedAt := time.Now()
 	r.task.QueueFrame(frames.NewTTSSpeakFrame("Hello."))
@@ -578,8 +578,8 @@ func TestAServerErrorIsReportedOnceAndEndsTheTurn(t *testing.T) {
 	if stops != 1 {
 		t.Errorf("%d TTSStoppedFrames, want one", stops)
 	}
-	if stoppedAfter >= time.Second {
-		t.Errorf("the turn ended after %v, want it ended right away", stoppedAfter)
+	if stoppedAfter >= 5*time.Second {
+		t.Errorf("the turn ended after %v, want it ended before the 10s stop-frame timeout", stoppedAfter)
 	}
 }
 

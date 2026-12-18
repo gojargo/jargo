@@ -23,7 +23,6 @@ import (
 	"github.com/gojargo/jargo/provider/cartesia"
 	"github.com/gojargo/jargo/provider/deepgram"
 	"github.com/gojargo/jargo/provider/mistral"
-	"github.com/gojargo/jargo/provider/openai/chat"
 	"github.com/gojargo/jargo/runner"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/transport"
@@ -109,7 +108,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 		VoiceID: "86e30c1d-714b-4074-a1f2-1cb6b552fb49",
 	})
 
-	model := mistral.NewLLM(chat.LLMConfig{APIKey: os.Getenv("MISTRAL_API_KEY")})
+	model := mistral.NewLLM(mistral.LLMConfig{APIKey: os.Getenv("MISTRAL_API_KEY")})
 	model.SetSystemInstruction(systemInstruction)
 
 	silero, err := vad.NewSilero()

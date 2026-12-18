@@ -225,7 +225,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 			// the conversation take precedence over those in the session
 			// properties, so prefer LLMSetToolsFrame for tools, which updates the
 			// conversation too. The reasoning effort of a reasoning-capable model
-			// (gpt-realtime-2, for one) can be changed the same way:
+			// (gpt-realtime-2.1, for one) can be changed the same way:
 			//
 			//	worker.QueueFrames([]frames.Frame{frames.NewLLMUpdateSettingsFrame(&realtime.Settings{
 			//		SessionProperties: settings.Set(protocol.SessionProperties{

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
@@ -53,6 +55,18 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 func withDefaults(cfg Config) Config {
 	if cfg.URL == "" {
 		cfg.URL = liveURL
+	}
+	if cfg.Region != "" {
+		slog.Warn("gladia: Config.Region is deprecated; set URL instead", "region", cfg.Region)
+		// A Gladia Connect address is its region, so the query parameter goes
+		// only to an address set with URL.
+		if cfg.URL == connectEUURL {
+			cfg.URL = connectUSURL
+			if cfg.Region == "eu-west" {
+				cfg.URL = connectEUURL
+			}
+			cfg.Region = ""
+		}
 	}
 	if cfg.Encoding == "" {
 		cfg.Encoding = defaultEncoding
@@ -128,11 +142,27 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 		c.svc.Events().Call(ctx, service.EventConnected, c.svc.Self())
 	}
 	return &stream{
-		conn:   conn,
-		ctx:    ctx,
-		vad:    c.live.EnableVAD.Or(false),
-		report: c.reportProblem,
+		conn:            conn,
+		ctx:             ctx,
+		vad:             c.live.EnableVAD.Or(false),
+		diarize:         c.live.Diarization.Or(false),
+		report:          c.reportProblem,
+		requestFinalize: c.requestFinalize,
 	}, nil
+}
+
+// requestFinalize records with the service that Gladia was asked to finalize,
+// so the answer marked from_finalize confirms it.
+func (c *connector) requestFinalize() {
+	if c.svc != nil {
+		c.svc.RequestFinalize()
+	}
+}
+
+// Keepalive asks the base to hold an idle session open, implementing
+// stt.Keepaliver.
+func (c *connector) Keepalive() stt.KeepaliveOptions {
+	return stt.KeepaliveOptions{Timeout: keepaliveTimeout, Interval: keepaliveInterval}
 }
 
 // DisconnectWebsocket fires service.EventDisconnected at the end of every
@@ -152,7 +182,13 @@ func (c *connector) sessionBody(sampleRate int) map[string]any {
 		"sample_rate": sampleRate,
 		"bit_depth":   cfg.BitDepth,
 		"channels":    cfg.Channels,
-		"model":       live.Model.Or(defaultModel),
+	}
+	// With no model, Gladia uses the account's default.
+	if v := live.Model.Or(""); v != "" {
+		s["model"] = v
+	}
+	if v := live.Profile.Or(""); v != "" {
+		s["profile"] = v
 	}
 	if v, ok := live.Endpointing.Value(); ok {
 		s["endpointing"] = v
@@ -187,6 +223,12 @@ func (c *connector) sessionBody(sampleRate int) map[string]any {
 		mc = &filtered
 	}
 	s["messages_config"] = mc
+	if v, ok := live.Diarization.Value(); ok {
+		s["diarization"] = v
+	}
+	if v := live.DiarizationConfig.Or(nil); v != nil {
+		s["diarization_config"] = v
+	}
 	maps.Copy(s, cfg.ExtraSettings)
 	return s
 }
@@ -221,16 +263,43 @@ func (c *connector) exchange(req *http.Request) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode/100 != 2 {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		msg := string(body)
+		if resp.StatusCode == http.StatusUnauthorized {
+			msg += unauthorizedHint(c.cfg.URL)
+		}
 		return "", errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errStatus, resp.StatusCode, msg))
 	}
 	var out struct {
-		URL string `json:"url"`
+		URL      string `json:"url"`
+		ID       string `json:"id"`
+		Warnings []struct {
+			Code    any    `json:"code"`
+			Message string `json:"message"`
+		} `json:"warnings"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return "", err
 	}
+	for _, w := range out.Warnings {
+		slog.Warn("gladia: session warning", "session", out.ID, "code", w.Code, "message", w.Message)
+	}
 	return out.URL, nil
+}
+
+// unauthorizedHint says where else a key refused at url may belong, or nothing
+// for an address of the caller's own.
+func unauthorizedHint(url string) string {
+	classic := "a Gladia Classic key needs URL " + classicURL + " and Model \"solaria-1\""
+	switch url {
+	case connectEUURL:
+		return " (a US Gladia Connect key needs URL " + connectUSURL + "; " + classic + ")"
+	case connectUSURL:
+		return " (an EU Gladia Connect key needs URL " + connectEUURL + "; " + classic + ")"
+	case classicURL:
+		return " (a Gladia Connect key needs its region's address: URL " + connectEUURL + " or " + connectUSURL + ")"
+	}
+	return ""
 }
 
 type stream struct {
@@ -239,8 +308,14 @@ type stream struct {
 	// vad is whether Gladia's own detection drives the turn, which is what makes
 	// its speech boundaries something to act on.
 	vad bool
+	// diarize is whether the session labels speakers, which splits a final
+	// transcript into one per speaker run.
+	diarize bool
 	// report puts a problem the session survives on the pipeline; nil drops it.
 	report func(ctx context.Context, msg string)
+	// requestFinalize records a finalize asked for with the service; nil for a
+	// stream built outside Connect.
+	requestFinalize func()
 }
 
 // message is the subset of a Gladia session message we read.
@@ -248,38 +323,100 @@ type message struct {
 	Type string `json:"type"`
 	// Acknowledged is set on an audio chunk Gladia accepted.
 	Acknowledged bool `json:"acknowledged"`
-	// Error is the failure Gladia attaches to a message it could not act on.
-	Error *messageError `json:"error"`
-	// Data is the message's payload; nil when Gladia sent none, as it does
+	// Error is the failure Gladia attaches to a message it could not act on:
+	// a string, or an object with a message.
+	Error json.RawMessage `json:"error"`
+	// Data is the message's payload; absent when Gladia sent none, as it does
 	// alongside an error.
-	Data *messageData `json:"data"`
+	Data json.RawMessage `json:"data"`
 }
 
-// messageData is the payload of a transcript message.
+// messageData is the payload of a transcript or finalize message.
 type messageData struct {
-	IsFinal   bool `json:"is_final"`
+	IsFinal bool `json:"is_final"`
+	// FromFinalize marks the final transcript answering a finalize.
+	FromFinalize bool `json:"from_finalize"`
+	// Finalized is set on a finalize acknowledgment when an utterance was open
+	// and its final transcript came before it.
+	Finalized bool `json:"finalized"`
 	Utterance struct {
 		Text     string `json:"text"`
 		Language string `json:"language"`
+		Words    []struct {
+			Word    string `json:"word"`
+			Speaker any    `json:"speaker"`
+		} `json:"words"`
 	} `json:"utterance"`
 }
 
-// messageError is the failure Gladia attaches to a message.
-type messageError struct {
-	Message string `json:"message"`
+// hasError reports whether Gladia attached an error to the message.
+func (m message) hasError() bool { return !isNull(m.Error) }
+
+// hasData reports whether the message carries a payload.
+func (m message) hasData() bool { return !isNull(m.Data) }
+
+// data is the message's payload, the zero value when it has none.
+func (m message) data() messageData {
+	var d messageData
+	if m.hasData() {
+		_ = json.Unmarshal(m.Data, &d)
+	}
+	return d
 }
 
-// errorMessage is the failure's message, or a stand-in when Gladia gave none.
+func isNull(raw json.RawMessage) bool {
+	return len(raw) == 0 || string(raw) == "null"
+}
+
+// errorMessage is the error text of the message, whose error, or else data,
+// is a string or an object with a message; a stand-in when Gladia gave none.
 func (m message) errorMessage() string {
-	if m.Error == nil || m.Error.Message == "" {
-		return "Unknown error"
+	raw := m.Error
+	if isNull(raw) || string(raw) == `""` || string(raw) == "false" || string(raw) == "{}" {
+		raw = m.Data
 	}
-	return m.Error.Message
+	if text := messageText(raw); text != "" {
+		return text
+	}
+	return "Unknown error"
+}
+
+// messageText reads a string, or the message of an object.
+func messageText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Message any `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && obj.Message != nil {
+		return fmt.Sprint(obj.Message)
+	}
+	return ""
 }
 
 // Send writes a chunk of PCM audio as a binary frame.
 func (s *stream) Send(audio []byte) error {
 	return s.conn.Write(s.ctx, websocket.MessageBinary, audio)
+}
+
+// SendKeepalive sends Gladia's keep_alive message in place of the silence,
+// implementing stt.KeepaliveSender.
+func (s *stream) SendKeepalive([]byte) error {
+	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"keep_alive"}`))
+}
+
+// Finalize asks Gladia to close the open utterance and send its final
+// transcript now, which is what the VAD reporting the user stopped speaking
+// calls for. It implements stt.Finalizer. Gladia answers with the final
+// transcript, marked from_finalize, and then a finalize acknowledgment; with no
+// utterance open only the acknowledgment comes, with finalized false.
+func (s *stream) Finalize() error {
+	if s.requestFinalize != nil {
+		s.requestFinalize()
+	}
+	return s.conn.Write(s.ctx, websocket.MessageText, []byte(`{"type":"finalize"}`))
 }
 
 // Recv reads the next transcript message and maps it to a result.
@@ -294,12 +431,16 @@ func (s *stream) Recv() ([]stt.Result, error) {
 			continue
 		}
 		if r, ok := s.result(m); ok {
-			if m.Type == msgTranscript {
-				var raw map[string]any
-				_ = json.Unmarshal(data, &raw)
-				r.Raw = raw
+			if m.Type != msgTranscript {
+				return []stt.Result{r}, nil
 			}
-			return []stt.Result{r}, nil
+			var raw map[string]any
+			_ = json.Unmarshal(data, &raw)
+			r.Raw = raw
+			if !r.Final {
+				return []stt.Result{r}, nil
+			}
+			return stt.TranscriptionRuns(s.speakerRuns(r.Text, m.data()), r), nil
 		}
 	}
 }
@@ -310,29 +451,29 @@ func (s *stream) Recv() ([]stt.Result, error) {
 // from here would compete with it.
 func (s *stream) result(m message) (stt.Result, bool) {
 	switch m.Type {
-	case msgAudioChunk:
-		// An acknowledged chunk needs nothing: the audio is not held for
-		// resending. One that was not is a chunk Gladia rejected.
-		if !m.Acknowledged {
-			s.reportProblem("Gladia rejected an audio chunk: " + m.errorMessage())
-		}
+	case msgAudioChunk, msgTranslation, msgError:
+		s.reportFailure(m)
 		return stt.Result{}, false
-	case msgTranslation:
-		// A failed translation carries an error and no payload. It is the
-		// translation that failed, not the session, so transcription carries on.
-		if m.Error != nil || m.Data == nil {
-			s.reportProblem("Gladia translation addon error: " + m.errorMessage())
-		}
-		return stt.Result{}, false
-	case msgTranscript:
-		if m.Data == nil || m.Data.Utterance.Text == "" {
+	case msgFinalize:
+		// A final transcript for the open utterance, marked from_finalize,
+		// already confirmed it. With nothing open there is no transcript, so
+		// the acknowledgment finalizes the transcripts already pushed.
+		if m.data().Finalized {
 			return stt.Result{}, false
 		}
+		return stt.Result{Final: true, FromFinalize: true, PushFinalized: true}, true
+	case msgTranscript:
+		d := m.data()
+		if !m.hasData() || d.Utterance.Text == "" {
+			return stt.Result{}, false
+		}
+		// Gladia's own endpointing closes an utterance without finalizing it;
+		// only the answer to a finalize does.
 		return stt.Result{
-			Text:      m.Data.Utterance.Text,
-			Final:     m.Data.IsFinal,
-			EndOfTurn: m.Data.IsFinal,
-			Language:  m.Data.Utterance.Language,
+			Text:         d.Utterance.Text,
+			Final:        d.IsFinal,
+			FromFinalize: d.IsFinal && d.FromFinalize,
+			Language:     d.Utterance.Language,
 		}, true
 	case msgSpeechStart:
 		if !s.vad {
@@ -346,6 +487,40 @@ func (s *stream) result(m message) (stt.Result, bool) {
 		return stt.Result{Speech: stt.SpeechStopped}, true
 	}
 	return stt.Result{}, false
+}
+
+// reportFailure reports the failure a message carries, if any. The session
+// survives each of them, so transcription carries on.
+func (s *stream) reportFailure(m message) {
+	switch m.Type {
+	case msgAudioChunk:
+		// An acknowledged chunk needs nothing: the audio is not held for
+		// resending. One that was not is a chunk Gladia rejected.
+		if !m.Acknowledged {
+			s.reportProblem("Gladia rejected an audio chunk: " + m.errorMessage())
+		}
+	case msgTranslation:
+		// A failed translation carries an error and no payload. It is the
+		// translation that failed, not the session.
+		if m.hasError() || !m.hasData() {
+			s.reportProblem("Gladia translation addon error: " + m.errorMessage())
+		}
+	case msgError:
+		s.reportProblem("Gladia error: " + m.errorMessage())
+	}
+}
+
+// speakerRuns splits a final transcript by speaker when the session labels
+// speakers, nil when it does not or the words cannot be matched to it.
+func (s *stream) speakerRuns(text string, d messageData) []stt.SpeakerRun {
+	if !s.diarize {
+		return nil
+	}
+	words := make([]stt.SpeakerWord, 0, len(d.Utterance.Words))
+	for _, w := range d.Utterance.Words {
+		words = append(words, stt.SpeakerWord{Text: strings.TrimSpace(w.Word), Speaker: w.Speaker})
+	}
+	return stt.SpeakerRuns(text, words)
 }
 
 // reportProblem reports a problem the session survives.

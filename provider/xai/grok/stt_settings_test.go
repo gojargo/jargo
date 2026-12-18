@@ -25,15 +25,15 @@ func TestSTTKeytermExpandsIntoOneParameterPerTerm(t *testing.T) {
 }
 
 func TestSTTNewOptionsReachTheSession(t *testing.T) {
-	filler, vad, timeout := true, 0.2, 1500
+	filler, format, vad, timeout := true, true, 0.2, 1500
 	c := newSTTConnector(STTConfig{
-		APIKey: "k", FillerWords: &filler, VADThreshold: &vad, SmartTurnTimeout: &timeout,
+		APIKey: "k", FillerWords: &filler, Format: &format, VADThreshold: &vad, SmartTurnTimeout: &timeout,
 	}.withDefaults())
 
 	q := parseQuery(t, c.endpoint(16000))
 
 	for key, want := range map[string]string{
-		"filler_words": "true", "vad_threshold": "0.2", "smart_turn_timeout": "1500",
+		"filler_words": "true", "format": "true", "vad_threshold": "0.2", "smart_turn_timeout": "1500",
 	} {
 		if got := q.Get(key); got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)

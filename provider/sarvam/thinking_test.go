@@ -57,7 +57,11 @@ func TestTheLowestReasoningSettingIsSentByDefault(t *testing.T) {
 	for _, c := range []struct{ model, effort string }{
 		{"gemma4", "none"},
 		{"deepseekv4.1-flash", "none"},
+		{"deepseekv4.1-flash-1017", "none"},
+		{"deepseekv4.1-flash-1017-interactive", "none"},
 		{"glm5.3", "low"},
+		{"glm5.3-flash", "low"},
+		{"qwen38-27b", "none"},
 	} {
 		t.Run(c.model, func(t *testing.T) {
 			logs := thinkingLogs(t)

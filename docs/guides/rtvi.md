@@ -61,10 +61,10 @@ speech it describes.
 ## The messages
 
 Every message is `{"label":"rtvi-ai","type":…,"id":…,"data":…}`. The processor
-speaks protocol version `2.4.0`.
+speaks protocol version `2.5.0`.
 
 The `client-ready` handshake settles which version the session speaks. A client
-of this generation is answered with `2.4.0`; one of the previous generation
+of this generation is answered with `2.5.0`; one of the previous generation
 (`1.x`) is answered with its own version, so it stays on the paths it
 understands. Any other version gets an `error-response` saying so, and the
 session goes ahead anyway: the client is better placed than the bot to decide
@@ -91,6 +91,12 @@ of its own, of type `expression_sound` (its text is the sound's name) or
 `expression_pause` (its text is the milliseconds). Sounds and pauses came with
 protocol 2.3.0, so an earlier client, which would take one for part of the
 bot's response, is not sent them.
+
+When the bot speaks with several voices (a TTS service that voices several
+speakers, such as two podcast hosts), each `bot-output` carries `speaker`:
+who says the text, by `label` (their name) and `number` (their place among
+the bot's voices, from 1). Every message about one segment carries the same
+speaker. It came with protocol 2.5.0, so an earlier client is not sent it.
 
 | Type | Meaning |
 |---|---|

@@ -16,8 +16,18 @@ type ThinkingConfig struct {
 	Type string `json:"type,omitempty"`
 }
 
+// SafetyCheckConfig is DeepSeek's safety check configuration.
+type SafetyCheckConfig struct {
+	// Level is the risk review level. "high" reviews the request's input and
+	// the model's output and returns a refusal marker, as ordinary assistant
+	// text, in place of an answer it considers risky. "low" is what DeepSeek
+	// applies when no safety check is sent. It is not restricted to those two
+	// so a level DeepSeek adds later stays usable.
+	Level string `json:"level,omitempty"`
+}
+
 // LLMConfig configures a DeepSeek LLM service: everything the OpenAI-compatible
-// endpoint takes, plus the thinking mode DeepSeek adds to it.
+// endpoint takes, plus the thinking mode and safety check DeepSeek adds to it.
 //
 // DeepSeek does not support some OpenAI parameters, so Seed,
 // MaxCompletionTokens and ServiceTier are not sent. Bound the reply with
@@ -30,6 +40,11 @@ type LLMConfig struct {
 	// &ThinkingConfig{Type: "enabled"} to turn it on, or &ThinkingConfig{} to
 	// leave the choice to DeepSeek's own default.
 	Thinking *ThinkingConfig
+	// SafetyCheck is the safety check configuration. Nil sends no safety
+	// check, and so asks for no risk review; set
+	// &SafetyCheckConfig{Level: "high"} to have DeepSeek review the request's
+	// input and the model's output.
+	SafetyCheck *SafetyCheckConfig
 }
 
 // Validate reports whether the configuration is usable.

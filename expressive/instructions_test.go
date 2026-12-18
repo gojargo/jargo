@@ -106,6 +106,13 @@ func TestOnlyTheControlsAServicePerformsAreTaught(t *testing.T) {
 	contains(t, fixedText, "[[pause 500]]")
 	contains(t, free, "^^word^^ stresses a word.")
 	lacks(t, free, "[[pause")
+	lacks(t, fixedText, "[[react:")
+}
+
+func TestReactionsAreTaughtToAServiceWhereAListenerCanReact(t *testing.T) {
+	instructions := expressive.ExpressionInstructions(&expressive.ExpressionCapabilities{Reactions: true}, nil, nil)
+
+	contains(t, instructions, "[[react: words]] has the person listening react out loud")
 }
 
 func TestAPolicyNarrowsAFixedListInItsOwnOrder(t *testing.T) {

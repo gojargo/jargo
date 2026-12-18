@@ -39,17 +39,20 @@ type HTTPTTSConfig struct {
 	APIKey string `validate:"required"`
 	// URL overrides the API base; empty uses "https://api.sarvam.ai".
 	URL string
-	// Model is the TTS model; empty uses "bulbul:v3". "bulbul:v4-flash" is also
-	// available. "bulbul:v2" is deprecated: Sarvam's API rejects it.
+	// Model is the TTS model; empty uses "bulbul:v4-flash", the model Sarvam
+	// recommends, or "bulbul:v3" when Voice is a bulbul:v3 voice. Use
+	// "bulbul:v3" for the extension languages bulbul:v4-flash does not serve.
+	// "bulbul:v2" is deprecated: Sarvam's API rejects it.
 	Model string `validate:"omitempty,oneof=bulbul:v2 bulbul:v3-beta bulbul:v3 bulbul:v4-flash"`
 	// Voice is the speaker id; empty uses the model's default speaker.
 	Voice string
 	// Language for synthesis; the zero value uses English (India). Mapped to
 	// Sarvam's regional code.
 	Language language.Language
-	// SampleRate is the PCM rate requested and emitted downstream (8000, 16000,
-	// 22050, 24000, and, for bulbul:v3, 32000, 44100, 48000); 0 uses the model
-	// default (24000 Hz, 22050 Hz for bulbul:v2).
+	// SampleRate is the PCM rate requested and emitted downstream: 8000, 16000,
+	// 22050, 24000, 32000, 44100 or 48000, on both bulbul:v3 and
+	// bulbul:v4-flash; 0 uses the model default (24000 Hz, 22050 Hz for
+	// bulbul:v2).
 	SampleRate int
 	// EnablePreprocessing toggles text preprocessing; nil defaults to off. Always
 	// forced on for every model but bulbul:v2.
@@ -90,10 +93,11 @@ type HTTPTTSService struct {
 // one request, answered with the whole of its audio. Prefer NewTTS on a call,
 // where the audio streams back over a connection held open for it.
 //
-// bulbul:v3, the default, takes a pace from 0.5 to 2.0, a pitch from -0.5 to
-// 0.5, a loudness from 0.1 to 2.5 and a temperature from 0.01 to 1.0.
-// bulbul:v4-flash takes the same four controls over the same ranges, and its
-// own catalog of speakers. Both always preprocess the text.
+// bulbul:v4-flash, the default, takes a pace from 0.5 to 2.0, a pitch from
+// -0.5 to 0.5, a loudness from 0.1 to 2.5 and a temperature from 0.01 to 1.0,
+// and its own catalog of speakers, shubh_en_narration_gentle by default.
+// bulbul:v3 takes the same four controls over the same ranges. Both always
+// preprocess the text.
 func NewHTTPTTS(cfg HTTPTTSConfig) *HTTPTTSService {
 	s := &HTTPTTSService{}
 	s.Base = buildHTTPTTS(cfg, tts.WithSelf(s))
@@ -113,7 +117,7 @@ func newHTTPTTS(cfg HTTPTTSConfig, opts ...tts.Option) (*tts.Base, *httpSynthesi
 		cfg.URL = defaultHTTPTTSURL
 	}
 	if cfg.Model == "" {
-		cfg.Model = defaultTTSModel
+		cfg.Model = defaultModelForVoice(cfg.Voice)
 	}
 	if cfg.Model == deprecatedTTSModel {
 		slog.Warn("sarvam tts: bulbul:v2 is deprecated, use bulbul:v3 instead")

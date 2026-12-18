@@ -8,7 +8,7 @@ import (
 
 const (
 	defaultBaseURL = "https://api.fish.audio"
-	defaultModel   = "s2.1-pro"
+	defaultModel   = "s3-pro"
 )
 
 // Config configures the Fish Audio TTS service.
@@ -18,7 +18,7 @@ type Config struct {
 	// BaseURL overrides the API base; empty uses the hosted API.
 	BaseURL string
 	// Model is the backend model, sent as the "model" request header; empty uses
-	// a current default.
+	// "s3-pro". Others include "s2.1-pro" and "drama-3".
 	Model string
 	// ReferenceID selects a voice model (a library or cloned voice). Recommended;
 	// empty uses the model's default voice.

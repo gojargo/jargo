@@ -288,6 +288,10 @@ func (t *Transport) Done() <-chan struct{} { return t.sess.done }
 // EventClientConnected, EventClientDisconnected and EventSessionTimeout.
 func (t *Transport) Events() *event.Registry { return t.inputTransport().Events() }
 
+// Serializer returns the serializer the transport encodes and decodes messages
+// with.
+func (t *Transport) Serializer() Serializer { return t.ser }
+
 // Session owns one WebSocket connection and serializes writes, which
 // coder/websocket requires.
 //

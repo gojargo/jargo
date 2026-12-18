@@ -136,6 +136,7 @@ var registry = struct {
 		typesafeClassifierFactory: TypesafeClassifier,
 		googleClassifierFactory:   GoogleClassifier,
 		zoomClassifierFactory:     ZoomClassifier,
+		nemotronClassifierFactory: NemotronClassifier,
 	},
 	stt: map[string]STTServiceBuilder{sttMoonshine: moonshineService, sttWhisper: nil},
 	tts: map[string]TTSServiceBuilder{ttsKokoro: kokoroService},
@@ -162,8 +163,9 @@ var (
 // `factory:` gives, replacing any registered before. The names the release
 // suite uses come registered, so its scenarios load unchanged:
 // "evals.judges.typesafe_classifier" is TypesafeClassifier,
-// "evals.judges.google_classifier" is GoogleClassifier and
-// "evals.judges.zoom_classifier" is ZoomClassifier.
+// "evals.judges.google_classifier" is GoogleClassifier,
+// "evals.judges.zoom_classifier" is ZoomClassifier and
+// "evals.judges.nemotron_classifier" is NemotronClassifier.
 func RegisterFactory(name string, f Factory) {
 	registry.Lock()
 	defer registry.Unlock()

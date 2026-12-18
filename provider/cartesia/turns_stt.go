@@ -1,6 +1,7 @@
 package cartesia
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,8 +33,9 @@ const (
 	// turnsDrainWindow is how long the server is given to flush the turns it was
 	// still holding once it has been told the session is closing.
 	turnsDrainWindow = 2 * time.Second
-	// turnsConnectionTimeout is how long to wait for the server's connected
-	// message after the handshake before treating the connection as failed.
+	// turnsConnectionTimeout is how long to wait, by default, for the server's
+	// connected message after the handshake before treating the connection as
+	// failed.
 	turnsConnectionTimeout = 10 * time.Second
 	// maxLanguageHints is the most distinct base codes Cartesia accepts as
 	// language hints.
@@ -160,6 +162,10 @@ type TurnsSTTConfig struct {
 	// OnTurnEnd is called with the final transcript for a completed turn. Same
 	// rules as OnTurnStart.
 	OnTurnEnd func(transcript string)
+	// ConnectionTimeout is how long to wait for the server's connected message after the
+	// handshake before treating the
+	// connection as failed; zero waits 10 seconds.
+	ConnectionTimeout time.Duration `validate:"omitempty,min=0"`
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -218,8 +224,8 @@ type turnsConnector struct {
 	// svc is the service this connector drives, for reporting the errors the
 	// server sends over the connection.
 	svc *stt.StreamService
-	// connectionTimeout bounds the wait for the server to confirm a session.
-	// Held here rather than read from the constant so a test can shorten it.
+	// connectionTimeout bounds the wait for the server to confirm a session:
+	// the configured ConnectionTimeout, or the default.
 	connectionTimeout time.Duration
 
 	// mu guards the session language hints are sent on.
@@ -260,7 +266,9 @@ var turnDetectionFields = []string{
 // newTurnsConnector builds the connector with its settings seeded, which is the
 // only way it should be built: the settings store is not optional.
 func newTurnsConnector(cfg TurnsSTTConfig) *turnsConnector {
-	return &turnsConnector{cfg: cfg, live: newTurnsSettings(cfg), connectionTimeout: turnsConnectionTimeout}
+	return &turnsConnector{
+		cfg: cfg, live: newTurnsSettings(cfg), connectionTimeout: cmp.Or(cfg.ConnectionTimeout, turnsConnectionTimeout),
+	}
 }
 
 // newTurnsSettings is the starting state, taken from what the service was built

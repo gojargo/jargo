@@ -196,6 +196,37 @@ func TestDirectFunctionInvokeCallsFunctionWithArgsAndFlowManager(t *testing.T) {
 	assertEqual(t, gotArgs, directInvokeArgs{Name: "Alice", Age: 30})
 }
 
+type directMode string
+
+const (
+	directModeHeat directMode = "heat"
+	directModeCool directMode = "cool"
+)
+
+func (directMode) Members() []any { return []any{directModeHeat, directModeCool} }
+
+type directModeArgs struct {
+	Mode directMode `json:"mode"`
+}
+
+func TestDirectFunctionInvokeTurnsEnumValuesIntoMembers(t *testing.T) {
+	var got directMode
+	w := wrapDirect(t, func(_ context.Context, _ *FlowManager, args directModeArgs) (string, *NodeConfig, error) {
+		got = args.Mode
+		return "", nil, nil
+	}, "")
+	fm, _ := newManager(t)
+	if _, _, err := w.Invoke(context.Background(), json.RawMessage(`{"mode": "cool"}`), fm); err != nil {
+		t.Fatal(err)
+	}
+	if got != directModeCool {
+		t.Errorf("mode = %q, want %q", got, directModeCool)
+	}
+	if _, _, err := w.Invoke(context.Background(), json.RawMessage(`{"mode": "warm"}`), fm); err == nil {
+		t.Error("Invoke took a value outside the enum")
+	}
+}
+
 func TestDirectFunctionCancelOnInterruptionDefaultsToFalse(t *testing.T) {
 	if wrapDirect(t, myDirectFunction, "").CancelOnInterruption {
 		t.Error("cancel on interruption should default to false")

@@ -109,6 +109,7 @@ func (b *Base) speakExpression(
 	f := frames.NewAggregatedTextFrame(formatter.ShownText(segments, src.TextType), src.TextType)
 	f.RawText = text
 	f.SetInterruptible(frames.Interruptible(src))
+	f.Speaker = src.Speaker
 	trimmed, _ := b.trimText(f.Text)
 	b.speakText(ctx, f, trimmed, contextID, segments, true)
 }
@@ -270,6 +271,9 @@ func (b *Base) expressionSoundFrames(
 			sound.SetPTS(pts)
 		}
 		sound.ContextID = contextID
+		if t, ok := at.(*frames.TTSTextFrame); ok {
+			sound.Speaker = t.Speaker
+		}
 		sound.WillBeSpoken = true
 		// The context records the sound's tag with the text around it.
 		sound.AppendToContext = false

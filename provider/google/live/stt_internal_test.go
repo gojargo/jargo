@@ -100,7 +100,7 @@ func TestSetupDefaultsToLanguageAuto(t *testing.T) {
 	t.Parallel()
 	setup := sttConnectorWith(STTConfig{}).setup()["setup"].(map[string]any) //nolint:forcetypeassert // built here
 	want := map[string]any{
-		"model":                   "models/gemini-3.5-transcribe-live",
+		"model":                   "models/gemini-transcribe-live-1",
 		"generationConfig":        map[string]any{"responseModalities": []string{"TEXT"}},
 		"inputAudioTranscription": map[string]any{"languageAuto": map[string]any{}},
 	}
@@ -142,6 +142,11 @@ func TestTranscriptionConfig(t *testing.T) {
 			map[string]any{"languageAuto": map[string]any{}, "adaptationPhrases": []string{"oatmilk"}},
 		},
 		{"mode", STTConfig{Mode: ModeSmart}, map[string]any{"languageAuto": map[string]any{}, "mode": "SMART"}},
+		{
+			"custom vocabulary",
+			STTConfig{CustomVocabulary: []string{"oatmilk"}},
+			map[string]any{"languageAuto": map[string]any{}, "customVocabulary": []string{"oatmilk"}},
+		},
 	} {
 		if got := sttConnectorWith(tt.cfg).transcriptionConfig(); !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("%s: config = %v, want %v", tt.name, got, tt.want)

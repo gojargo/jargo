@@ -25,7 +25,7 @@
 // /start, which defaults to "webrtc":
 //
 //	{
-//		"transport": "webrtc",  // webrtc, livekit, websocket, twilio, telnyx, plivo or exotel
+//		"transport": "webrtc",  // webrtc, livekit, websocket, twilio, telnyx, plivo, exotel or amazon_connect
 //		"enableDefaultIceServers": false,  // WebRTC only
 //		"body": {...}
 //	}
@@ -35,7 +35,9 @@
 //   - WebRTC: the browser client at /client, signaling at /api/offer.
 //   - LiveKit: mints room tokens and runs the bot as a participant.
 //   - Telephony: the webhook and the media WebSocket (/ws) for Twilio, Telnyx,
-//     Plivo and Exotel, the provider detected from its first messages.
+//     Plivo, Exotel and Amazon Connect (WebSocket only; set
+//     AMAZON_CONNECT_A2A_API_KEY), the provider detected from its first
+//     messages.
 //   - WebSocket: plain WebSocket clients at /ws-client.
 //   - WhatsApp: the calling webhook at /whatsapp, with --whatsapp.
 //

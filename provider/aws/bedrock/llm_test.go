@@ -375,7 +375,7 @@ func TestStreamRequest(t *testing.T) {
 	srv, seen := stub(t, streaming(t, messageStart(), messageStop("end_turn")))
 	svc := newStubbed(srv, Config{
 		Model: "us.anthropic.claude-sonnet-4-6", Temperature: new(0.2), StopSequences: []string{"END"},
-		Latency: "optimized", Effort: "low", EnablePromptCaching: true,
+		Latency: "optimized", Effort: "low", ServiceTier: "flex", EnablePromptCaching: true,
 		AdditionalModelRequestFields: map[string]any{"top_k": 5},
 	})
 	svc.SetSystemInstruction("Be brief.")
@@ -393,6 +393,9 @@ func TestStreamRequest(t *testing.T) {
 	}
 	if !reflect.DeepEqual(body["outputConfig"], map[string]any{"effort": "low"}) {
 		t.Errorf("outputConfig = %v", body["outputConfig"])
+	}
+	if !reflect.DeepEqual(body["serviceTier"], map[string]any{"type": "flex"}) {
+		t.Errorf("serviceTier = %v", body["serviceTier"])
 	}
 	if !reflect.DeepEqual(body["additionalModelRequestFields"], map[string]any{"top_k": float64(5)}) {
 		t.Errorf("additionalModelRequestFields = %v", body["additionalModelRequestFields"])

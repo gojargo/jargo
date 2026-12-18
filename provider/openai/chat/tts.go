@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -39,8 +38,8 @@ type TTSConfig struct {
 	// the speed setting.
 	Speed *float64
 	// SampleRate is the rate the audio is emitted at; 0 uses the pipeline's
-	// output rate. OpenAI's "pcm" format is 24 kHz only, so another rate may
-	// cause issues, and is warned about.
+	// output rate. OpenAI's "pcm" format is 24 kHz only, and is resampled to
+	// it.
 	SampleRate int
 	// Settings overrides the starting settings, field by field: a field it
 	// does not give keeps its value, and one given no value (settings.Cleared)
@@ -105,16 +104,13 @@ func NewCompatTTS(name, baseURL, defaultModel, defaultVoice string, cfg TTSConfi
 // newSynthesizer builds a synthesizer sending through client, its settings
 // taken from cfg.
 func newSynthesizer(cfg TTSConfig, client *http.Client) *synthesizer {
-	if cfg.SampleRate != 0 && cfg.SampleRate != ttsSampleRate {
-		slog.Warn(fmt.Sprintf("OpenAI TTS only supports %dHz sample rate. Current rate of %dHz may cause issues.",
-			ttsSampleRate, cfg.SampleRate))
-	}
 	return &synthesizer{OutputRate: tts.NewOutputRate(cfg.SampleRate), cfg: cfg, http: client, live: newTTSSettings(cfg)}
 }
 
 type synthesizer struct {
-	// OutputRate is the rate the audio is stamped with: the configured one, or
-	// the pipeline's.
+	// OutputRate is the rate the service runs at: the configured one, or the
+	// pipeline's. The audio comes at OpenAI's 24 kHz, and the base resamples
+	// it to that rate.
 	tts.OutputRate
 	cfg  TTSConfig
 	http *http.Client
@@ -124,17 +120,6 @@ type synthesizer struct {
 	live *TTSSettings
 }
 
-// SetSampleRate records the rate the service resolved, implementing
-// tts.SampleRateSetter. OpenAI's "pcm" format is 24 kHz only, so another rate
-// is warned about.
-func (s *synthesizer) SetSampleRate(rate int) {
-	s.OutputRate.SetSampleRate(rate)
-	if rate != ttsSampleRate {
-		slog.Warn(fmt.Sprintf("OpenAI TTS requires %dHz sample rate. Current rate of %dHz may cause issues.",
-			ttsSampleRate, rate))
-	}
-}
-
 // AwaitsIO reports that every request the synthesizer makes goes through an
 // awaiting client, so the service calls it on the session's loop,
 // implementing tts.IOAwaiter.
@@ -142,7 +127,9 @@ func (s *synthesizer) AwaitsIO() bool { return true }
 
 // Synthesize requests speech for text and streams the raw PCM downstream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	emit := ttsstream.PCMYielder(yield, s.Rate())
+	// The audio is always 24 kHz, and the base resamples it to the service's
+	// rate.
+	emit := ttsstream.PCMYielder(yield, ttsSampleRate)
 	payload := map[string]any{
 		"input":           text,
 		"response_format": "pcm",

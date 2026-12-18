@@ -48,8 +48,9 @@ func (b *Base) setupExpression(s processor.Setup) {
 	b.expression.policy = s.ExpressionPolicy
 }
 
-// handleExpressionMetadata teaches the expression a metadata frame announces,
-// with expressive conversation on. The frame travels on either way.
+// handleExpressionMetadata teaches the speakers a TTS service's metadata
+// announces, and the expression a metadata frame announces with expressive
+// conversation on. The frame travels on either way.
 func (b *Base) handleExpressionMetadata(f frames.Frame) {
 	switch f.(type) {
 	case *frames.TTSMetadataFrame, *frames.PerceptionMetadataFrame, *frames.ExpressionMetadataFrame:
@@ -57,8 +58,16 @@ func (b *Base) handleExpressionMetadata(f frames.Frame) {
 		return
 	}
 	b.systemMu.Lock()
+	// The speakers the TTS service voices are taught with or without
+	// expressive conversation.
+	if md, ok := f.(*frames.TTSMetadataFrame); ok {
+		b.ttsSpeakers = md.Speakers
+	}
 	if !b.expression.expressive {
 		b.systemMu.Unlock()
+		if _, ok := f.(*frames.TTSMetadataFrame); ok {
+			b.composeSystemInstruction()
+		}
 		return
 	}
 	var warning string

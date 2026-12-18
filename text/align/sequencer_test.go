@@ -1,6 +1,7 @@
 package align_test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -663,6 +664,22 @@ func TestProcessWordForcesComplete(t *testing.T) {
 // A context whose audio has ended closes out whatever of it went unspoken, for a
 // synthesizer that drops word timings, so the conversation still records the
 // text and whatever waited behind it is released.
+// The remaining text leaves out the service's markup.
+func TestForceCompleteRemainingTextLeavesOutTheServicesMarkup(t *testing.T) {
+	// Markup the service was sent is not spoken, so the rest of the text is
+	// emitted without it, and the context still gets the LLM's text.
+	seq := newSeq(t, false)
+	frame := spokenFrame("hello world")
+	frame.RawText = "hello [happy] world"
+	seq.RegisterSpoken(frame, "ctx1", "hello <[happy]>world <[laughter]>", true, true, false, "")
+	seq.ProcessWord("hello", 10, "ctx1", false) // "world" never arrives
+
+	got := wordFrames(seq.ForceComplete("ctx1", 50, true))
+	if len(got) != 1 || got[0].Text != "world" || got[0].RawText != "[happy] world" {
+		t.Fatalf("got %+v, want world, from [happy] world", got)
+	}
+}
+
 func TestForceComplete(t *testing.T) {
 	t.Run("what went unspoken is emitted", func(t *testing.T) {
 		seq := seqWithSpoken(t, "hello world", "ctx1", true)
@@ -809,6 +826,26 @@ func TestForceComplete(t *testing.T) {
 // A context that produced no audio said none of its text, so force-completing it
 // drops what was left rather than emitting it, and still releases what waited
 // behind it.
+// A slot whose text is only the service's markup is completed by the next
+// slot's word: nothing is shown for it, but its LLM text still reaches the
+// context.
+func TestASlotOfMarkupAloneLeavesOutTheMarkupAndKeepsItsLLMText(t *testing.T) {
+	seq := newSeq(t, false)
+	reaction := spokenFrame("")
+	reaction.RawText = "[[react: wow]]"
+	seq.RegisterSpoken(reaction, "ctx1", "<[[wow]]>", true, true, false, "")
+	seq.RegisterSpoken(spokenFrame("Yes."), "ctx1", "Yes.", true, true, false, "")
+
+	var got [][2]string
+	for _, f := range wordFrames(seq.ProcessWord("Yes.", 10, "ctx1", false)) {
+		got = append(got, [2]string{f.Text, f.RawText})
+	}
+	want := [][2]string{{"", "[[react: wow]]"}, {"Yes.", "Yes."}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("words = %q, want %q", got, want)
+	}
+}
+
 func TestForceCompleteWithoutAudio(t *testing.T) {
 	t.Run("without audio the remaining text is dropped", func(t *testing.T) {
 		seq := seqWithSpoken(t, "hello world", "ctx1", true)

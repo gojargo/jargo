@@ -46,8 +46,14 @@ const (
 //nolint:gochecknoglobals // sentinel error
 var errNoProject = errors.New("google stt: project ID not found in credentials")
 
+// errEncoding reports an encoding that is not a Google audio encoding name.
+//
+//nolint:gochecknoglobals // sentinel error
+var errEncoding = errors.New("google stt: unsupported audio encoding")
+
 // STTConfig configures the Google Cloud Speech-to-Text V2 streaming service.
-// It is sent 16-bit mono PCM at the pipeline's input rate, or at SampleRate.
+// It is sent mono audio in Encoding at the pipeline's input rate, or at
+// SampleRate.
 type STTConfig struct {
 	// Credentials authorize the requests. Required.
 	Credentials Credentials
@@ -61,6 +67,10 @@ type STTConfig struct {
 	Location string
 	// SampleRate is the input audio sample rate; 0 uses the transport's rate.
 	SampleRate int
+	// Encoding is the encoding of the input audio, as named by Google's
+	// ExplicitDecodingConfig.AudioEncoding (e.g. "MULAW", "ALAW"); empty uses
+	// "LINEAR16". The audio frames must already be in this encoding.
+	Encoding string
 
 	// Languages are the languages to recognize, the first being the primary
 	// one; empty recognizes US English.
@@ -111,10 +121,13 @@ type STTConfig struct {
 }
 
 // Validate reports whether the configuration is usable: there are credentials,
-// a project to address the recognizer by, and an adaptation and denoiser
-// config Google's API can represent.
+// a project to address the recognizer by, an audio encoding Google names, and
+// an adaptation and denoiser config Google's API can represent.
 func (c STTConfig) Validate() error {
 	if err := validate.Struct(c); err != nil {
+		return err
+	}
+	if _, err := c.audioEncoding(); err != nil {
 		return err
 	}
 	if err := c.Credentials.Validate(); err != nil {
@@ -134,6 +147,18 @@ func (c STTConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+// audioEncoding is the configured encoding as Google's enum value.
+func (c STTConfig) audioEncoding() (speechpb.ExplicitDecodingConfig_AudioEncoding, error) {
+	if c.Encoding == "" {
+		return speechpb.ExplicitDecodingConfig_LINEAR16, nil
+	}
+	value, ok := speechpb.ExplicitDecodingConfig_AudioEncoding_value[c.Encoding]
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", errEncoding, c.Encoding)
+	}
+	return speechpb.ExplicitDecodingConfig_AudioEncoding(value), nil
 }
 
 // projectID is the project the recognizer is addressed by: the configured one,
@@ -408,10 +433,14 @@ func (c *sttConnector) denoiserConfig() (*speechpb.DenoiserConfig, error) {
 // audio at sampleRate.
 func (c *sttConnector) streamingConfig(sampleRate int) (*speechpb.StreamingRecognitionConfig, error) {
 	model, _ := c.live.Model.Value()
+	encoding, err := c.cfg.audioEncoding()
+	if err != nil {
+		return nil, err
+	}
 	recognitionConfig := &speechpb.RecognitionConfig{
 		DecodingConfig: &speechpb.RecognitionConfig_ExplicitDecodingConfig{
 			ExplicitDecodingConfig: &speechpb.ExplicitDecodingConfig{
-				Encoding:          speechpb.ExplicitDecodingConfig_LINEAR16,
+				Encoding:          encoding,
 				SampleRateHertz:   int32(sampleRate), //nolint:gosec // G115: an audio sample rate
 				AudioChannelCount: 1,
 			},

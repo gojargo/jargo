@@ -36,6 +36,26 @@ func TestStripCompleteMarkupStripsEveryKindOfTag(t *testing.T) {
 	}
 }
 
+func TestStripCompleteMarkupStripsGradiumMarkup(t *testing.T) {
+	text := "<[happy]>So <**>what<**>? <[[oh·no]]> Yes."
+	if got, want := stripCompleteMarkup(text), "So what?  Yes."; got != want {
+		t.Errorf("stripCompleteMarkup(%q) = %q, want %q", text, got, want)
+	}
+}
+
+func TestStripCompleteMarkupStripsASingleWordTagOfAnyShape(t *testing.T) {
+	if got, want := stripCompleteMarkup("Wait <%pause%> now"), "Wait  now"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestStripCompleteMarkupKeepsABracketLedPhrase(t *testing.T) {
+	text := "x <[1] and y> z"
+	if got := stripCompleteMarkup(text); got != text {
+		t.Errorf("stripCompleteMarkup(%q) = %q, want it unchanged", text, got)
+	}
+}
+
 func TestSplitMarkupRunsTakesComparisonsAsContent(t *testing.T) {
 	for text, want := range map[string][]string{
 		"Is 3 < 5 and 7 > 2?": {"Is 3 < 5 and 7 > 2?"},

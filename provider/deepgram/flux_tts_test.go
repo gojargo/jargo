@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -47,6 +48,10 @@ type fluxTTSServerOptions struct {
 	rejectConfigure bool
 	// audioDelay is how long the endpoint takes to answer a Flush.
 	audioDelay time.Duration
+	// interruptAnswer is what the endpoint answers an Interrupt with,
+	// interruptAnswerDelay after it; nil answers nothing.
+	interruptAnswer      map[string]any
+	interruptAnswerDelay time.Duration
 }
 
 // fluxTTSServer is a fake Flux synthesis endpoint following the documented
@@ -134,6 +139,9 @@ func (f *fluxTTSServer) serve(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			send(map[string]any{"type": "SpeechStarted", "speech_id": "dg_sp_test"})
+		case msg["type"] == "Interrupt" && f.opts.interruptAnswer != nil:
+			time.Sleep(f.opts.interruptAnswerDelay)
+			send(f.opts.interruptAnswer)
 		case msg["type"] == "Configure" && f.opts.rejectConfigure:
 			send(map[string]any{
 				"type": "ConfigureFailure", "code": "SPEED_OUT_OF_RANGE", "field": "speed",
@@ -542,16 +550,35 @@ func TestFluxTTSSentenceModeAppendsTrailingSpace(t *testing.T) {
 
 // An interruption sends an Interrupt, with no other field, and keeps the
 // connection.
+// An Interrupt reports the audio played, leaving out the audio still queued,
+// without reconnecting.
 func TestFluxTTSInterruptionSendsInterruptAndKeepsConnection(t *testing.T) {
 	t.Parallel()
 	server, endpoint := newFluxTTSServer(t, fluxTTSServerOptions{})
 	_, s := connectedFluxSynth(t, fluxTTSTestConfig(endpoint))
+	clock := useFluxClock(s)
+	ctx := t.Context()
 
-	s.OnAudioContextInterrupted(t.Context(), "test-context")
+	pushFlux(ctx, s, fluxAudio("", 48000))
+	clock.set(10.25)
+	pushFlux(ctx, s, fluxAudio("", 48000))
+	clock.set(10.5)
+	s.OnAudioContextInterrupted(ctx, "first-context")
+	s.handleMessage(ctx, &fluxTTSMessage{Type: "SpeechInterrupted", AudioPlayedMs: 500.0}, nil)
+	s.OnAudioContextInterrupted(ctx, "silent-context")
+	s.handleMessage(ctx, &fluxTTSMessage{Type: "Warning", Code: "NO_ACTIVE_SPEECH"}, nil)
+	clock.set(11.0)
+	pushFlux(ctx, s, fluxAudio("", 48000))
+	clock.set(11.25)
+	s.OnAudioContextInterrupted(ctx, "next-context")
 
-	sent := server.awaitSent(t, 1)
-	if len(sent) != 1 || len(sent[0]) != 1 || sent[0]["type"] != "Interrupt" {
-		t.Errorf("sent %v, want a bare Interrupt", sent)
+	want := []map[string]any{
+		{"type": "Interrupt", "playback_offset": map[string]any{"type": "time_ms", "value": 500.0}},
+		{"type": "Interrupt"},
+		{"type": "Interrupt", "playback_offset": map[string]any{"type": "time_ms", "value": 750.0}},
+	}
+	if sent := server.awaitSent(t, 3); !reflect.DeepEqual(sent, want) {
+		t.Errorf("sent %v, want %v", sent, want)
 	}
 	if !s.Connected() || server.dialCount() != 1 {
 		t.Errorf("connected %v after %d dials, want the connection kept", s.Connected(), server.dialCount())

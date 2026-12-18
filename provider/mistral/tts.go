@@ -57,6 +57,18 @@ type TTSConfig struct {
 	// SampleRate is the rate the audio is emitted at; 0 uses the pipeline's
 	// output rate. Mistral speaks at 24 kHz, which is resampled to it.
 	SampleRate int
+	// Watermarking says whether Mistral marks the generated audio with an
+	// audio watermark; nil sends nothing, leaving it to Mistral.
+	Watermarking *bool
+}
+
+// TTSSettings is what can change while the pipeline runs: the model, voice and
+// language every TTS service has, plus Mistral's own.
+type TTSSettings struct {
+	settings.TTS
+	// Watermarking says whether Mistral marks the generated audio with an
+	// audio watermark. No value sends nothing.
+	Watermarking settings.Opt[bool] `settings:"watermarking"`
 }
 
 // Validate reports whether the configuration is usable.
@@ -87,24 +99,28 @@ func buildTTS(cfg TTSConfig, opts ...tts.Option) *tts.Base {
 // newTTSSynthesizer builds a synthesizer sending through client, its settings
 // taken from cfg.
 func newTTSSynthesizer(cfg TTSConfig, client *http.Client) *ttsSynthesizer {
-	live := &settings.TTS{}
+	live := &TTSSettings{}
 	live.Model = settings.Set(cfg.Model)
 	live.Voice = settings.Cleared[string]()
 	if cfg.Voice != "" {
 		live.Voice = settings.Set(cfg.Voice)
 	}
 	live.Language = settings.Cleared[string]()
+	live.Watermarking = settings.Cleared[bool]()
+	if cfg.Watermarking != nil {
+		live.Watermarking = settings.Set(*cfg.Watermarking)
+	}
 	return &ttsSynthesizer{cfg: cfg, http: client, live: live}
 }
 
 type ttsSynthesizer struct {
 	cfg  TTSConfig
 	http *http.Client
-	// live is the model, voice and language a caller may change while the
-	// pipeline runs, and what every request is built from. Updates and
+	// live is the model, voice, language and watermarking a caller may change
+	// while the pipeline runs, and what every request is built from. Updates and
 	// requests both run on the session's loop, so a request never sees an
 	// update half applied.
-	live *settings.TTS
+	live *TTSSettings
 }
 
 // Settings is the configuration a caller may change while the pipeline runs,
@@ -142,6 +158,9 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, _ string, yield func(
 	}
 	if voice := s.live.Voice.Or(""); voice != "" {
 		payload["voice_id"] = voice
+	}
+	if on, ok := s.live.Watermarking.Value(); ok {
+		payload["watermarking"] = on
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {

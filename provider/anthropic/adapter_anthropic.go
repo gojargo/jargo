@@ -525,7 +525,7 @@ func mergeSameRole(msgs []sdk.MessageParam) []sdk.MessageParam {
 // ends on an assistant message, which a model without assistant-prefill support
 // rejects.
 func ensureLastMessageIsUser(msgs []sdk.MessageParam) []sdk.MessageParam {
-	if n := len(msgs); n > 0 && msgs[n-1].Role == sdk.MessageParamRoleAssistant {
+	if len(msgs) > 0 && msgs[len(msgs)-1].Role == sdk.MessageParamRoleAssistant {
 		return append(msgs, sdk.NewUserMessage(sdk.NewTextBlock(noOpUserTurn)))
 	}
 	return msgs

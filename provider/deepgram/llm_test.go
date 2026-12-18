@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/providertest"
 	"github.com/gojargo/jargo/provider/deepgram"
@@ -110,6 +111,9 @@ func TestRequestMatchesWhatThinkAccepts(t *testing.T) {
 	}
 	if got := request.header.Get("Authorization"); got != "Token test-key" {
 		t.Errorf("Authorization = %q, want Token test-key", got)
+	}
+	if got := request.header.Get("User-Agent"); got != jargo.UserAgent() {
+		t.Errorf("User-Agent = %q, want %q", got, jargo.UserAgent())
 	}
 	want := []string{"messages", "model", "stream", "stream_options", "temperature"}
 	if got := keys(request.body); !slices.Equal(got, want) {

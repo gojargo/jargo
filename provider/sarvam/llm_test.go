@@ -237,7 +237,7 @@ func TestLLMConfigAcceptsEverySupportedModel(t *testing.T) {
 	t.Parallel()
 	for _, model := range []string{
 		"deepseekv4.1-flash", "deepseekv4.1-flash-1017", "deepseekv4.1-flash-1017-interactive",
-		"gemma4", "glm5.3", "glm5.3-flash", "sarvam-105b", "sarvam-105b-conversations",
+		"gemma4", "glm5.3", "glm5.3-flash", "qwen38-27b", "sarvam-105b", "sarvam-105b-conversations",
 	} {
 		t.Run(model, func(t *testing.T) {
 			cfg := sarvam.LLMConfig{APIKey: "k", Model: model}
@@ -444,11 +444,49 @@ func TestAnImageIsRefusedOnAModelThatCannotSee(t *testing.T) {
 	}
 }
 
-// TestAnImageIsAcceptedOnGemma4 checks the vision model is sent the image.
-func TestAnImageIsAcceptedOnGemma4(t *testing.T) {
+// TestAnImageIsAcceptedOnTheVisionModels checks the vision models are sent the
+// image.
+func TestAnImageIsAcceptedOnTheVisionModels(t *testing.T) {
 	t.Parallel()
-	if got := requestFor(t, withModel("gemma4"), withImage()).body["model"]; got != "gemma4" {
-		t.Errorf("model = %v, want the image sent to gemma4", got)
+	for _, model := range []string{"gemma4", "qwen38-27b"} {
+		t.Run(model, func(t *testing.T) {
+			if got := requestFor(t, withModel(model), withImage()).body["model"]; got != model {
+				t.Errorf("model = %v, want the image sent to %s", got, model)
+			}
+		})
+	}
+}
+
+// TestMaxCompletionTokensIsSentAsMaxTokens checks the bound Sarvam does not
+// document goes under the name it does, from the config or the Extra fields,
+// and that a max_tokens set alongside wins.
+func TestMaxCompletionTokensIsSentAsMaxTokens(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name          string
+		maxTokens     int
+		maxCompletion *int
+		extra         map[string]any
+		want          any
+	}{
+		{"configured", 0, new(64), nil, float64(64)},
+		{"from the extra fields", 0, nil, map[string]any{"max_completion_tokens": 48}, float64(48)},
+		{"max_tokens wins", 32, new(64), nil, float64(32)},
+		{"none", 0, nil, nil, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := withModel("sarvam-105b")
+			cfg.MaxTokens = c.maxTokens
+			cfg.MaxCompletionTokens = c.maxCompletion
+			cfg.Extra = c.extra
+			body := requestFor(t, cfg, hello()).body
+			if got := body["max_tokens"]; got != c.want {
+				t.Errorf("max_tokens = %v, want %v", got, c.want)
+			}
+			if _, ok := body["max_completion_tokens"]; ok {
+				t.Errorf("body carries max_completion_tokens: %v", body)
+			}
+		})
 	}
 }
 
@@ -569,6 +607,29 @@ func TestRunInferenceOverridesTheBoundInMaxTokens(t *testing.T) {
 	}
 	if _, ok := body["max_completion_tokens"]; ok {
 		t.Errorf("body carries max_completion_tokens: %v", body)
+	}
+}
+
+// TestRunInferenceSendsMaxCompletionTokensAsMaxTokens checks a one-shot
+// inference sends the configured max_completion_tokens as max_tokens, unless
+// the inference has a bound of its own.
+func TestRunInferenceSendsMaxCompletionTokensAsMaxTokens(t *testing.T) {
+	t.Parallel()
+	for override, want := range map[int]float64{0: 100, 23: 23} {
+		srv := newSarvamServer(t)
+		cfg := withModel("sarvam-105b")
+		cfg.MaxCompletionTokens = new(100)
+		opts := llm.InferenceOptions{MaxTokens: override}
+		if _, err := newService(srv, cfg).RunInference(t.Context(), hello(), opts); err != nil {
+			t.Fatalf("RunInference: %v", err)
+		}
+		body := srv.last(t).body
+		if body["max_tokens"] != want {
+			t.Errorf("override %d: max_tokens = %v, want %v", override, body["max_tokens"], want)
+		}
+		if _, ok := body["max_completion_tokens"]; ok {
+			t.Errorf("body carries max_completion_tokens: %v", body)
+		}
 	}
 }
 

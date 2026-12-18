@@ -27,7 +27,7 @@ const (
 	// MessageLabel tags every RTVI message.
 	MessageLabel = "rtvi-ai"
 	// ProtocolVersion is the RTVI protocol version this implementation speaks.
-	ProtocolVersion = "2.4.0"
+	ProtocolVersion = "2.5.0"
 	// LegacySupportedMajor is the older protocol generation still served. A
 	// client of that generation is deprecated but answered rather than turned
 	// away, and is told its own version back in the bot-ready rather than this
@@ -734,6 +734,11 @@ type BotOutputData struct {
 	// has none. Present in expressive conversation (alpha). Added in protocol
 	// 2.3.0.
 	Delivery []string `json:"delivery,omitzero"`
+	// Speaker is who says the text, when the bot speaks with several voices,
+	// such as two podcast hosts: their name, and their place among the bot's
+	// voices, numbered from 1. Every message about one segment carries the
+	// same speaker. Added in protocol 2.5.0.
+	Speaker *frames.TranscriptionSpeaker `json:"speaker,omitempty"`
 }
 
 // BotOutput builds a bot-output message. Whichever of OutputType and its

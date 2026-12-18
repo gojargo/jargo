@@ -69,6 +69,7 @@ func (ExpressionDelivery) universal() {}
 // The universal deliveries.
 const (
 	DeliveryAffectionate  ExpressionDelivery = "affectionate"
+	DeliveryAfraid        ExpressionDelivery = "afraid"
 	DeliveryAgitated      ExpressionDelivery = "agitated"
 	DeliveryAlarmed       ExpressionDelivery = "alarmed"
 	DeliveryAmazed        ExpressionDelivery = "amazed"
@@ -80,6 +81,7 @@ const (
 	DeliveryApologetic    ExpressionDelivery = "apologetic"
 	DeliveryAppalled      ExpressionDelivery = "appalled"
 	DeliveryAshamed       ExpressionDelivery = "ashamed"
+	DeliveryAssertive     ExpressionDelivery = "assertive"
 	DeliveryBored         ExpressionDelivery = "bored"
 	DeliveryCalm          ExpressionDelivery = "calm"
 	DeliveryCautious      ExpressionDelivery = "cautious"
@@ -129,6 +131,7 @@ const (
 	DeliveryInsecure      ExpressionDelivery = "insecure"
 	DeliveryIronic        ExpressionDelivery = "ironic"
 	DeliveryJealous       ExpressionDelivery = "jealous"
+	DeliveryLaughing      ExpressionDelivery = "laughing"
 	DeliveryLonely        ExpressionDelivery = "lonely"
 	DeliveryLoud          ExpressionDelivery = "loud"
 	DeliveryMad           ExpressionDelivery = "mad"
@@ -136,6 +139,7 @@ const (
 	DeliveryMischievous   ExpressionDelivery = "mischievous"
 	DeliveryMocking       ExpressionDelivery = "mocking"
 	DeliveryMoved         ExpressionDelivery = "moved"
+	DeliveryMumbling      ExpressionDelivery = "mumbling"
 	DeliveryMuttering     ExpressionDelivery = "muttering"
 	DeliveryMysterious    ExpressionDelivery = "mysterious"
 	DeliveryNervous       ExpressionDelivery = "nervous"
@@ -170,6 +174,7 @@ const (
 	DeliverySlow          ExpressionDelivery = "slow"
 	DeliverySoft          ExpressionDelivery = "soft"
 	DeliverySomber        ExpressionDelivery = "somber"
+	DeliverySoothing      ExpressionDelivery = "soothing"
 	DeliveryStern         ExpressionDelivery = "stern"
 	DeliverySurprised     ExpressionDelivery = "surprised"
 	DeliverySympathetic   ExpressionDelivery = "sympathetic"
@@ -251,9 +256,9 @@ const (
 // Deliveries is every universal delivery, in order.
 func Deliveries() []ExpressionDelivery {
 	return []ExpressionDelivery{
-		DeliveryAffectionate, DeliveryAgitated, DeliveryAlarmed, DeliveryAmazed, DeliveryAmused,
+		DeliveryAffectionate, DeliveryAfraid, DeliveryAgitated, DeliveryAlarmed, DeliveryAmazed, DeliveryAmused,
 		DeliveryAngry, DeliveryAnnoyed, DeliveryAnticipating, DeliveryAnxious, DeliveryApologetic,
-		DeliveryAppalled, DeliveryAshamed, DeliveryBored, DeliveryCalm, DeliveryCautious,
+		DeliveryAppalled, DeliveryAshamed, DeliveryAssertive, DeliveryBored, DeliveryCalm, DeliveryCautious,
 		DeliveryCompassionate, DeliveryConfident, DeliveryConfused, DeliveryContemplative,
 		DeliveryContemptuous, DeliveryContent, DeliveryCrying, DeliveryCurious, DeliveryCute,
 		DeliveryDeadpan, DeliveryDejected, DeliveryDelighted, DeliveryDepressed, DeliveryDesperate,
@@ -263,15 +268,15 @@ func Deliveries() []ExpressionDelivery {
 		DeliveryEnvious, DeliveryEuphoric, DeliveryExcited, DeliveryFast, DeliveryFearful,
 		DeliveryFlirtatious, DeliveryFrustrated, DeliveryGrateful, DeliveryGuilty, DeliveryHappy,
 		DeliveryHesitant, DeliveryHopeful, DeliveryHurt, DeliveryHysterical, DeliveryImpressed,
-		DeliveryIndifferent, DeliveryInsecure, DeliveryIronic, DeliveryJealous, DeliveryLonely,
+		DeliveryIndifferent, DeliveryInsecure, DeliveryIronic, DeliveryJealous, DeliveryLaughing, DeliveryLonely,
 		DeliveryLoud, DeliveryMad, DeliveryMelancholic, DeliveryMischievous, DeliveryMocking,
-		DeliveryMoved, DeliveryMuttering, DeliveryMysterious, DeliveryNervous, DeliveryNostalgic,
+		DeliveryMoved, DeliveryMumbling, DeliveryMuttering, DeliveryMysterious, DeliveryNervous, DeliveryNostalgic,
 		DeliveryOptimistic, DeliveryOutraged, DeliveryPanicked, DeliveryPeaceful, DeliveryPessimistic,
 		DeliveryPlayful, DeliveryProfessional, DeliveryProud, DeliveryQuestioning, DeliveryReassuring,
 		DeliveryRegretful, DeliveryRejected, DeliveryRelaxed, DeliveryRelieved, DeliveryResigned,
 		DeliverySad, DeliverySarcastic, DeliverySatisfied, DeliveryScared, DeliveryScreaming,
 		DeliverySerene, DeliverySerious, DeliverySheepish, DeliveryShouting, DeliverySincere,
-		DeliverySinging, DeliverySkeptical, DeliverySlow, DeliverySoft, DeliverySomber, DeliveryStern,
+		DeliverySinging, DeliverySkeptical, DeliverySlow, DeliverySoft, DeliverySomber, DeliverySoothing, DeliveryStern,
 		DeliverySurprised, DeliverySympathetic, DeliveryThoughtful, DeliveryThreatened, DeliveryTired,
 		DeliveryTriumphant, DeliveryTrusting, DeliveryUncertain, DeliveryUnhappy, DeliveryUpset,
 		DeliveryUrgent, DeliveryWarm, DeliveryWhispering, DeliveryWistful, DeliveryWorried,
@@ -404,6 +409,10 @@ type ExpressionCapabilities struct {
 	PauseRangeMS *[2]int
 	// Emphasis is whether the service can stress words marked ^^word^^.
 	Emphasis bool
+	// Reactions is whether another speaker can react with a few words while a
+	// line goes on, written [[react: oh no]], for a service that voices
+	// several speakers.
+	Reactions bool
 	// DeliveryScope is where in a response the service can change delivery.
 	// Empty is [DeliveryScopeAnywhere].
 	DeliveryScope DeliveryScope

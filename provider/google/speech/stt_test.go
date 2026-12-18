@@ -327,6 +327,31 @@ func connectedRecognitionConfig(t *testing.T, adaptation any, model string, deno
 	return config.GetConfig()
 }
 
+// TestConnectSendsTheConfiguredEncoding checks a call opens with the encoding
+// the service was built with.
+func TestConnectSendsTheConfiguredEncoding(t *testing.T) {
+	t.Parallel()
+	cfg := STTConfig{Model: defaultSTTModel, Encoding: "MULAW"}
+	c := &sttConnector{cfg: cfg, live: newSTTSettings(cfg)}
+	config, err := c.streamingConfig(8000)
+	if err != nil {
+		t.Fatalf("streamingConfig: %v", err)
+	}
+	if got := config.GetConfig().GetExplicitDecodingConfig().GetEncoding(); got != speechpb.ExplicitDecodingConfig_MULAW {
+		t.Errorf("encoding = %v, want MULAW", got)
+	}
+}
+
+// TestGoogleSTTRejectsAnUnknownEncoding checks an encoding Google does not name
+// is refused.
+func TestGoogleSTTRejectsAnUnknownEncoding(t *testing.T) {
+	t.Parallel()
+	err := STTConfig{ProjectID: "p", Credentials: testCredentials(), Encoding: "mulaw"}.Validate()
+	if !errors.Is(err, errEncoding) || !strings.Contains(err.Error(), `"mulaw"`) {
+		t.Errorf("Validate() = %v, want the encoding refused", err)
+	}
+}
+
 // Connecting sends the adaptation for a model that supports it.
 func TestGoogleConnectSendsAdaptationForSupportingModels(t *testing.T) {
 	t.Parallel()

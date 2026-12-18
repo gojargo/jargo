@@ -469,6 +469,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   carries `"strict": null` (`responses.Tool.Strict`). `frames.Tool` gains
   `DefaultParameters`, `Properties` and `Required`.
 
+- Word tracking for TTS services with word timestamps treats any single word
+  in angle brackets as markup, unless it starts with `<`, `=` or `>`, such
+  as Gradium's `<[happy]>`. Before, a word with no spaces counted only if it
+  started with a digit or `#`, as in `<500ms>` or `<#0.5#>`. Text like
+  `<@name>` or `<$5>` is now left out of the bot's transcript, while
+  comparisons like `3 < 5 and 7 > 2` are still kept. The service's markup is
+  also left out of the text a force-complete emits, and a unit that is only
+  markup still records its LLM text in the context.
+
+Gradium TTS sends the configured model (`TTSConfig.Model`, `"default"` when empty) in each request's setup, so a model change applies from the next request instead of being warned about.
+
+**Breaking:** Gradium TTS sends `JSONConfig` to the server as a JSON object rather than as a string, and `TTSConfig.Validate` rejects a `JSONConfig` that is not a JSON object.
+
+Deepgram Flux TTS: an interruption tells Flux how much audio has played, so Flux reports the words the user heard, and the interrupted assistant message in the conversation is corrected to those words. A turn Flux finished generating that is still playing is interrupted too, and a pipeline flush started after a barge-in waits (up to half a second) for that correction, so a typed message runs the LLM on what the user actually heard.
+
+**Breaking:** Gemini Live no longer sends a history configuration in its setup message, and `live.HistoryConfigGate` is gone along with the Vertex connector's `SupportsHistoryConfig`.
+
+Gemini Live defaults to `gemini-live-1`. A model id is read for its Gemini version only where the version sits (`gemini-4-live`, `models/gemini-3.8-live`, Vertex's `gemini-live-2.5-...`), and every model but the Gemini 2.x ones, an id carrying no version included, speaks the Live protocol of Gemini 3.x and newer.
+
+Gemini STT defaults to the `gemini-transcribe-live-1` model.
+
+Gemini: `gemini-2.5-flash` and `gemini-2.5-pro`, which Google now serves with Gemini 3.5 Flash-Lite and Gemini 3.8 Flash, are treated as those models: their default thinking is a level (`minimal` and `low`), a budget set on them is warned about, and a trailing model turn gets a user turn after it.
+
+Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as `max_tokens`, the only bound Sarvam documents, instead of dropping it; a `MaxTokens` set alongside wins. The fields Sarvam does not take are left off even when the Extra fields carry them.
+
+**Breaking:** Sarvam TTS (`NewTTS` and `NewHTTPTTS`) defaults to `bulbul:v4-flash`, the model Sarvam recommends, with its `shubh_en_narration_gentle` voice. A service given a `bulbul:v3` voice and no model stays on `bulbul:v3`, which `bulbul:v4-flash` refuses, and logs a warning naming the voice; the `bulbul:v3` voices include the new anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham and rupali.
+
+**Breaking:** `mistral.NewLLM` takes a `mistral.LLMConfig`, which embeds `chat.LLMConfig` and adds `PromptCacheKey`.
+
+Fish Audio TTS defaults to the `s3-pro` model, and S3 models take the bracket expression tags S2 models do.
+
+AssemblyAI TTS defaults to the Montgomery voice (`aai-montgomery`), and only in English or with no language set: in another language a service without a voice speaks the server's default voice for it.
+
+The Jev classifier asks `jev-1.16.0` by default.
+
+ElevenLabs realtime STT defaults to the `scribe_v3_live` model.
+
+Deepgram STT holds an idle session open through the STT base's keepalive: after 3 seconds without audio, checked every second, it sends Deepgram's KeepAlive message in place of silence, rather than a KeepAlive every 5 seconds whatever the traffic. A trailing slash on the base URL is dropped.
+
+**Breaking:** Gladia STT connects to Gladia Connect's EU address (`https://eu.api.gladia.io/v2/live`) with `solaria-3` by default. US accounts set `URL` to `https://us.api.gladia.io/v2/live`; Gladia Classic accounts set `https://api.gladia.io/v2/live` and `Model: "solaria-1"`. `Config.Region` is deprecated: with the default URL it picks that region's Connect address. A final transcript Gladia's own endpointing closed is no longer finalized; only the answer to a finalize is.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -892,6 +933,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   conversation when they seed a session, and render it for tracing with their
   own adapter.
 
+- The WhatsApp client compares the webhook's `hub.verify_token` in constant
+  time.
+
+Gradium TTS ends the audio context of a request the server reports an error for, instead of pushing a stray `TTSStoppedFrame` past it.
+
+OpenAI and xAI realtime: a message an `LLMMessagesAppendFrame` appends as the assistant goes in as `output_text`, which the API takes for an assistant message, and the API's report of that item no longer opens a model response.
+
+Gemini: a one-shot inference returns the whole answer, joining the text of every answer part of the first candidate, rather than its first part alone.
+
+Deepgram WebSocket TTS reports TTS usage metrics: each sentence's characters once it is sent, and a reply streamed token by token once, whole.
+
+OpenAI TTS (`chat.NewTTS` and the compatible services built on it) stamps its audio with the 24 kHz OpenAI always sends, so the base resamples it to the service's rate. In a pipeline at another rate the audio was labeled with that rate and played at the wrong speed; the warnings about a rate other than 24 kHz are gone.
+
+ElevenLabs TTS (HTTP, WebSocket and Text-to-Dialogue) stamps its audio with the rate ElevenLabs synthesized at. At a pipeline rate with no PCM output format, such as 12 kHz, ElevenLabs sends 24 kHz audio, which was labeled with the pipeline's rate and played at half speed; it is now resampled. The output format is settled once, when the service learns its rate.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client
@@ -1063,6 +1119,86 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bus.BridgeConfig`'s `Bus` and `WorkerName` are now optional. Without them,
   the bridge uses the bus and name of the worker running its pipeline, so it
   can be built before the worker is added to a runner.
+
+- `pipelinetest.WaitUntilFrame` holds back the frames `RunTest` sends after it
+  until a condition holds, so a test waiting for an asynchronous result does
+  not depend on how fast the machine is. `RunTest` fails the test when the
+  condition does not hold within the frame's timeout (5 s by default).
+
+- Direct functions tell the model which values a parameter accepts. A field's
+  `enum` tag lists them (`enum:"yes,no"`), and a field whose type is an
+  `llm.Enum` (a type listing its `Members`, such as a named string type and
+  its constants) takes its members' values. A call passing a value outside an
+  `llm.Enum` fails, and a value JSON cannot hold fails the wrapping, in flows
+  too.
+
+- Reactions in expressive conversation (alpha): `[[react: oh no]]` has a
+  listener react with those words while a line goes on, for a TTS service that
+  voices several speakers and declares `ExpressionCapabilities.Reactions`. Its
+  adapter writes them through the new optional `expressive.ReactionAdapter`
+  (`FormatReaction`), the LLM is taught them, and clients are not shown them
+  in the line. The formatter reads them as a `formatter.Reaction` segment.
+
+- The universal deliveries `afraid`, `assertive`, `laughing`, `mumbling`
+  and `soothing` (`expressive.DeliveryAfraid` and so on).
+
+TTS services that voice several speakers. A synthesizer implementing `tts.MultiSpeaker` names its speakers; the LLM is taught to open each speaker's lines with a tag (`<s0>` for the first, from `text.SpeakerInstructions`), the TTS base reads the tags out of the text it speaks and shows clients, carries the speaker on `AggregatedTextFrame`, `TTSTextFrame` and `AggregatedTextProgressFrame` (`Speaker`), and tells the provider with `Base.CurrentSpeaker`. `TTSMetadataFrame.Speakers` announces the speakers, again when a settings change alters them, and the assistant aggregator writes each tag back into the context where the speaker changes. Speakers need sentence text aggregation.
+
+RTVI protocol 2.5.0: `bot-output` carries `speaker` when the bot speaks with several voices, sent to clients of 2.5.0 or later. The 2.5.0 specification ships in `processor/rtvi/spec/2.5.0`.
+
+Gradium multi-speaker TTS: `gradium.NewMultiSpeakerTTS` voices several speakers (`Voices`, `SpeakerNames`) with Gradium's multi-stream model, one request per audio context, reporting each word with its speaker and another speaker's reaction as backchannel text. With expressive conversation on, `gradium.ExpressionAdapter` writes Gradium's emotions, sounds, emphasis, pauses and backchannels. An interrupted request is ended by reconnecting, since Gradium cannot cancel one.
+
+Gradium TTS model settings: `TTSConfig.Temp`, `PaddingBonus` and `RewriteRules`, also in `TTSSettings`, sent in each request's `json_config` over the same keys of `JSONConfig`, and a change applies from the next request.
+
+`tts.TextPreparer`, an optional interface for a synthesizer that shapes the text it is sent and tracked, after every transform and the expression markup.
+
+OpenRouter: `ProviderPreferences.TEE` routes only to TEE endpoints, where the request is encrypted to a key held inside the provider's enclave.
+
+Rime TTS speaks Dutch (`nld`, and `nl` on the WebSocket v1 API). The Rime STT documentation lists every language Rime transcribes.
+
+Soniox STT transcribes Icelandic, Sundanese and Uzbek.
+
+xAI STT: `STTConfig.Format` and `STTSettings.Format` have the server write spoken numbers, currency and units in their written form.
+
+OpenAI Responses: the healthcare configurations of gpt-6-astra, gpt-6.1-sol, gpt-6.2-astra and gpt-6.2-sol get the lowest reasoning effort of the model they pair with by default.
+
+Bedrock: `Config.ServiceTier` and `LLMSettings.ServiceTier` pick the service tier that serves a request (`reserved`, `priority`, `default` or `flex`), sent as Converse's `serviceTier`.
+
+Google STT: `STTConfig.Encoding` names the encoding of the input audio as Google's `ExplicitDecodingConfig.AudioEncoding` does (`MULAW`, `ALAW`, ...); empty keeps `LINEAR16`. `Validate` refuses a name Google does not have.
+
+DeepSeek: `LLMConfig.SafetyCheck` and `LLMSettings.SafetyCheck` ask DeepSeek for a risk review of the request and the answer (`&deepseek.SafetyCheckConfig{Level: "high"}`); none is sent by default.
+
+TTS: `tts.FramePushInterceptor` lets a synthesizer see a frame before the service pushes it, or hold it back, and `Base.AudioContextInterruptible` reports whether an interruption may discard a context's speech.
+
+Gemini STT: `STTConfig.CustomVocabulary` and `STTSettings.CustomVocabulary` bias recognition toward domain-specific terms.
+
+Sarvam LLM serves `qwen38-27b`, a vision and reasoning model, and sends the lowest reasoning setting by default to `qwen38-27b`, `glm5.3-flash` and both `deepseekv4.1-flash-1017` models too.
+
+Sarvam realtime STT keyterms change mid-call: `RealtimeSTTSettings.Keyterms` (setting `keyterms`) reaches a running session as a JSON array in a `config.update`, a cleared one as null, and a reconnect carries the current ones. `RealtimeSTTConfig.Keyterms` is now the starting value, and `UpdateConfig` accepts `keyterms`.
+
+Mistral LLM sends a prompt cache key, `prompt_cache_key`, so each turn of a conversation reuses the prompt cache the earlier ones filled: `LLMConfig.PromptCacheKey`, and the `prompt_cache_key` setting of the new `mistral.LLMSettings`.
+
+Mistral TTS takes a watermarking choice, sent as `watermarking` only when set: `TTSConfig.Watermarking`, and the `watermarking` setting of the new `mistral.TTSSettings`.
+
+Mistral STT takes context biasing, keyphrases that steer transcription toward expected names and terms: `STTConfig.ContextBias`, and the `context_bias` setting of `mistral.STTSettings`, sent in the session update. A model without context biasing (the default voxtral-mini-transcribe-realtime-2602) is not sent it, and a warning says so.
+
+AssemblyAI STT reports the `Error` message AssemblyAI sends before closing a session, as `AssemblyAI STT error [code]: message`, categorized by its code: 1008 as authentication, 3006 and 3007 as an invalid request, 3009 as a rate limit, and any other as unknown.
+
+AssemblyAI TTS speaks the 25 languages of assemblyai-tts-1-1 (Afrikaans to Vietnamese, with Mandarin and Cantonese named apart and Hong Kong Chinese read as Cantonese). In Japanese, Chinese and Cantonese, whether set or reported by Begin as the voice's own, the word frames keep the text's own spacing. A voice_not_paired refusal with no model set says which model to name.
+
+ElevenLabs realtime STT takes `CommitStrategyTurnPrediction`, which adds model-predicted commits to ElevenLabs' silence detection, with an `EndOfTurnThreshold` (0.7 to 0.95) that can also change mid-call. The detector tuning is sent in both server commit modes.
+
+`jargo.Version()` and `jargo.UserAgent()` name the library's version as the build records it. Deepgram STT, TTS and LLM requests send `jargo/<version>` as their User-Agent; the RTVI and Speechify version reports read the same function.
+
+Cartesia turns STT, Deepgram Flux STT and Sarvam realtime STT take a `ConnectionTimeout`: how long to wait for the server to confirm a new connection before treating it as failed (10 seconds when zero).
+
+Gladia STT speaks to Gladia Connect: `Profile`, `Diarization` (one transcript frame per speaker run, with `SpeakerFormat` applied locally) and `DiarizationConfig`, `AutoSpeechThreshold`, the `ReceiveCommittedText` and `ReceiveLifecycleEvents` message filters, a finalize sent when the user stops speaking (its from_finalize answer is the finalized transcript), Gladia's `error` messages reported, its session warnings logged, a keep_alive message on an idle session, and a 401 that says which address the key may belong to.
+
+`classifier/nemotron`: a classifier backed by NVIDIA Nemotron Decision, asking NVIDIA's API catalog (which needs a key) or a self-hosted llama-server, SGLang or vLLM endpoint (which does not). Eval suites can judge with it as `evals.judges.nemotron_classifier`.
+
+`transport/wsserver/amazonconnect`: a serializer for Amazon Connect's agent-to-agent (A2A) protocol, so a pipeline can take voice and chat contacts handed over by Amazon Connect, with the audio rates negotiated on the session, a tracing span per response and tool call, and finish and error messages. `wsserver.Codec` gains `SetAudioInSampleRate` and `SetAudioOutSampleRate` for a rate negotiated on the connection.
+
+- The runner serves Amazon Connect agent-to-agent sessions on `/ws`, with `-t amazon_connect` or detected from the `A2A-Extensions` header. It checks Connect's bearer token against `AMAZON_CONNECT_A2A_API_KEY`, answers INIT_SESSION, and sets up voice or chat from it. `CallData` gains the Connect fields and `IsDelegated`, `WebSocketRunnerArguments.Header` carries the upgrade headers (and the `traceparent`), and `wsserver.Transport.Serializer` returns the transport's serializer. New `transports-amazon-connect` example.
 
 ### Deprecated
 

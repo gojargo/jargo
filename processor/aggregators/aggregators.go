@@ -1436,6 +1436,9 @@ type AssistantAggregator struct {
 	// two kinds space themselves differently, so each piece carries the answer
 	// and the join respects it.
 	aggregation []text.Part
+	// aggregationSpeaker is the speaker of the text aggregated last, for a TTS
+	// service that voices several speakers.
+	aggregationSpeaker *frames.TranscriptionSpeaker
 	// turnStartedAt is when the open assistant turn began, and empty when no turn
 	// is open. A turn opens on the model's response starting, or, for an
 	// utterance the service speaks with no response around it, on the start of
@@ -1823,7 +1826,7 @@ func (a *AssistantAggregator) routeText(ctx context.Context, f frames.Frame) {
 		// Text the user said, not the bot: no part of the assistant's turn.
 		return
 	case *frames.TTSTextFrame:
-		a.handleText(&fr.TextFrame, fr.Original())
+		a.handleText(&fr.TextFrame, fr.Original(), fr.Speaker)
 		return
 	case frames.AnyAggregatedTextFrame:
 		agg := fr.AggregatedText()
@@ -1831,7 +1834,7 @@ func (a *AssistantAggregator) routeText(ctx context.Context, f frames.Frame) {
 		// A unit that is not spoken at all, a code block held back from the
 		// synthesizer, reaches the conversation as itself once the speech ahead of
 		// it has been said.
-		a.handleText(&agg.TextFrame, rawOrText(agg))
+		a.handleText(&agg.TextFrame, rawOrText(agg), agg.Speaker)
 		return
 	}
 	// Model text, or plain text put into the pipeline by something other than
@@ -1840,7 +1843,7 @@ func (a *AssistantAggregator) routeText(ctx context.Context, f frames.Frame) {
 	// context (AppendToContext == false); the spoken words arrive as
 	// TTSTextFrames instead.
 	if tf, ok := frames.AsTextFrame(f); ok {
-		a.handleText(tf, tf.Text)
+		a.handleText(tf, tf.Text, nil)
 	}
 }
 
@@ -1907,6 +1910,7 @@ func (a *AssistantAggregator) handleMarkerResponse(fr *frames.LLMMarkerResponseF
 	}
 	a.mu.Lock()
 	a.aggregation = nil
+	a.aggregationSpeaker = nil
 	a.mu.Unlock()
 }
 
@@ -2064,13 +2068,21 @@ func (a *AssistantAggregator) handleMessagesTransform(
 // the text arrives saying so, and the words the synthesizer actually spoke
 // arrive later saying the opposite, which is what makes an interruption leave
 // exactly the words that were heard.
-func (a *AssistantAggregator) handleText(fr *frames.TextFrame, original string) {
+//
+// speaker is who says the piece, for a TTS service that voices several
+// speakers. That service takes each speaker's tag out of the text it speaks; it
+// is written back where the speaker changes, so the LLM reads who said what.
+func (a *AssistantAggregator) handleText(fr *frames.TextFrame, original string, speaker *frames.TranscriptionSpeaker) {
 	// The text as the LLM wrote it, which a unit that is only tags has without
 	// any words to show. Spaces count, too.
 	if !fr.AppendToContext || original == "" {
 		return
 	}
 	a.mu.Lock()
+	if speaker != nil && (a.aggregationSpeaker == nil || *speaker != *a.aggregationSpeaker) {
+		original = text.SpeakerTag(text.SpeakerIndex(speaker)) + original
+		a.aggregationSpeaker = speaker
+	}
 	a.aggregation = append(a.aggregation,
 		text.Part{Text: original, IncludesInterPartSpaces: fr.IncludesInterFrameSpaces})
 	a.mu.Unlock()
@@ -2705,6 +2717,9 @@ func (a *AssistantAggregator) addAggregationToContext() string {
 	a.mu.Lock()
 	parts := a.aggregation
 	a.aggregation = nil
+	if len(parts) > 0 {
+		a.aggregationSpeaker = nil
+	}
 	taggedAfterLLM := a.taggedAfterLLM
 	a.mu.Unlock()
 
@@ -2909,6 +2924,7 @@ func (a *AssistantAggregator) handleAssistantTurnInterrupted(ctx context.Context
 func (a *AssistantAggregator) reset() {
 	a.mu.Lock()
 	a.aggregation = nil
+	a.aggregationSpeaker = nil
 	a.resetThought()
 	a.mu.Unlock()
 }

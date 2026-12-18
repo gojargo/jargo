@@ -60,6 +60,11 @@ type Config struct {
 	// outputConfig.effort. Only reasoning models accept it, and a model that
 	// does not support it refuses the request.
 	Effort string
+	// ServiceTier is which service tier serves the request: "reserved",
+	// "priority", "default" or "flex". It is sent as Converse's
+	// serviceTier.type; a model that does not offer the tier refuses the
+	// request, and empty serves it on the standard tier.
+	ServiceTier string
 	// EnablePromptCaching puts cache points after the system prompt and the
 	// tools, which can cut the time to first token substantially on a
 	// multi-turn conversation, on the models that cache.

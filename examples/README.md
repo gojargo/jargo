@@ -454,6 +454,7 @@ seconds after the client connects, with the frame that service takes.
 
 | Example | What it shows | Keys |
 | --- | --- | --- |
+| [`transports-amazon-connect`](transports/transports-amazon-connect) | An external AI agent for Amazon Connect contacts, on voice and chat, that can hand the conversation back. | Amazon Connect, Deepgram |
 | [`transports-livekit`](transports/transports-livekit) | A voice agent that joins a LiveKit room on its own and takes text chat as speech. | LiveKit, Deepgram, OpenAI, Cartesia |
 | [`transports-small-webrtc`](transports/transports-small-webrtc) | A voice agent that builds its WebRTC transport itself, from the runner's connection. | Deepgram, OpenAI, Cartesia |
 

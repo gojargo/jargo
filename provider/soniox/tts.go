@@ -755,7 +755,7 @@ func (s *ttsSynthesizer) toWordTimes(streamID string, t *ttsTimings) []align.Wor
 // sonioxTTSLanguages are the languages Soniox speaks, each under the code it
 // takes for it. A regional variant resolves through its base language.
 //
-//nolint:gochecknoglobals // read-only lookup table
+//nolint:gochecknoglobals,dupl // read-only lookup table
 var sonioxTTSLanguages = map[language.Language]string{
 	language.Afrikaans:       "af",
 	language.Arabic:          "ar",

@@ -148,10 +148,20 @@ func TestSTTLanguageIsNamedTheElevenLabsWay(t *testing.T) {
 // The keyterms, the detector tuning and the secondary languages reach the
 // session as query parameters.
 func TestRealtimeWebsocketURLIncludesKeytermsAndSecondaryLanguages(t *testing.T) {
+	for strategy, model := range map[CommitStrategy]string{
+		CommitStrategyVAD:            "scribe_v2_realtime",
+		CommitStrategyTurnPrediction: "scribe_v3_live",
+	} {
+		testRealtimeWebsocketURLIncludesKeyterms(t, strategy, model)
+	}
+}
+
+func testRealtimeWebsocketURLIncludesKeyterms(t *testing.T, strategy CommitStrategy, model string) {
+	t.Helper()
 	threshold := 0.7
 	c := newRealtimeSTTConnector(RealtimeSTTConfig{
-		APIKey: "k", Host: "wss://example.test", Model: defaultRealtimeSTTModel,
-		CommitStrategy:     CommitStrategyVAD,
+		APIKey: "k", Host: "wss://example.test", Model: model,
+		CommitStrategy:     strategy,
 		IncludeTimestamps:  true,
 		Language:           language.English,
 		Keyterms:           []string{"jargo", "Scribe V2"},
@@ -169,12 +179,12 @@ func TestRealtimeWebsocketURLIncludesKeytermsAndSecondaryLanguages(t *testing.T)
 	q := u.Query()
 
 	for key, want := range map[string][]string{
-		"model_id": {"scribe_v2_realtime"}, "language_code": {"eng"}, "audio_format": {"pcm_16000"},
-		"commit_strategy": {"vad"}, "include_timestamps": {"true"},
+		"model_id": {model}, "language_code": {"eng"}, "audio_format": {"pcm_16000"},
+		"commit_strategy": {string(strategy)}, "include_timestamps": {"true"},
 		"vad_threshold": {"0.7"}, "keyterms": {"jargo", "Scribe V2"}, "secondary_languages": {"spa", "fra"},
 	} {
 		if got := q[key]; !slices.Equal(got, want) {
-			t.Errorf("%s = %v, want %v", key, got, want)
+			t.Errorf("%s: %s = %v, want %v", strategy, key, got, want)
 		}
 	}
 }
