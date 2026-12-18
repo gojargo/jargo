@@ -82,8 +82,10 @@ func (s *STTService) Cleanup(ctx context.Context) error {
 
 // sonioxSTTLanguages are the languages Soniox transcribes, each under the code
 // it takes for it. A regional variant resolves through its base language.
+// Soniox lists them apart from the languages it speaks, which happen to be
+// the same today.
 //
-//nolint:gochecknoglobals // read-only lookup table
+//nolint:gochecknoglobals,dupl // read-only lookup table
 var sonioxSTTLanguages = map[language.Language]string{
 	language.Afrikaans:       "af",
 	language.Arabic:          "ar",
@@ -112,6 +114,7 @@ var sonioxSTTLanguages = map[language.Language]string{
 	language.Croatian:        "hr",
 	language.Hungarian:       "hu",
 	language.Indonesian:      "id",
+	language.Icelandic:       "is",
 	language.Italian:         "it",
 	language.Japanese:        "ja",
 	language.Kazakh:          "kk",
@@ -135,6 +138,7 @@ var sonioxSTTLanguages = map[language.Language]string{
 	language.Slovenian:       "sl",
 	language.Albanian:        "sq",
 	language.Serbian:         "sr",
+	language.Sundanese:       "su",
 	language.Swedish:         "sv",
 	language.Swahili:         "sw",
 	language.Tamil:           "ta",
@@ -144,6 +148,7 @@ var sonioxSTTLanguages = map[language.Language]string{
 	language.Turkish:         "tr",
 	language.Ukrainian:       "uk",
 	language.Urdu:            "ur",
+	language.Uzbek:           "uz",
 	language.Vietnamese:      "vi",
 	language.Chinese:         "zh",
 }

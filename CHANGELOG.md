@@ -1118,6 +1118,8 @@ OpenRouter: `ProviderPreferences.TEE` routes only to TEE endpoints, where the re
 
 Rime TTS speaks Dutch (`nld`, and `nl` on the WebSocket v1 API). The Rime STT documentation lists every language Rime transcribes.
 
+Soniox STT transcribes Icelandic, Sundanese and Uzbek.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
