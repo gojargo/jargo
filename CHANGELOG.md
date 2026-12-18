@@ -934,6 +934,8 @@ Gemini: a one-shot inference returns the whole answer, joining the text of every
 
 Deepgram WebSocket TTS reports TTS usage metrics: each sentence's characters once it is sent, and a reply streamed token by token once, whole.
 
+OpenAI TTS (`chat.NewTTS` and the compatible services built on it) stamps its audio with the 24 kHz OpenAI always sends, so the base resamples it to the service's rate. In a pipeline at another rate the audio was labeled with that rate and played at the wrong speed; the warnings about a rate other than 24 kHz are gone.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client

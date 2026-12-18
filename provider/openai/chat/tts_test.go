@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -74,9 +75,8 @@ func TestTTSConfigValidate(t *testing.T) {
 }
 
 // TestSynthesizerSampleRate checks the service follows the pipeline's rate
-// unless configured with one, and that a rate other than the 24 kHz OpenAI's
-// "pcm" format is fixed at is warned about, when configured and when the
-// service resolves it.
+// unless configured with one, and that a rate other than OpenAI's 24 kHz is
+// not warned about, since the audio is resampled to it.
 func TestSynthesizerSampleRate(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()
@@ -87,18 +87,13 @@ func TestSynthesizerSampleRate(t *testing.T) {
 	if got := s.SampleRate(); got != 0 {
 		t.Errorf("SampleRate() = %d, want 0 for the pipeline's rate", got)
 	}
-	s.SetSampleRate(ttsSampleRate)
-	if logs.Len() != 0 {
-		t.Errorf("warned %q at 24 kHz", logs.String())
-	}
 	s.SetSampleRate(16000)
-	if !strings.Contains(logs.String(), "OpenAI TTS requires 24000Hz sample rate. Current rate of 16000Hz") {
-		t.Errorf("warned %q, want the resolved 16 kHz named", logs.String())
+	if got := s.Rate(); got != 16000 {
+		t.Errorf("Rate() = %d, want the resolved 16000", got)
 	}
-	logs.Reset()
 	newSynthesizer(TTSConfig{APIKey: "k", SampleRate: 16000}, nil)
-	if !strings.Contains(logs.String(), "OpenAI TTS only supports 24000Hz sample rate. Current rate of 16000Hz") {
-		t.Errorf("warned %q, want the configured 16 kHz named", logs.String())
+	if strings.Contains(logs.String(), "sample rate") {
+		t.Errorf("warned %q, want no sample rate warning", logs.String())
 	}
 }
 
@@ -135,13 +130,75 @@ func TestRunTTSRequestShape(t *testing.T) {
 	}
 }
 
-// TestAudioIsStampedWithTheServiceRate checks the audio is stamped with the
-// rate the service runs at, which OpenAI's 24 kHz is not resampled to.
-func TestAudioIsStampedWithTheServiceRate(t *testing.T) {
+// TestAudioIsStampedAtOpenAIsRate checks the audio is stamped with the 24 kHz
+// OpenAI speaks at, whatever rate the service runs at, for the base to
+// resample it.
+func TestAudioIsStampedAtOpenAIsRate(t *testing.T) {
 	t.Parallel()
 	srv, _, _ := newTTSServer(t, bytes.Repeat([]byte{0x11, 0x22}, 64))
-	if _, rate := speak(t, srv, TTSConfig{APIKey: "test-key", SampleRate: 16000}, "hi"); rate != 16000 {
-		t.Errorf("frame sample rate = %d, want the service's 16000", rate)
+	if _, rate := speak(t, srv, TTSConfig{APIKey: "test-key", SampleRate: 16000}, "hi"); rate != ttsSampleRate {
+		t.Errorf("frame sample rate = %d, want OpenAI's %d", rate, ttsSampleRate)
+	}
+}
+
+// TestAudioIsResampledToAPipelineRateOtherThan24kHz checks OpenAI's 24 kHz PCM
+// is resampled in a 16 kHz pipeline, not labeled 16 kHz and played slow.
+func TestAudioIsResampledToAPipelineRateOtherThan24kHz(t *testing.T) {
+	t.Parallel()
+	// 0.1s of 24 kHz audio.
+	srv, _, _ := newTTSServer(t, bytes.Repeat([]byte{0x00, 0x00}, 2400))
+	svc := NewTTS(TTSConfig{APIKey: "k", BaseURL: srv.URL})
+
+	var (
+		mu      sync.Mutex
+		audio   []*frames.TTSAudioRawFrame
+		stopped = make(chan struct{}, 1)
+	)
+	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
+		ReachedDownstreamFilter: pipeline.AnyFrame,
+		Params:                  pipeline.Params{AudioOutSampleRate: 16000},
+	})
+	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
+		switch fr := f.(type) {
+		case *frames.TTSAudioRawFrame:
+			mu.Lock()
+			audio = append(audio, fr)
+			mu.Unlock()
+		case *frames.TTSStoppedFrame:
+			select {
+			case stopped <- struct{}{}:
+			default:
+			}
+		}
+	})
+	runDone := make(chan error, 1)
+	go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+
+	task.QueueFrame(frames.NewTTSSpeakFrame("Hello there."))
+	select {
+	case <-stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the synthesis never ended")
+	}
+	task.StopWhenDone()
+	<-runDone
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(audio) == 0 {
+		t.Fatal("no TTS audio reached the pipeline")
+	}
+	total := 0
+	for _, f := range audio {
+		if f.SampleRate != 16000 {
+			t.Errorf("frame sample rate = %d, want the pipeline's 16000", f.SampleRate)
+		}
+		total += len(f.Audio)
+	}
+	// 0.1s at 16 kHz is 3200 bytes (plus the resampler's tail); unresampled
+	// 24 kHz audio would be 4800.
+	if total < 2880 || total > 3520 {
+		t.Errorf("audio = %d bytes, want about 3200", total)
 	}
 }
 
