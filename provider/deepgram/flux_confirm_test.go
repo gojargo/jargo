@@ -74,9 +74,8 @@ func (f *confirmingFlux) counts() (handshakes int, audio []int) {
 func runFlux(t *testing.T, endpoint string, wait, d time.Duration) *stt.StreamService {
 	t.Helper()
 	c := newFluxConnector(FluxConfig{
-		APIKey: "k", ListenURL: endpoint, Model: defaultFluxModel,
+		APIKey: "k", ListenURL: endpoint, Model: defaultFluxModel, ConnectionTimeout: wait,
 	})
-	c.connectionTimeout = wait
 	svc := stt.NewStream("DeepgramFluxSTT", c, 16000)
 	c.svc = svc
 

@@ -474,8 +474,9 @@ func TestFluxUnrecognizedErrorCodeFallsBack(t *testing.T) {
 func TestFluxConnectionWaitTimesOutInsteadOfHanging(t *testing.T) {
 	t.Parallel()
 	srv := newFluxFakeServer(t, false)
-	c := newFluxConnector(FluxConfig{APIKey: "k", ListenURL: wsURL(srv.URL), Model: defaultFluxModel})
-	c.connectionTimeout = 50 * time.Millisecond
+	c := newFluxConnector(FluxConfig{
+		APIKey: "k", ListenURL: wsURL(srv.URL), Model: defaultFluxModel, ConnectionTimeout: 50 * time.Millisecond,
+	})
 
 	stream, err := c.Connect(t.Context(), 16000)
 	if err != nil {

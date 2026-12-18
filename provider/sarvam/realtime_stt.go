@@ -1,6 +1,7 @@
 package sarvam
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -36,7 +37,7 @@ const (
 	// defaultRealtimeModel follows Sarvam's current default. The endpoint takes
 	// it without the -realtime suffix its predecessor carries.
 	defaultRealtimeModel = "saaras:v4"
-	// realtimeConnectionTimeout is how long to wait for the server's
+	// realtimeConnectionTimeout is how long to wait, by default, for the server's
 	// session.begin after the handshake before treating the connection as
 	// failed.
 	realtimeConnectionTimeout = 10 * time.Second
@@ -216,6 +217,10 @@ type RealtimeSTTConfig struct {
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.SarvamRealtimeTTFSP99.
 	TTFSP99 *time.Duration
+	// ConnectionTimeout is how long to wait for the server's session.begin after the
+	// handshake before treating the
+	// connection as failed; zero waits 10 seconds.
+	ConnectionTimeout time.Duration `validate:"omitempty,min=0"`
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -303,7 +308,7 @@ func newRealtimeConnector(cfg RealtimeSTTConfig) *realtimeConnector {
 	if cfg.Model == "" {
 		cfg.Model = defaultRealtimeModel
 	}
-	c := &realtimeConnector{cfg: cfg, connectionTimeout: realtimeConnectionTimeout}
+	c := &realtimeConnector{cfg: cfg, connectionTimeout: cmp.Or(cfg.ConnectionTimeout, realtimeConnectionTimeout)}
 	c.live = c.newSettings()
 	return c
 }
@@ -374,8 +379,8 @@ type realtimeConnector struct {
 	// svc is the service this connector drives, for reporting what the server
 	// sends over the connection.
 	svc *stt.StreamService
-	// connectionTimeout bounds the wait for session.begin. Held here so a test
-	// can shorten it.
+	// connectionTimeout bounds the wait for session.begin: the configured
+	// ConnectionTimeout, or the default.
 	connectionTimeout time.Duration
 
 	// mu guards the session and the manual turn below.

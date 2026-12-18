@@ -93,9 +93,8 @@ func runTurns(t *testing.T, endpoint string, wait, d time.Duration) (*stt.Stream
 	t.Helper()
 	c := newTurnsConnector(TurnsSTTConfig{
 		APIKey: "k", URL: "ws" + strings.TrimPrefix(endpoint, "http"), Version: defaultVersion,
-		Model: defaultTurnsModel,
+		Model: defaultTurnsModel, ConnectionTimeout: wait,
 	})
-	c.connectionTimeout = wait
 	svc := stt.NewStream("CartesiaTurnsSTT", c, 16000)
 	c.svc = svc
 

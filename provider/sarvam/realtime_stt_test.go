@@ -835,8 +835,7 @@ func TestRealtimeStoppingMidUtterancePushesNoPartial(t *testing.T) {
 func TestRealtimeUnconfirmedConnectionIsRetried(t *testing.T) {
 	t.Parallel()
 	f := &fakeRealtime{unconfirmed: 1}
-	svc := rtService(f.start(t), nil)
-	svc.c.connectionTimeout = 100 * time.Millisecond
+	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.ConnectionTimeout = 100 * time.Millisecond })
 	rtRun(t, svc.StreamService, 8000, 600*time.Millisecond)
 	handshakes, audio := f.counts()
 	if handshakes != 2 || len(audio) < 2 || audio[1] == 0 {
@@ -852,8 +851,7 @@ func TestRealtimeUnconfirmedConnectionIsRetried(t *testing.T) {
 func TestRealtimeConnectionsThatNeverConfirmAreGivenUp(t *testing.T) {
 	t.Parallel()
 	f := &fakeRealtime{unconfirmed: -1}
-	svc := rtService(f.start(t), nil)
-	svc.c.connectionTimeout = 100 * time.Millisecond
+	svc := rtService(f.start(t), func(c *RealtimeSTTConfig) { c.ConnectionTimeout = 100 * time.Millisecond })
 	rtRun(t, svc.StreamService, 8000, time.Second)
 	if handshakes, _ := f.counts(); handshakes != 3 {
 		t.Errorf("handshakes = %d, want 3", handshakes)

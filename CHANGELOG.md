@@ -1186,6 +1186,8 @@ ElevenLabs realtime STT takes `CommitStrategyTurnPrediction`, which adds model-p
 
 `jargo.Version()` and `jargo.UserAgent()` name the library's version as the build records it. Deepgram STT, TTS and LLM requests send `jargo/<version>` as their User-Agent; the RTVI and Speechify version reports read the same function.
 
+Cartesia turns STT, Deepgram Flux STT and Sarvam realtime STT take a `ConnectionTimeout`: how long to wait for the server to confirm a new connection before treating it as failed (10 seconds when zero).
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

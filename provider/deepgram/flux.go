@@ -1,6 +1,7 @@
 package deepgram
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -322,6 +323,9 @@ type FluxConfig struct {
 	// ExtraQuery sets arbitrary additional query parameters; values override any
 	// param of the same name set from other fields.
 	ExtraQuery map[string]string
+	// ConnectionTimeout is how long to wait for Flux to confirm a new connection before treating the
+	// connection as failed; zero waits 10 seconds.
+	ConnectionTimeout time.Duration `validate:"omitempty,min=0"`
 	// Websocket configures the connection: whether and how it reconnects, and
 	// how long it waits on a peer that has stopped answering.
 	Websocket wsservice.Options
@@ -419,7 +423,7 @@ func newFluxConnector(cfg FluxConfig) *fluxConnector {
 	return &fluxConnector{
 		cfg:                cfg,
 		live:               newFluxSettings(cfg),
-		connectionTimeout:  fluxConnectionTimeout,
+		connectionTimeout:  cmp.Or(cfg.ConnectionTimeout, fluxConnectionTimeout),
 		closeStreamTimeout: wsutil.DefaultCloseTimeout,
 	}
 }
@@ -433,11 +437,11 @@ type fluxConnector struct {
 	// svc is the service this connector drives, for reporting a problem the
 	// session survives.
 	svc *stt.StreamService
-	// connectionTimeout bounds the wait for Flux to confirm a session. Held here
-	// rather than read from the constant so a test can shorten it.
+	// connectionTimeout bounds the wait for Flux to confirm a session: the
+	// configured ConnectionTimeout, or the default.
 	connectionTimeout time.Duration
-	// closeStreamTimeout bounds telling Flux a session is ending, for the same
-	// reason held here.
+	// closeStreamTimeout bounds telling Flux a session is ending. Held here
+	// rather than read from the constant so a test can shorten it.
 	closeStreamTimeout time.Duration
 
 	// mu guards the session the Configure messages go out on.
