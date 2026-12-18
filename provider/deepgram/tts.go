@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/query"
@@ -171,6 +172,7 @@ func speak(
 	}
 	req.Header.Set("Authorization", authToken(apiKey))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", jargo.UserAgent())
 	// A chunk can end mid-sample, so the helper keeps the frames sample-aligned.
 	return tts.StreamAudioFrames(ttsstream.SpeechChunks(client, req, text, tts.ChunkSize(rate)), rate,
 		tts.StreamAudioOptions{ContextID: contextID}, yield)

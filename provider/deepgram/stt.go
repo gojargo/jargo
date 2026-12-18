@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -453,6 +454,7 @@ func (c *connector) Connect(ctx context.Context, sampleRate int) (stt.Stream, er
 
 	header := http.Header{}
 	header.Set("Authorization", authToken(c.cfg.APIKey))
+	header.Set("User-Agent", jargo.UserAgent())
 
 	wsURL, _ := deriveDeepgramURLs(c.cfg.BaseURL)
 	conn, err := c.cfg.Websocket.Dial(ctx, wsURL+listenPath+"?"+q.Encode(), header, 0)

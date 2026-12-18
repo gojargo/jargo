@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
@@ -517,6 +518,7 @@ func (s *fluxSynth) ConnectWebsocket(ctx context.Context) error {
 
 	header := http.Header{}
 	header.Set("Authorization", authToken(s.cfg.APIKey))
+	header.Set("User-Agent", jargo.UserAgent())
 	endpoint := s.cfg.SpeakURL + "?" + fluxTTSQuery(s.cfg, s.live, s.Rate()).Encode()
 	conn, err := s.ws.Dial(ctx, endpoint, header, fluxTTSReadLimit)
 	if err != nil {

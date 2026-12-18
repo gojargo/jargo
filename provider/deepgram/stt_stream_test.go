@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/service/stt"
 )
@@ -194,6 +196,9 @@ func TestConnectDescribesTheSession(t *testing.T) {
 
 	if h := got.header.Get("Authorization"); h != "Token test-key" {
 		t.Errorf("Authorization = %q, want Deepgram's Token scheme", h)
+	}
+	if ua := got.header.Values("User-Agent"); !slices.Equal(ua, []string{jargo.UserAgent()}) {
+		t.Errorf("User-Agent = %q, want %q", ua, jargo.UserAgent())
 	}
 	if q := got.query.Get("model"); q != defaultSTTModel {
 		t.Errorf("model = %q, want %q", q, defaultSTTModel)

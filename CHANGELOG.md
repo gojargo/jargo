@@ -1184,6 +1184,8 @@ AssemblyAI TTS speaks the 25 languages of assemblyai-tts-1-1 (Afrikaans to Vietn
 
 ElevenLabs realtime STT takes `CommitStrategyTurnPrediction`, which adds model-predicted commits to ElevenLabs' silence detection, with an `EndOfTurnThreshold` (0.7 to 0.95) that can also change mid-call. The detector tuning is sent in both server commit modes.
 
+`jargo.Version()` and `jargo.UserAgent()` name the library's version as the build records it. Deepgram STT, TTS and LLM requests send `jargo/<version>` as their User-Agent; the RTVI and Speechify version reports read the same function.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

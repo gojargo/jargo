@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/awaitio"
 	"github.com/gojargo/jargo/internal/validate"
@@ -363,7 +364,7 @@ func (s *synthesizer) runTTS(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Speechify-Version", apiVersion)
 	req.Header.Set("Speechify-Caller", callerName)
-	if v := callerVersion(); v != "" {
+	if v := jargo.Version(); v != "" {
 		req.Header.Set("Speechify-Caller-Version", v)
 	}
 

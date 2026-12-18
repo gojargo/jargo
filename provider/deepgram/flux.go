@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/gojargo/jargo"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/internal/query"
 	"github.com/gojargo/jargo/internal/validate"
@@ -581,6 +582,7 @@ func (c *fluxConnector) Connect(ctx context.Context, sampleRate int) (stt.Stream
 
 	header := http.Header{}
 	header.Set("Authorization", "Token "+c.cfg.APIKey)
+	header.Set("User-Agent", jargo.UserAgent())
 
 	conn, err := c.cfg.Websocket.Dial(ctx, c.cfg.ListenURL+"?"+q.Encode(), header, 0)
 	if err != nil {

@@ -4,11 +4,6 @@
 // events.
 package speechify
 
-import (
-	"runtime/debug"
-	"sync"
-)
-
 const (
 	// defaultURL is the Speechify API base.
 	defaultURL = "https://api.speechify.ai"
@@ -25,9 +20,6 @@ const (
 	// callerName identifies the integration to Speechify's platform
 	// attribution, as the Speechify-Caller header.
 	callerName = "jargo"
-	// modulePath is this library's module path, which is how its version is
-	// found among the build information of the program embedding it.
-	modulePath = "github.com/gojargo/jargo"
 )
 
 // pcmSampleRates are the rates Speechify synthesizes, as the pcm_<rate> output
@@ -35,24 +27,3 @@ const (
 //
 //nolint:gochecknoglobals // read-only lookup table
 var pcmSampleRates = []int{8000, 16000, 22050, 24000, 44100, 48000}
-
-// callerVersion is this library's version, sent as the
-// Speechify-Caller-Version header. It is empty for a program built without
-// it, a binary built from a local checkout being the usual case.
-//
-//nolint:gochecknoglobals // read once, from build information that cannot change
-var callerVersion = sync.OnceValue(func() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	if info.Main.Path == modulePath {
-		return info.Main.Version
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == modulePath {
-			return dep.Version
-		}
-	}
-	return ""
-})
