@@ -71,8 +71,8 @@ type STTConfig struct {
 	// Encoding is the audio encoding ("pcm", "mulaw" or "alaw"); empty uses
 	// "pcm", signed 16-bit little-endian.
 	Encoding string `validate:"omitempty,oneof=pcm mulaw alaw"`
-	// Language hints the spoken language and enables inverse text
-	// normalization; the zero value uses English. xAI takes the base
+	// Language biases recognition and selects the formatting rules Format
+	// applies; the zero value uses English. xAI takes the base
 	// two-letter code, so a regional language is sent as its base. A settings
 	// update clearing the language lets the server decide.
 	Language language.Language
@@ -103,6 +103,11 @@ type STTConfig struct {
 	// FillerWords keeps disfluencies such as "uh" and "um" in the transcript
 	// instead of dropping them; nil sends none.
 	FillerWords *bool
+	// Format has the server apply Inverse Text Normalization, writing spoken
+	// numbers, currency and units in their written form ("one hundred
+	// dollars" becomes "$100"); nil sends none. It needs Language, and takes
+	// effect for ar, de, en, es, fr, ja, pt, ru, sv, vi and zh.
+	Format *bool
 	// VADThreshold is the speech probability (0 to 1) above which audio is
 	// transcribed; nil uses the server default of 0.08. Lower it for quiet or
 	// noisy speech.
@@ -189,6 +194,9 @@ type STTSettings struct {
 	Keyterm settings.Opt[[]string] `settings:"keyterm"`
 	// FillerWords keeps disfluencies such as "uh" and "um".
 	FillerWords settings.Opt[bool] `settings:"filler_words"`
+	// Format has the server write spoken numbers, currency and units in their
+	// written form.
+	Format settings.Opt[bool] `settings:"format"`
 	// VADThreshold is the speech probability above which audio is
 	// transcribed.
 	VADThreshold settings.Opt[float64] `settings:"vad_threshold"`
@@ -228,6 +236,7 @@ func newSTTSettings(cfg STTConfig) *STTSettings {
 		s.Keyterm = settings.Set(cfg.Keyterm)
 	}
 	s.FillerWords = optional(cfg.FillerWords)
+	s.Format = optional(cfg.Format)
 	s.VADThreshold = optional(cfg.VADThreshold)
 	s.SmartTurn = optional(cfg.SmartTurn)
 	s.SmartTurnTimeout = optional(cfg.SmartTurnTimeout)
@@ -362,6 +371,7 @@ func (c *sttConnector) endpoint(sampleRate int) string {
 	// keyterm repeats, one pair per term.
 	query.AddAll(q, "keyterm", s.Keyterm.Or(nil))
 	query.SetBoolOpt(q, "filler_words", s.FillerWords.Ptr())
+	query.SetBoolOpt(q, "format", s.Format.Ptr())
 	query.SetFloatOpt(q, "vad_threshold", s.VADThreshold.Ptr())
 	query.SetFloatOpt(q, "smart_turn", s.SmartTurn.Ptr())
 	query.SetIntOpt(q, "smart_turn_timeout", s.SmartTurnTimeout.Ptr())

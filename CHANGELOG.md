@@ -1120,6 +1120,8 @@ Rime TTS speaks Dutch (`nld`, and `nl` on the WebSocket v1 API). The Rime STT do
 
 Soniox STT transcribes Icelandic, Sundanese and Uzbek.
 
+xAI STT: `STTConfig.Format` and `STTSettings.Format` have the server write spoken numbers, currency and units in their written form.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which
