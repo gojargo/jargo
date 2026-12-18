@@ -1114,6 +1114,8 @@ Gradium TTS model settings: `TTSConfig.Temp`, `PaddingBonus` and `RewriteRules`,
 
 `tts.TextPreparer`, an optional interface for a synthesizer that shapes the text it is sent and tracked, after every transform and the expression markup.
 
+OpenRouter: `ProviderPreferences.TEE` routes only to TEE endpoints, where the request is encrypted to a key held inside the provider's enclave.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

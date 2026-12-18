@@ -26,6 +26,9 @@ type ProviderPreferences struct {
 	DataCollection string `json:"data_collection,omitempty"`
 	// ZDR is whether to route only to zero-data-retention endpoints.
 	ZDR *bool `json:"zdr,omitempty"`
+	// TEE is whether to route only to TEE endpoints, where the request is
+	// encrypted to a key held inside the provider's enclave.
+	TEE *bool `json:"tee,omitempty"`
 	// EnforceDistillableText is whether to route only to models that allow
 	// text distillation.
 	EnforceDistillableText *bool `json:"enforce_distillable_text,omitempty"`
@@ -61,7 +64,7 @@ type providerFields ProviderPreferences
 //
 //nolint:gochecknoglobals // read-only list
 var modeledKeys = []string{
-	"order", "allow_fallbacks", "require_parameters", "data_collection", "zdr",
+	"order", "allow_fallbacks", "require_parameters", "data_collection", "zdr", "tee",
 	"enforce_distillable_text", "only", "ignore", "quantizations", "sort",
 	"preferred_min_throughput", "preferred_max_latency", "max_price",
 }
