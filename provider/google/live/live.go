@@ -33,7 +33,7 @@ var errNotGenerator = errors.New("geminilive: the model generates continuously")
 const (
 	defaultBaseURL = "wss://generativelanguage.googleapis.com/ws/" +
 		"google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
-	defaultModel = "gemini-3.8-live"
+	defaultModel = "gemini-live-1"
 	defaultVoice = "Charon"
 	// outputSampleRate is the fixed rate of the Live API's output audio.
 	outputSampleRate = 24000
@@ -102,11 +102,14 @@ type Config struct {
 	// ContextWindowCompression bounds the context window by sliding it; nil
 	// leaves it off.
 	ContextWindowCompression *ContextWindowCompression
-	// EnableAffectiveDialog lets the model adapt to expression and tone, on a
-	// model that supports it.
+	// EnableAffectiveDialog lets the model adapt to expression and tone. Only
+	// the 2.5 Flash Live models support it; the 3.8 Live, Gemini 4 Live and
+	// Gemini Live 1 models refuse a setup that enables it.
 	EnableAffectiveDialog bool
 	// Proactivity lets the model decide how to behave on its own, on a model
-	// that supports it; nil leaves it off.
+	// that supports it; nil leaves it off. The 3.8 Live, Gemini 4 Live and
+	// Gemini Live 1 models have proactive audio on at all times and refuse a
+	// setup that turns ProactiveAudio off.
 	Proactivity *Proactivity
 	// Tools are tools configured on the service itself, as an alternative to
 	// advertising them through the conversation. They are what the session

@@ -486,6 +486,8 @@ Deepgram Flux TTS: an interruption tells Flux how much audio has played, so Flux
 
 **Breaking:** Gemini Live no longer sends a history configuration in its setup message, and `live.HistoryConfigGate` is gone along with the Vertex connector's `SupportsHistoryConfig`.
 
+Gemini Live defaults to `gemini-live-1`. A model id is read for its Gemini version only where the version sits (`gemini-4-live`, `models/gemini-3.8-live`, Vertex's `gemini-live-2.5-...`), and every model but the Gemini 2.x ones, an id carrying no version included, speaks the Live protocol of Gemini 3.x and newer.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

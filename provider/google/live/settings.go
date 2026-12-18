@@ -129,10 +129,13 @@ type Settings struct {
 	// Thinking configures the model's reasoning. Live thinking models require a
 	// level; when none is set, the lowest the model accepts is applied.
 	Thinking settings.Opt[*gemini.ThinkingConfig] `settings:"thinking"`
-	// EnableAffectiveDialog lets the model adapt to expression and tone.
+	// EnableAffectiveDialog lets the model adapt to expression and tone. Only
+	// the 2.5 Flash Live models support it; the 3.8 Live, Gemini 4 Live and
+	// Gemini Live 1 models refuse a setup that enables it.
 	EnableAffectiveDialog settings.Opt[bool] `settings:"enable_affective_dialog"`
 	// Proactivity lets the model decide how to behave on its own; nil leaves it
-	// off.
+	// off. The 3.8 Live, Gemini 4 Live and Gemini Live 1 models have proactive
+	// audio on at all times and refuse a setup that turns it off.
 	Proactivity settings.Opt[*Proactivity] `settings:"proactivity"`
 }
 

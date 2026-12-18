@@ -29,6 +29,12 @@ func TestVersion(t *testing.T) {
 		{"gemini-3.8-live", 3, 8, true},
 		{"models/gemini-3.8-live-extended-thinking", 3, 8, true},
 		{"gemini-4-live", 4, 0, true},
+		{"models/gemini-4-live", 4, 0, true},
+		{"google/gemini-3.8-live", 3, 8, true},
+		// Gemini Live 1 is numbered apart from Gemini versions.
+		{"models/gemini-live-1", 0, 0, false},
+		// A number outside the version position is not a version.
+		{"tunedModels/gemini-voice-agent-2", 0, 0, false},
 		{"some-other-model", 0, 0, false},
 		{"", 0, 0, false},
 	} {
@@ -55,6 +61,30 @@ func TestSupportsNonBlockingTools(t *testing.T) {
 	} {
 		if got := modelSupportsNonBlockingTools(model); got != want {
 			t.Errorf("modelSupportsNonBlockingTools(%q) = %v, want %v", model, got, want)
+		}
+	}
+}
+
+// Only Gemini 2.x uses the older protocol; every later model, Gemini Live 1
+// included, the 3.x one.
+func TestGemini3ProtocolDetection(t *testing.T) {
+	t.Parallel()
+	for model, want := range map[string]bool{
+		"models/gemini-2.0-flash-live-001":                     false,
+		"models/gemini-2.5-flash-native-audio-preview-12-2025": false,
+		// Vertex AI puts a dotted version after "gemini-live-".
+		"gemini-live-2.5-flash-native-audio":       false,
+		"models/gemini-3-pro-preview":              true,
+		"models/gemini-3.8-live":                   true,
+		"models/gemini-3.8-live-extended-thinking": true,
+		"models/gemini-4-live":                     true,
+		// Gemini Live 1 is numbered apart from Gemini versions.
+		"models/gemini-live-1": true,
+		// A number outside the version position is not a version.
+		"tunedModels/gemini-voice-agent-2": true,
+	} {
+		if got := usesGemini3Protocol(model); got != want {
+			t.Errorf("usesGemini3Protocol(%q) = %v, want %v", model, got, want)
 		}
 	}
 }
