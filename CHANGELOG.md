@@ -892,6 +892,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   conversation when they seed a session, and render it for tracing with their
   own adapter.
 
+- The WhatsApp client compares the webhook's `hub.verify_token` in constant
+  time.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client
