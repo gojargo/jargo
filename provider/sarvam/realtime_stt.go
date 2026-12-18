@@ -87,6 +87,7 @@ const (
 	rtFieldMode                = "mode"
 	rtFieldPrompt              = "prompt"
 	rtFieldThreshold           = "threshold"
+	rtFieldKeyterms            = "keyterms"
 	rtFieldSilenceDurationMs   = "silence_duration_ms"
 	rtFieldMinSpeechDurationMs = "min_speech_duration_ms"
 	rtFieldLanguage            = "language"
@@ -96,9 +97,10 @@ const (
 var (
 	// rtRuntimeConfigFields are what a config.update accepts. Of these,
 	// language_code, stream_type, mode and prompt are applied by the server at
-	// the next utterance boundary.
+	// the next utterance boundary. keyterms travels as a JSON array here,
+	// unlike the JSON-encoded string the connection query takes.
 	rtRuntimeConfigFields = []string{
-		rtFieldLanguageCode, rtFieldStreamType, rtFieldMode, rtFieldPrompt,
+		rtFieldLanguageCode, rtFieldStreamType, rtFieldMode, rtFieldPrompt, rtFieldKeyterms,
 		rtFieldThreshold, rtFieldSilenceDurationMs, rtFieldMinSpeechDurationMs,
 	}
 	// rtSupportedLanguages are the language codes the realtime endpoint names.
@@ -171,10 +173,6 @@ type RealtimeSTTConfig struct {
 	SampleRate int `validate:"omitempty,oneof=8000 16000"`
 	// ReturnTimestamps asks for segment offsets on final transcripts.
 	ReturnTimestamps bool
-	// Keyterms are recognition hints for saaras:v4, bound to the connection:
-	// at most 50 terms of 64 characters each, one phrase per item. Nil sends
-	// none; an empty list is sent as one.
-	Keyterms []string
 	// PrefixPaddingMs is the VAD prefix padding, sent only under "vad"
 	// endpointing; nil leaves it to Sarvam.
 	PrefixPaddingMs *int
@@ -200,6 +198,11 @@ type RealtimeSTTConfig struct {
 	Mode string
 	// Prompt is an optional decoding prompt.
 	Prompt string
+	// Keyterms are the initial recognition hints for saaras:v4: at most 50
+	// terms of 64 characters each, one phrase per item. Nil sends none; an
+	// empty list is sent as one. They change mid-call through the Keyterms
+	// setting.
+	Keyterms []string
 	// Threshold is the VAD sensitivity, SilenceDurationMs the silence that ends
 	// speech and MinSpeechDurationMs the shortest speech, all sent only under
 	// "vad" endpointing; nil leaves each to Sarvam.
@@ -236,6 +239,10 @@ type RealtimeSTTSettings struct {
 	Mode settings.Opt[string] `settings:"mode"`
 	// Prompt is the decoding prompt.
 	Prompt settings.Opt[string] `settings:"prompt"`
+	// Keyterms are the recognition hints for saaras:v4: at most 50 terms of 64
+	// characters each, one phrase per item. Cleared, or an empty list, clears
+	// them.
+	Keyterms settings.Opt[[]string] `settings:"keyterms"`
 	// Threshold is the VAD sensitivity.
 	Threshold settings.Opt[float64] `settings:"threshold"`
 	// SilenceDurationMs is the silence that ends speech.
@@ -296,8 +303,6 @@ func newRealtimeConnector(cfg RealtimeSTTConfig) *realtimeConnector {
 	if cfg.Model == "" {
 		cfg.Model = defaultRealtimeModel
 	}
-	// The connections carry the keyterms as they were given.
-	cfg.Keyterms = slices.Clone(cfg.Keyterms)
 	c := &realtimeConnector{cfg: cfg, connectionTimeout: realtimeConnectionTimeout}
 	c.live = c.newSettings()
 	return c
@@ -320,6 +325,12 @@ func (c *realtimeConnector) newSettings() *RealtimeSTTSettings {
 	s.StreamType = settings.Set(cmpOr(cfg.StreamType, "balanced"))
 	s.Mode = settings.Set(cmpOr(cfg.Mode, "transcribe"))
 	s.Prompt = optString(cfg.Prompt)
+	if cfg.Keyterms != nil {
+		// The settings hold the keyterms as they were given.
+		s.Keyterms = settings.Set(slices.Clone(cfg.Keyterms))
+	} else {
+		s.Keyterms = settings.Cleared[[]string]()
+	}
 	s.Threshold = optPtr(cfg.Threshold)
 	s.SilenceDurationMs = optPtr(cfg.SilenceDurationMs)
 	s.MinSpeechDurationMs = optPtr(cfg.MinSpeechDurationMs)
@@ -425,6 +436,8 @@ func (c *realtimeConnector) settingValue(name string) any {
 		v = c.live.Mode.AsAny()
 	case rtFieldPrompt:
 		v = c.live.Prompt.AsAny()
+	case rtFieldKeyterms:
+		v = c.live.Keyterms.AsAny()
 	case rtFieldThreshold:
 		v = c.live.Threshold.AsAny()
 	case rtFieldSilenceDurationMs:
@@ -448,7 +461,8 @@ func (c *realtimeConnector) languageCode() string {
 // without reconnecting, and records the values in the service's settings so a
 // later update compares against what the server was told. The fields are
 // Sarvam's own names: language_code (with "auto" to detect), stream_type,
-// mode, prompt, threshold, silence_duration_ms and min_speech_duration_ms.
+// mode, prompt, keyterms (a []string, sent as a JSON array), threshold,
+// silence_duration_ms and min_speech_duration_ms.
 // A connection-only value, or a name Sarvam has no setting for, is refused
 // whole, before anything is sent.
 //
@@ -481,6 +495,11 @@ func (c *realtimeConnector) updateConfig(fields map[string]any) error {
 			code = nil
 		}
 		values[rtFieldLanguage] = code
+	}
+	if terms, ok := values[rtFieldKeyterms].([]string); ok && terms != nil {
+		// The store keeps its own copy, untouched by what the caller does with
+		// the list afterwards.
+		values[rtFieldKeyterms] = slices.Clone(terms)
 	}
 	delta := &RealtimeSTTSettings{}
 	if err := settings.FromMap(delta, values); err != nil {
@@ -574,9 +593,9 @@ func (c *realtimeConnector) query(sampleRate int) url.Values {
 	q.Set("model", c.live.Model.Or(c.cfg.Model))
 	q.Set(rtFieldMode, c.live.Mode.Or(""))
 	q.Set("return_timestamps", strconv.FormatBool(c.cfg.ReturnTimestamps))
-	if c.cfg.Keyterms != nil {
-		if terms, err := json.Marshal(c.cfg.Keyterms); err == nil {
-			q.Set("keyterms", string(terms))
+	if terms, ok := c.live.Keyterms.Value(); ok && terms != nil {
+		if encoded, err := json.Marshal(terms); err == nil {
+			q.Set(rtFieldKeyterms, string(encoded))
 		}
 	}
 	if v, ok := c.live.Prompt.Value(); ok && v != "" {

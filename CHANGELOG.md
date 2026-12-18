@@ -1154,6 +1154,8 @@ Gemini STT: `STTConfig.CustomVocabulary` and `STTSettings.CustomVocabulary` bias
 
 Sarvam LLM serves `qwen38-27b`, a vision and reasoning model, and sends the lowest reasoning setting by default to `qwen38-27b`, `glm5.3-flash` and both `deepseekv4.1-flash-1017` models too.
 
+Sarvam realtime STT keyterms change mid-call: `RealtimeSTTSettings.Keyterms` (setting `keyterms`) reaches a running session as a JSON array in a `config.update`, a cleared one as null, and a reconnect carries the current ones. `RealtimeSTTConfig.Keyterms` is now the starting value, and `UpdateConfig` accepts `keyterms`.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

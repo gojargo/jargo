@@ -350,7 +350,7 @@ func TestRealtimeUpdateConfig(t *testing.T) {
 	}
 	for _, field := range []string{
 		"langauge_code", //nolint:misspell // a misspelled field is what is refused
-		"sample_rate", "return_timestamps", "prefix_padding_ms", "endpointing", "keyterms",
+		"sample_rate", "return_timestamps", "prefix_padding_ms", "endpointing",
 	} {
 		err := c.updateConfig(map[string]any{field: "x"})
 		if !errors.Is(err, errRealtimeUnknownField) || !strings.Contains(err.Error(), field) {
@@ -369,6 +369,87 @@ func TestRealtimeUpdateConfig(t *testing.T) {
 	}
 	if _, ok := c.live.Language.Value(); ok {
 		t.Error("language is set, want it cleared for detection")
+	}
+}
+
+// TestUpdateConfigSendsKeytermsAsAJSONArray checks config.update takes the
+// list itself (only the query string wants it JSON-encoded into a string), and
+// that the settings keep their own copy of it.
+func TestUpdateConfigSendsKeytermsAsAJSONArray(t *testing.T) {
+	t.Parallel()
+	f := &fakeRealtime{}
+	c, _ := openRealtimeStream(t, f, func(cfg *RealtimeSTTConfig) { cfg.Keyterms = []string{"New Delhi"} })
+	terms := make([]string, 2, 3)
+	terms[0], terms[1] = "Sarvam", "नाम"
+
+	if err := c.updateConfig(map[string]any{"keyterms": terms}); err != nil {
+		t.Fatal(err)
+	}
+	terms = append(terms, "not part of the update")
+	terms[0] = "changed afterwards"
+
+	got := waitEvents(t, f, 0, 1)
+	want := []map[string]any{{"event": "config.update", "keyterms": []any{"Sarvam", "नाम"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	if held, _ := c.live.Keyterms.Value(); !reflect.DeepEqual(held, []string{"Sarvam", "नाम"}) {
+		t.Errorf("keyterms = %q, want the ones the server was told", held)
+	}
+}
+
+// TestUpdatedKeytermsSurviveAReconnect checks a reconnect rebuilds the query
+// from the settings, so it carries the updated terms and not the ones the
+// service was built with.
+func TestUpdatedKeytermsSurviveAReconnect(t *testing.T) {
+	t.Parallel()
+	f := &fakeRealtime{}
+	c, _ := openRealtimeStream(t, f, func(cfg *RealtimeSTTConfig) { cfg.Keyterms = []string{"New Delhi"} })
+
+	changed, err := settings.Apply(c.live, &RealtimeSTTSettings{Keyterms: settings.Set([]string{"Sarvam"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateSettings(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+
+	got := waitEvents(t, f, 0, 1)
+	want := []map[string]any{{"event": "config.update", "keyterms": []any{"Sarvam"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	var terms []string
+	if err := json.Unmarshal([]byte(c.query(16000).Get("keyterms")), &terms); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(terms, []string{"Sarvam"}) {
+		t.Errorf("reconnect keyterms = %q, want the updated ones", terms)
+	}
+}
+
+// TestKeytermsCanBeClearedMidStream checks clearing the keyterms tells the
+// server so with a null, and leaves them off a later connection.
+func TestKeytermsCanBeClearedMidStream(t *testing.T) {
+	t.Parallel()
+	f := &fakeRealtime{}
+	c, _ := openRealtimeStream(t, f, func(cfg *RealtimeSTTConfig) { cfg.Keyterms = []string{"New Delhi"} })
+
+	changed, err := settings.Apply(c.live, &RealtimeSTTSettings{Keyterms: settings.Cleared[[]string]()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.UpdateSettings(t.Context(), changed); err != nil {
+		t.Fatal(err)
+	}
+
+	got := waitEvents(t, f, 0, 1)
+	want := []map[string]any{{"event": "config.update", "keyterms": nil}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+	if c.query(16000).Has("keyterms") {
+		t.Error("the query carries keyterms, want them cleared")
 	}
 }
 
