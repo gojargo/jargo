@@ -523,12 +523,16 @@ func TestServiceRunsOneShotInferences(t *testing.T) {
 func TestSupportsPrefill(t *testing.T) {
 	cases := map[string]bool{
 		// Models that continue a trailing model turn.
-		"gemini-2.0-flash":  true,
-		"gemini-2.5-flash":  true,
-		"gemini-2.5-pro":    true,
-		"gemini-3-pro":      true,
-		"gemini-3.1-flash":  true,
-		"gemini-pro-latest": true,
+		"gemini-2.0-flash":              true,
+		"gemini-2.5-flash-lite":         true,
+		"gemini-3-pro":                  true,
+		"models/gemini-3-flash-preview": true,
+		"gemini-3.1-flash":              true,
+		"gemini-pro-latest":             true,
+		// Names Google serves with a newer model, which refuses.
+		"gemini-2.5-flash":      false,
+		"gemini-2.5-pro":        false,
+		"models/gemini-2.5-pro": false,
 		// Models that refuse the request instead.
 		"gemini-3.5-flash":      false,
 		"gemini-3.5-flash-lite": false,
@@ -572,7 +576,7 @@ func TestRequestBodyPrefillFixup(t *testing.T) {
 			"want 3 ending in a user turn", n, refuses[len(refuses)-1][keyRole])
 	}
 
-	continues := contentsOf("gemini-2.5-flash")
+	continues := contentsOf("gemini-2.5-flash-lite")
 	if n := len(continues); n != 2 || continues[n-1][keyRole] != "model" {
 		t.Errorf("a model that continues one got %d contents ending in %v, "+
 			"want the model turn left last", n, continues[len(continues)-1][keyRole])

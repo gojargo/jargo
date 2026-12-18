@@ -54,17 +54,14 @@ const (
 
 // thinkingDefaults is the lowest thinking setting Google documents for each
 // model, sent when the caller does not configure Thinking, keyed by model name.
-// The 2.5 models take a budget, where 0 turns thinking off and 2.5 Pro's minimum
-// is 128; later models take a level. 3.7 Flash, 3.8 Flash, 3.1 Pro and the
-// Gemini 4 models reject "minimal", and the Flash-Lite models already default
-// to it. Aliases such as "gemini-flash-latest" are left out, since the model
-// they name changes.
+// The 2.5 models take a budget, where 0 turns thinking off; later models take a
+// level. 3.7 Flash, 3.8 Flash, 3.1 Pro and the Gemini 4 models reject
+// "minimal", and the Flash-Lite models already default to it. Aliases such as
+// "gemini-flash-latest" are left out, since the model they name changes.
 //
 //nolint:gochecknoglobals // a lookup table
 var thinkingDefaults = map[string]map[string]any{
-	"gemini-2.5-flash":                   {keyThinkingBudget: 0},
 	"gemini-2.5-flash-lite":              {keyThinkingBudget: 0},
-	"gemini-2.5-pro":                     {keyThinkingBudget: 128},
 	"gemini-3-flash-preview":             {keyThinkingLevel: levelMinimal},
 	"gemini-3.1-flash-lite":              {keyThinkingLevel: levelMinimal},
 	"gemini-3.1-pro-preview":             {keyThinkingLevel: levelLow},
@@ -96,17 +93,31 @@ var modelsSupportingThinkingLevel = []string{"gemini-3", "gemini-4", "gemma-4"}
 //nolint:gochecknoglobals // compiled once, read-only
 var versionSuffix = regexp.MustCompile(`-\d{3}$`)
 
-// modelName is the name a model id refers to, for looking the model up in
-// thinkingDefaults and modelsSupportingThinkingLevel. Ids can name a model by
-// resource path ("models/gemini-3.6-flash",
+// reroutedModels maps the model names Google serves with a later model to that
+// model.
+//
+//nolint:gochecknoglobals // a lookup table
+var reroutedModels = map[string]string{
+	"gemini-2.5-flash": "gemini-3.5-flash-lite",
+	"gemini-2.5-pro":   "gemini-3.8-flash",
+}
+
+// modelName is the name of the model serving a model id, for looking the model
+// up in thinkingDefaults and modelsSupportingThinkingLevel. Ids can name a model
+// by resource path ("models/gemini-3.6-flash",
 // "publishers/google/models/gemini-3.6-flash") or by version
-// ("gemini-2.5-flash-001").
+// ("gemini-2.5-flash-lite-001"), and a name in reroutedModels stands for the
+// model Google serves it with.
 func modelName(model string) string {
 	name := strings.ToLower(model)
 	if i := strings.LastIndex(name, "/"); i >= 0 {
 		name = name[i+1:]
 	}
-	return versionSuffix.ReplaceAllString(name, "")
+	name = versionSuffix.ReplaceAllString(name, "")
+	if served, ok := reroutedModels[name]; ok {
+		return served
+	}
+	return name
 }
 
 // thinkingModel matches the names of the Gemini and Gemma text models that can
@@ -169,8 +180,9 @@ type SafetySetting struct {
 }
 
 // ThinkingConfig controls the model's internal reasoning before it answers. Set
-// one of Level or Budget, never both: the Gemini 3 models read the level and the
-// 2.5 series reads the budget.
+// one of Level or Budget, never both: the Gemini 3 models, and the
+// gemini-2.5-flash and gemini-2.5-pro names Google serves with them, read the
+// level, and the other Gemini 2.5 models read the budget.
 type ThinkingConfig struct {
 	// Level is how much a Gemini 3 model thinks: "minimal", "low", "medium" or
 	// "high". Which of them a model accepts varies (Gemini 3 Pro takes "low" and

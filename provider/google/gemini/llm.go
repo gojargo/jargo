@@ -406,6 +406,8 @@ func (s *LLMService) handleFinishReason(reason string) {
 // given a trailing user turn instead. Prefixes are matched from the start of
 // the id, and gemini-3.5-flash is left out although it accepts a trailing model
 // turn, because it shares its prefix with gemini-3.5-flash-lite, which does not.
+// Models are matched by the name modelName resolves, so a name Google reroutes
+// is matched as the model serving it.
 //
 //nolint:gochecknoglobals // fixed lookup table
 var prefillSupportedPatterns = []string{
@@ -418,6 +420,7 @@ var prefillSupportedPatterns = []string{
 // supportsPrefill reports whether model continues a trailing model turn rather
 // than refusing the request that carries one.
 func supportsPrefill(model string) bool {
+	model = modelName(model)
 	for _, p := range prefillSupportedPatterns {
 		if strings.HasPrefix(model, p) {
 			return true

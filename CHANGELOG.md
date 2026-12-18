@@ -490,6 +490,8 @@ Gemini Live defaults to `gemini-live-1`. A model id is read for its Gemini versi
 
 Gemini STT defaults to the `gemini-transcribe-live-1` model.
 
+Gemini: `gemini-2.5-flash` and `gemini-2.5-pro`, which Google now serves with Gemini 3.5 Flash-Lite and Gemini 3.8 Flash, are treated as those models: their default thinking is a level (`minimal` and `low`), a budget set on them is warned about, and a trailing model turn gets a user turn after it.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

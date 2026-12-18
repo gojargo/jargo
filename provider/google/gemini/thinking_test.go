@@ -38,18 +38,19 @@ func thinkingSent(t *testing.T, model string) map[string]any {
 }
 
 // TestTheLowestThinkingSettingIsSentPerModel covers the low-latency default: each
-// listed model gets the lowest thinking setting Google documents for it. The
-// 2.5 series takes a budget, where zero turns thinking off and 128 tokens is
-// the least 2.5 Pro accepts; Gemini 3 and later and Gemma 4 take a level, and
-// the models that reject "minimal" get "low".
+// listed model gets the lowest thinking setting Google documents for it. 2.5
+// Flash-Lite takes a budget, where zero turns thinking off; Gemini 3 and later
+// and Gemma 4 take a level, and the models that reject "minimal" get "low".
+// gemini-2.5-flash and gemini-2.5-pro are served by Gemini 3 models, so they
+// take their successors' level.
 func TestTheLowestThinkingSettingIsSentPerModel(t *testing.T) {
 	cases := []struct {
 		model string
 		want  map[string]any
 	}{
-		{"gemini-2.5-flash", map[string]any{"thinkingBudget": float64(0)}},
 		{"gemini-2.5-flash-lite", map[string]any{"thinkingBudget": float64(0)}},
-		{"gemini-2.5-pro", map[string]any{"thinkingBudget": float64(128)}},
+		{"gemini-2.5-flash", map[string]any{"thinkingLevel": "minimal"}},
+		{"gemini-2.5-pro", map[string]any{"thinkingLevel": "low"}},
 		{"gemini-3.6-flash", map[string]any{"thinkingLevel": "minimal"}},
 		{"gemini-3.5-flash-lite", map[string]any{"thinkingLevel": "minimal"}},
 		{"gemma-4-31b-it", map[string]any{"thinkingLevel": "minimal"}},
@@ -64,7 +65,7 @@ func TestTheLowestThinkingSettingIsSentPerModel(t *testing.T) {
 		// Resource paths and version suffixes name the same model.
 		{"models/gemini-3.6-flash", map[string]any{"thinkingLevel": "minimal"}},
 		{"publishers/google/models/gemini-3.6-flash", map[string]any{"thinkingLevel": "minimal"}},
-		{"gemini-2.5-flash-001", map[string]any{"thinkingBudget": float64(0)}},
+		{"gemini-2.5-flash-lite-001", map[string]any{"thinkingBudget": float64(0)}},
 	}
 	for _, c := range cases {
 		t.Run(c.model, func(t *testing.T) {
@@ -189,7 +190,7 @@ func TestConfiguredThinkingWins(t *testing.T) {
 	budget := 512
 	generate(t, srv, Config{
 		APIKey:   "k",
-		Model:    "gemini-2.5-flash",
+		Model:    "gemini-2.5-flash-lite",
 		Thinking: &ThinkingConfig{Budget: &budget, IncludeThoughts: true},
 	})
 
@@ -230,7 +231,7 @@ func TestExtraThinkingWins(t *testing.T) {
 	srv := newGenServer(t, sse(textChunk("ok")))
 	generate(t, srv, Config{
 		APIKey: "k",
-		Model:  "gemini-2.5-flash",
+		Model:  "gemini-2.5-flash-lite",
 		Extra:  map[string]any{keyThinkingConfig: map[string]any{"thinkingBudget": 128}},
 	})
 
@@ -518,7 +519,7 @@ func TestThinkingBudgetOnGemma4AndGemini4Warns(t *testing.T) {
 // model it now goes to.
 func TestSwitchingToAGemini3ModelAtRuntimeWarns(t *testing.T) {
 	budget := 0
-	svc := NewLLM(Config{APIKey: "k", Model: "gemini-2.5-flash", Thinking: &ThinkingConfig{Budget: &budget}})
+	svc := NewLLM(Config{APIKey: "k", Model: "gemini-2.5-flash-lite", Thinking: &ThinkingConfig{Budget: &budget}})
 	logged := capturedWarnings(t)
 
 	delta := &LLMSettings{}
@@ -566,13 +567,28 @@ func TestRunInferenceAppliesTheThinkingDefault(t *testing.T) {
 	}
 }
 
+// TestThinkingBudgetOnAReroutedGemini25ModelWarns covers gemini-2.5-flash and
+// gemini-2.5-pro, which are served by Gemini 3 models that take a level.
+func TestThinkingBudgetOnAReroutedGemini25ModelWarns(t *testing.T) {
+	for _, model := range []string{"gemini-2.5-flash", "gemini-2.5-pro"} {
+		t.Run(model, func(t *testing.T) {
+			logged := capturedWarnings(t)
+			budget := 0
+			NewLLM(Config{APIKey: "k", Model: model, Thinking: &ThinkingConfig{Budget: &budget}})
+			if !strings.Contains(logged(), "thinking budget") {
+				t.Errorf("logs = %q, want the budget flagged", logged())
+			}
+		})
+	}
+}
+
 // TestThinkingBudgetOnAGemini25ModelIsQuiet covers the model the budget is the
-// right control for: nothing to warn about.
+// right control for, 2.5 Flash-Lite: nothing to warn about.
 func TestThinkingBudgetOnAGemini25ModelIsQuiet(t *testing.T) {
 	logged := capturedWarnings(t)
 
 	budget := 256
-	NewLLM(Config{APIKey: "k", Model: "gemini-2.5-flash", Thinking: &ThinkingConfig{Budget: &budget}})
+	NewLLM(Config{APIKey: "k", Model: "gemini-2.5-flash-lite", Thinking: &ThinkingConfig{Budget: &budget}})
 
 	if strings.Contains(logged(), "thinking budget") {
 		t.Errorf("logs = %q, want nothing said about a budget on the model that reads one", logged())
