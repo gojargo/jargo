@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/expressive"
@@ -189,11 +190,14 @@ func buildTTS(cfg Config, opts ...tts.Option) *tts.Base {
 }
 
 type synthesizer struct {
-	// OutputRate is the rate asked of the provider and stamped on the audio:
-	// the configured one, or the pipeline's.
+	// OutputRate is the rate the service runs at: the configured one, or the
+	// pipeline's.
 	tts.OutputRate
-	cfg  Config
-	http *http.Client
+	// synthesis is the output format asked of ElevenLabs for that rate, and
+	// the rate the audio comes at and is stamped with.
+	synthesis synthesisFormat
+	cfg       Config
+	http      *http.Client
 	// live is the settings store, which the base updates.
 	live *TTSSettings
 	// expressive reports whether the pipeline has expressive conversation on,
@@ -303,10 +307,18 @@ func (s *synthesizer) requestBody(text string) ([]byte, error) {
 	return json.Marshal(payload)
 }
 
+// SetSampleRate records the rate the service resolved and settles the output
+// format for it, implementing tts.SampleRateSetter.
+func (s *synthesizer) SetSampleRate(rate int) {
+	s.OutputRate.SetSampleRate(rate)
+	s.synthesis.set(rate)
+}
+
 // newRequest builds the POST to the with-timestamps streaming endpoint.
 func (s *synthesizer) newRequest(ctx context.Context, body []byte) (*http.Request, error) {
 	q := url.Values{}
-	q.Set("output_format", outputFormat(s.Rate()))
+	format, _ := s.synthesis.get(s.Rate())
+	q.Set("output_format", format)
 	if latency, ok := s.current().OptimizeStreamingLatency.Value(); ok {
 		q.Set("optimize_streaming_latency", strconv.Itoa(latency))
 	}
@@ -350,7 +362,10 @@ func (s *synthesizer) synthesize(
 		return errclass.NewHTTPStatusError(resp.StatusCode, fmt.Errorf("%w %d: %s", errTTSStatus, resp.StatusCode, msg))
 	}
 	tts.StartUsageMetrics(ctx, text)
-	return s.stream(resp.Body, text, ttsstream.PCMYielder(yield, s.Rate()), word)
+	// The audio comes at the rate of the output format asked for, which the
+	// base resamples to the service's rate.
+	_, rate := s.synthesis.get(s.Rate())
+	return s.stream(resp.Body, text, ttsstream.PCMYielder(yield, rate), word)
 }
 
 // stream reads the response, one JSON object per line, and folds each one in.
@@ -554,6 +569,46 @@ func (s *synthesizer) spacelessLanguage() bool {
 	default:
 		return false
 	}
+}
+
+// outputFormatSampleRate is the rate of the audio ElevenLabs sends for an
+// output format from outputFormat, such as 24000 for pcm_24000.
+func outputFormatSampleRate(format string) int {
+	rate, _ := strconv.Atoi(strings.TrimPrefix(format, "pcm_"))
+	return rate
+}
+
+// synthesisFormat is the output format a service asks ElevenLabs for, and the
+// rate of the audio it sends back. That rate differs from the service's when
+// ElevenLabs has no output format for the service's rate, and the audio is
+// stamped with it so the base resamples it. Both are settled when the service
+// learns its rate.
+type synthesisFormat struct {
+	mu     sync.Mutex
+	format string
+	rate   int
+}
+
+// set settles the format and its rate for a service running at rate.
+func (f *synthesisFormat) set(rate int) {
+	format := outputFormat(rate)
+	f.mu.Lock()
+	f.format, f.rate = format, outputFormatSampleRate(format)
+	f.mu.Unlock()
+}
+
+// get returns the format and its rate, settling them for rate first when the
+// service was never told its rate, as when it runs outside a pipeline.
+func (f *synthesisFormat) get(rate int) (format string, sampleRate int) {
+	f.mu.Lock()
+	settled := f.format != ""
+	f.mu.Unlock()
+	if !settled {
+		f.set(rate)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.format, f.rate
 }
 
 // outputFormat maps a sample rate to ElevenLabs' PCM output_format string.

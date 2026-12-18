@@ -936,6 +936,8 @@ Deepgram WebSocket TTS reports TTS usage metrics: each sentence's characters onc
 
 OpenAI TTS (`chat.NewTTS` and the compatible services built on it) stamps its audio with the 24 kHz OpenAI always sends, so the base resamples it to the service's rate. In a pipeline at another rate the audio was labeled with that rate and played at the wrong speed; the warnings about a rate other than 24 kHz are gone.
 
+ElevenLabs TTS (HTTP, WebSocket and Text-to-Dialogue) stamps its audio with the rate ElevenLabs synthesized at. At a pipeline rate with no PCM output format, such as 12 kHz, ElevenLabs sends 24 kHz audio, which was labeled with the pipeline's rate and played at half speed; it is now resampled. The output format is settled once, when the service learns its rate.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client

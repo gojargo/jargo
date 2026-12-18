@@ -341,7 +341,7 @@ func (s *dialogueSynthesizer) voice() string { return s.live.Voice.Or(s.cfg.Voic
 func (s *dialogueSynthesizer) endpoint() string {
 	q := url.Values{}
 	q.Set("model_id", s.model())
-	q.Set("output_format", outputFormat(s.Rate()))
+	q.Set("output_format", s.outputFormat())
 	q.Set("sync_alignment", "true")
 	if s.cfg.EnableLogging != nil {
 		q.Set("enable_logging", strconv.FormatBool(*s.cfg.EnableLogging))
@@ -622,7 +622,7 @@ func (s *dialogueSynthesizer) handleSpeech(id string, c *dialogueContext, msg *d
 		if err != nil {
 			return fmt.Errorf("%w: decode audio: %w", errRealtimeTTS, err)
 		}
-		f := frames.NewTTSAudioRawFrame(pcm, s.Rate(), 1)
+		f := frames.NewTTSAudioRawFrame(pcm, s.audioRate(), 1)
 		f.ContextID = id
 		s.host.AppendToAudioContext(id, f)
 	}

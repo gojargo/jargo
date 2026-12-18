@@ -70,9 +70,12 @@ type wsTTS struct {
 	// name names the endpoint in log lines.
 	name   string
 	apiKey string
-	// OutputRate is the rate asked of ElevenLabs and stamped on the audio: the
-	// configured one, or the pipeline's.
+	// OutputRate is the rate the service runs at: the configured one, or the
+	// pipeline's.
 	tts.OutputRate
+	// synthesis is the output format asked of ElevenLabs for that rate, and
+	// the rate the audio comes at and is stamped with.
+	synthesis synthesisFormat
 
 	host tts.AudioContextHost
 	svc  realtimeService
@@ -105,6 +108,26 @@ type wordClock struct {
 // SetAudioContextHost records the host this provider appends its audio to,
 // implementing tts.ContextSynthesizer.
 func (b *wsTTS) SetAudioContextHost(h tts.AudioContextHost) { b.host = h }
+
+// SetSampleRate records the rate the service resolved and settles the output
+// format for it, implementing tts.SampleRateSetter.
+func (b *wsTTS) SetSampleRate(rate int) {
+	b.OutputRate.SetSampleRate(rate)
+	b.synthesis.set(rate)
+}
+
+// outputFormat is the output format asked of ElevenLabs.
+func (b *wsTTS) outputFormat() string {
+	format, _ := b.synthesis.get(b.Rate())
+	return format
+}
+
+// audioRate is the rate the audio ElevenLabs sends comes at, which the base
+// resamples to the service's rate.
+func (b *wsTTS) audioRate() int {
+	_, rate := b.synthesis.get(b.Rate())
+	return rate
+}
 
 // refreshConnectionSettings copies what the connection needs from the settings
 // store. It runs on the frame goroutine, which is where the store is written.
