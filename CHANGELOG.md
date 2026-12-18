@@ -488,6 +488,8 @@ Deepgram Flux TTS: an interruption tells Flux how much audio has played, so Flux
 
 Gemini Live defaults to `gemini-live-1`. A model id is read for its Gemini version only where the version sits (`gemini-4-live`, `models/gemini-3.8-live`, Vertex's `gemini-live-2.5-...`), and every model but the Gemini 2.x ones, an id carrying no version included, speaks the Live protocol of Gemini 3.x and newer.
 
+Gemini STT defaults to the `gemini-transcribe-live-1` model.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side
@@ -1139,6 +1141,8 @@ Google STT: `STTConfig.Encoding` names the encoding of the input audio as Google
 DeepSeek: `LLMConfig.SafetyCheck` and `LLMSettings.SafetyCheck` ask DeepSeek for a risk review of the request and the answer (`&deepseek.SafetyCheckConfig{Level: "high"}`); none is sent by default.
 
 TTS: `tts.FramePushInterceptor` lets a synthesizer see a frame before the service pushes it, or hold it back, and `Base.AudioContextInterruptible` reports whether an interruption may discard a context's speech.
+
+Gemini STT: `STTConfig.CustomVocabulary` and `STTSettings.CustomVocabulary` bias recognition toward domain-specific terms.
 
 ### Deprecated
 

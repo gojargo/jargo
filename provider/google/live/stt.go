@@ -23,7 +23,7 @@ import (
 )
 
 // defaultSTTModel is the transcription model used when none is configured.
-const defaultSTTModel = "gemini-3.5-transcribe-live"
+const defaultSTTModel = "gemini-transcribe-live-1"
 
 // Transcription modes the Live API takes.
 const (
@@ -58,7 +58,7 @@ type STTConfig struct {
 	SampleRate int
 
 	// Model is the Live transcription model; empty uses
-	// "gemini-3.5-transcribe-live".
+	// "gemini-transcribe-live-1".
 	Model string
 	// Language is a hint of the language in the audio, used when Languages is
 	// empty.
@@ -74,6 +74,10 @@ type STTConfig struct {
 	// Mode is the transcription mode, ModeVerbatim or ModeSmart; empty leaves
 	// the model's default, verbatim.
 	Mode string
+	// CustomVocabulary is phrases to bias recognition toward, improving
+	// accuracy for domain-specific terms (such as "oatmilk"). Up to 1000
+	// terms, with best results under about 100.
+	CustomVocabulary []string
 
 	// Keepalive sends silence to hold an idle session open; the zero value
 	// sends none.
@@ -102,6 +106,8 @@ type STTSettings struct {
 	AdaptationPhrases settings.Opt[[]string] `settings:"adaptation_phrases"`
 	// Mode is the transcription mode, "VERBATIM" or "SMART".
 	Mode settings.Opt[string] `settings:"mode"`
+	// CustomVocabulary is phrases to bias recognition toward.
+	CustomVocabulary settings.Opt[[]string] `settings:"custom_vocabulary"`
 }
 
 // newSTTSettings is the starting state, taken from what the service was built
@@ -126,6 +132,10 @@ func newSTTSettings(cfg STTConfig) *STTSettings {
 	if cfg.Mode != "" {
 		s.Mode = settings.Set(cfg.Mode)
 	}
+	s.CustomVocabulary = settings.Cleared[[]string]()
+	if len(cfg.CustomVocabulary) > 0 {
+		s.CustomVocabulary = settings.Set(slices.Clone(cfg.CustomVocabulary))
+	}
 	return s
 }
 
@@ -135,7 +145,7 @@ type STTService struct {
 }
 
 // NewSTT builds a streaming transcription service on a Gemini Live
-// transcription model, such as "gemini-3.5-transcribe-live".
+// transcription model, such as "gemini-transcribe-live-1".
 //
 // The model detects where an utterance ends by itself, and each utterance's
 // transcript is final. When the pipeline's VAD reports the user stopped, the
@@ -245,6 +255,9 @@ func (c *sttConnector) transcriptionConfig() map[string]any {
 	}
 	if mode, _ := c.live.Mode.Value(); mode != "" {
 		config["mode"] = mode
+	}
+	if vocabulary, _ := c.live.CustomVocabulary.Value(); len(vocabulary) > 0 {
+		config["customVocabulary"] = slices.Clone(vocabulary)
 	}
 	return config
 }
