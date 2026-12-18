@@ -910,6 +910,8 @@ Gradium TTS sends the configured model (`TTSConfig.Model`, `"default"` when empt
 
 Gradium TTS ends the audio context of a request the server reports an error for, instead of pushing a stray `TTSStoppedFrame` past it.
 
+OpenAI and xAI realtime: a message an `LLMMessagesAppendFrame` appends as the assistant goes in as `output_text`, which the API takes for an assistant message, and the API's report of that item no longer opens a model response.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client
