@@ -61,10 +61,10 @@ type synthesizer struct {
 // implementing tts.IOAwaiter.
 func (s *synthesizer) AwaitsIO() bool { return true }
 
-// ExpressionAdapter implements tts.ExpressionAdapterProvider: S2 tags on S2
-// models, and none on the others.
+// ExpressionAdapter implements tts.ExpressionAdapterProvider: bracket tags on
+// S2 and S3 models, and none on the others.
 func (s *synthesizer) ExpressionAdapter() expressive.ExpressionAdapter {
-	if model, _ := s.live.Model.Value(); strings.HasPrefix(model, "s2") {
+	if model, _ := s.live.Model.Value(); strings.HasPrefix(model, "s2") || strings.HasPrefix(model, "s3") {
 		return S2ExpressionAdapter{}
 	}
 	return expressive.BaseExpressionAdapter{}

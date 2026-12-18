@@ -498,6 +498,8 @@ Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as 
 
 **Breaking:** `mistral.NewLLM` takes a `mistral.LLMConfig`, which embeds `chat.LLMConfig` and adds `PromptCacheKey`.
 
+Fish Audio TTS defaults to the `s3-pro` model, and S3 models take the bracket expression tags S2 models do.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

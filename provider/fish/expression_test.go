@@ -13,6 +13,8 @@ func TestExpressionAdapterFollowsTheModel(t *testing.T) {
 		model   string
 		adapter expressive.ExpressionAdapter
 	}{
+		{"s3-pro", S2ExpressionAdapter{}},
+		{"s3-pro-free", S2ExpressionAdapter{}},
 		{"s2.1-pro", S2ExpressionAdapter{}},
 		{"s2-pro", S2ExpressionAdapter{}},
 		{"s1", expressive.BaseExpressionAdapter{}},

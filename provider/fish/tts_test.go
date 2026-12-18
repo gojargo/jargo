@@ -110,8 +110,8 @@ func TestRequestCarriesTheTextAndFormat(t *testing.T) {
 		t.Errorf("Authorization = %q, want the key as a bearer token", c.header.Get("Authorization"))
 	}
 	// Fish selects the backend through a header rather than the body.
-	if c.header.Get("model") != defaultModel {
-		t.Errorf("model header = %q, want %q", c.header.Get("model"), defaultModel)
+	if c.header.Get("model") != "s3-pro" {
+		t.Errorf("model header = %q, want the s3-pro default", c.header.Get("model"))
 	}
 	if c.body["text"] != "hello there" {
 		t.Errorf("text = %v, want the sentence", c.body["text"])
