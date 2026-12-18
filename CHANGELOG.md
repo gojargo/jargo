@@ -1196,6 +1196,8 @@ Gladia STT speaks to Gladia Connect: `Profile`, `Diarization` (one transcript fr
 
 `classifier/nemotron`: a classifier backed by NVIDIA Nemotron Decision, asking NVIDIA's API catalog (which needs a key) or a self-hosted llama-server, SGLang or vLLM endpoint (which does not). Eval suites can judge with it as `evals.judges.nemotron_classifier`.
 
+`transport/wsserver/amazonconnect`: a serializer for Amazon Connect's agent-to-agent (A2A) protocol, so a pipeline can take voice and chat contacts handed over by Amazon Connect, with the audio rates negotiated on the session, a tracing span per response and tool call, and finish and error messages. `wsserver.Codec` gains `SetAudioInSampleRate` and `SetAudioOutSampleRate` for a rate negotiated on the connection.
+
 ### Deprecated
 
 - `audiobuffer.EventUserTurnAudioData` and `EventBotTurnAudioData`, which

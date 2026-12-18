@@ -156,6 +156,29 @@ func (c *Codec) FillWireRate(rate int) {
 	}
 }
 
+// SetAudioInSampleRate makes rate the sample rate of the audio received on the
+// wire, for a provider that negotiates the rate on the connection and can
+// negotiate it again. A stream resampler converts between one pair of rates,
+// so a changed rate starts a new one. Zero passes the audio through
+// unconverted.
+func (c *Codec) SetAudioInSampleRate(rate int) {
+	rate = max(rate, 0)
+	if rate != c.audioInRate {
+		c.closeIn()
+	}
+	c.audioInRate = rate
+}
+
+// SetAudioOutSampleRate makes rate the sample rate of the audio sent on the
+// wire. See SetAudioInSampleRate.
+func (c *Codec) SetAudioOutSampleRate(rate int) {
+	rate = max(rate, 0)
+	if rate != c.audioOutRate {
+		c.closeOut()
+	}
+	c.audioOutRate = rate
+}
+
 // AudioInSampleRate is the sample rate of the audio received on the wire, or
 // zero when the wire format carries it.
 func (c *Codec) AudioInSampleRate() int { return c.audioInRate }
