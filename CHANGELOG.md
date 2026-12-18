@@ -494,6 +494,8 @@ Gemini: `gemini-2.5-flash` and `gemini-2.5-pro`, which Google now serves with Ge
 
 Sarvam LLM sends `MaxCompletionTokens` (from the config or the Extra fields) as `max_tokens`, the only bound Sarvam documents, instead of dropping it; a `MaxTokens` set alongside wins. The fields Sarvam does not take are left off even when the Extra fields carry them.
 
+**Breaking:** Sarvam TTS (`NewTTS` and `NewHTTPTTS`) defaults to `bulbul:v4-flash`, the model Sarvam recommends, with its `shubh_en_narration_gentle` voice. A service given a `bulbul:v3` voice and no model stays on `bulbul:v3`, which `bulbul:v4-flash` refuses, and logs a warning naming the voice; the `bulbul:v3` voices include the new anand, tanya, tarun, sunny, mani, gokul, vijay, shruti, suhani, mohit, kavitha, rehan, soham and rupali.
+
 ### Fixed
 
 - Security: an RTVI client could settle any function call, a server-side

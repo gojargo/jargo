@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,7 +32,13 @@ var errTTSNotConnected = errors.New("sarvam tts: websocket not connected")
 
 const (
 	defaultTTSURL   = "wss://api.sarvam.ai/text-to-speech/ws"
-	defaultTTSModel = "bulbul:v3"
+	defaultTTSModel = modelBulbulV4Flash
+	// modelBulbulV3 is the model a service built with no model and a
+	// bulbul:v3 voice stays on.
+	modelBulbulV3      = "bulbul:v3"
+	modelBulbulV4Flash = "bulbul:v4-flash"
+	// defaultV3Speaker is the voice bulbul:v3 speaks with when none is set.
+	defaultV3Speaker = "shubh"
 	// deprecatedTTSModel is the previous model, which Sarvam's API now rejects.
 	deprecatedTTSModel = "bulbul:v2"
 	// defaultTTSLanguage is the Sarvam code used when no language is configured.
@@ -92,7 +99,7 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 		supportsLoudness:           true,
 		supportsTemperature:        true,
 		defaultSampleRate:          24000,
-		defaultSpeaker:             "shubh",
+		defaultSpeaker:             defaultV3Speaker,
 		paceMin:                    0.5,
 		paceMax:                    2.0,
 		preprocessingAlwaysEnabled: true,
@@ -102,7 +109,7 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 		supportsLoudness:           true,
 		supportsTemperature:        true,
 		defaultSampleRate:          24000,
-		defaultSpeaker:             "shubh",
+		defaultSpeaker:             defaultV3Speaker,
 		paceMin:                    0.5,
 		paceMax:                    2.0,
 		preprocessingAlwaysEnabled: true,
@@ -119,6 +126,33 @@ var ttsModelConfigs = map[string]ttsModelConfig{
 	},
 }
 
+// bulbulV3Speakers are the bulbul:v3 voices. bulbul:v4-flash shares no voice
+// name with bulbul:v3 and refuses every one of them.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var bulbulV3Speakers = []string{
+	"aditya", "ritu", "priya", "neha", "rahul", "pooja", "rohan", "simran", "kavya", "amit", "dev",
+	"ishita", "shreya", "ratan", "varun", "manan", "sumit", "roopa", "kabir", "aayan", "shubh",
+	"ashutosh", "advait", "anand", "tanya", "tarun", "sunny", "mani", "gokul", "vijay", "shruti",
+	"suhani", "mohit", "kavitha", "rehan", "soham", "rupali", "amelia", "sophia",
+}
+
+// defaultModelForVoice picks the model for a service built without one.
+//
+// bulbul:v4-flash is the default, but it refuses a bulbul:v3 voice, so an app
+// that set only a bulbul:v3 voice (as before bulbul:v4-flash became the
+// default) stays on bulbul:v3 rather than failing at its first sentence.
+func defaultModelForVoice(voice string) string {
+	if slices.Contains(bulbulV3Speakers, voice) {
+		slog.Warn(fmt.Sprintf("Voice '%s' is a bulbul:v3 voice and no model was set, so using "+
+			"bulbul:v3 rather than the default bulbul:v4-flash, which refuses it. "+
+			"Set Model: \"bulbul:v3\" to silence this warning, or pick a "+
+			"bulbul:v4-flash voice to move to bulbul:v4-flash.", voice))
+		return modelBulbulV3
+	}
+	return modelBulbulV4Flash
+}
+
 // TTSConfig configures the Sarvam WebSocket TTS service. Optional fields modeled
 // as pointers are omitted from the request when unset, and model-specific fields
 // are dropped for models that do not support them.
@@ -127,8 +161,10 @@ type TTSConfig struct {
 	APIKey string `validate:"required"`
 	// URL overrides the TTS WebSocket endpoint; empty uses the hosted endpoint.
 	URL string
-	// Model is the TTS model; empty uses "bulbul:v3". "bulbul:v4-flash" is also
-	// available. "bulbul:v2" is deprecated: Sarvam's API rejects it.
+	// Model is the TTS model; empty uses "bulbul:v4-flash", the model Sarvam
+	// recommends, or "bulbul:v3" when Voice is a bulbul:v3 voice. Use
+	// "bulbul:v3" for the extension languages bulbul:v4-flash does not serve.
+	// "bulbul:v2" is deprecated: Sarvam's API rejects it.
 	Model string `validate:"omitempty,oneof=bulbul:v2 bulbul:v3-beta bulbul:v3 bulbul:v4-flash"`
 	// Voice is the speaker id; empty uses the model's default speaker.
 	Voice string
@@ -230,7 +266,7 @@ func newSynthesizer(cfg TTSConfig) *synthesizer {
 		cfg.URL = defaultTTSURL
 	}
 	if cfg.Model == "" {
-		cfg.Model = defaultTTSModel
+		cfg.Model = defaultModelForVoice(cfg.Voice)
 	}
 	if cfg.Model == deprecatedTTSModel {
 		slog.Warn("sarvam tts: bulbul:v2 is deprecated, use bulbul:v3 instead")

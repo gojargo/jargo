@@ -424,7 +424,7 @@ func TestStartOpensASession(t *testing.T) {
 		"speech_sample_rate":   wantRate,
 		"target_language_code": "en-IN",
 		"model":                defaultTTSModel,
-		"speaker":              "shubh",
+		"speaker":              ttsModelConfigs[defaultTTSModel].defaultSpeaker,
 		"enable_preprocessing": true,
 		"min_buffer_size":      50.0,
 		"max_chunk_length":     150.0,
