@@ -324,6 +324,52 @@ func TestWebsocketTTSDoesNotReportProcessingMetrics(t *testing.T) {
 	}
 }
 
+// The service reports the characters it sends as TTS usage: per sentence when
+// text is aggregated into sentences, and once for the whole reply when tokens
+// are streamed.
+func TestWebsocketTTSReportsTTSUsage(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		mode  tts.TextAggregationMode
+		steps []any
+		want  []int
+	}{
+		{tts.TextAggregationModeSentence, []any{
+			frames.NewTTSSpeakFrame("Hello."), frames.NewTTSSpeakFrame("Goodbye."),
+		}, []int{7, 9}},
+		{tts.TextAggregationModeToken, []any{
+			frames.NewLLMFullResponseStartFrame(), frames.NewLLMTextFrame("Hello"),
+			frames.NewLLMTextFrame(" there."), frames.NewLLMFullResponseEndFrame(),
+		}, []int{12}},
+	} {
+		t.Run(string(c.mode), func(t *testing.T) {
+			t.Parallel()
+			_, baseURL := newAuraServer(t, auraServerOptions{})
+			svc, _ := newWebsocketTTS(auraTestConfig(baseURL), tts.WithTextAggregationMode(c.mode))
+			noInitial := false
+			steps := slices.Concat(c.steps, []any{300 * time.Millisecond, frames.NewBotStoppedSpeakingFrame()})
+
+			down, _ := runAuraPipeline(t, svc,
+				pipeline.Params{EnableUsageMetrics: new(true), SendInitialEmptyMetrics: &noInitial}, steps...)
+
+			if len(framesOf[*frames.TTSAudioRawFrame](down)) == 0 {
+				t.Error("no audio was played")
+			}
+			var got []int
+			for _, mf := range framesOf[*frames.MetricsFrame](down) {
+				for _, d := range mf.Data {
+					if u, ok := d.(frames.TTSUsageMetricsData); ok {
+						got = append(got, u.Value)
+					}
+				}
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("TTS usage = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // The WebSocket service formats a pronunciation exactly as the HTTP one does.
 func TestWebsocketTTSFormatsPronunciationsLikeHTTP(t *testing.T) {
 	t.Parallel()

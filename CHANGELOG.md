@@ -932,6 +932,8 @@ OpenAI and xAI realtime: a message an `LLMMessagesAppendFrame` appends as the as
 
 Gemini: a one-shot inference returns the whole answer, joining the text of every answer part of the first candidate, rather than its first part alone.
 
+Deepgram WebSocket TTS reports TTS usage metrics: each sentence's characters once it is sent, and a reply streamed token by token once, whole.
+
 ### Added
 
 - `llm.Base.RegisterClientFunction` registers a function the client

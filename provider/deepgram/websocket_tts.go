@@ -534,6 +534,7 @@ func (s *wsSynth) RunTTS(ctx context.Context, text, _ string, yield func(f frame
 		ef.Err = err
 		return yield(ef)
 	}
+	tts.StartUsageMetrics(ctx, text)
 	return nil
 }
 
