@@ -3,10 +3,13 @@ package mcp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -562,6 +565,32 @@ func TestErrorDetail(t *testing.T) {
 	// An error with nothing to say, as a closed-stream error can be.
 	if got := errorDetail(testError("")); got != "mcp.testError" {
 		t.Errorf("errorDetail = %q, want the type of an error carrying no message", got)
+	}
+}
+
+// Each error a dead transport surfaces counts as a lost connection, bare or
+// wrapped, and an error the server itself reported does not.
+func TestIsConnectionLost(t *testing.T) {
+	for name, err := range map[string]error{
+		"the SDK's closed connection": mcpsdk.ErrConnectionClosed,
+		"a closed pipe":               io.ErrClosedPipe,
+		"end of stream":               io.EOF,
+		"a stream cut short":          io.ErrUnexpectedEOF,
+		"a closed socket":             net.ErrClosed,
+		"a broken pipe":               syscall.EPIPE,
+		"a reset connection":          syscall.ECONNRESET,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !isConnectionLost(err) {
+				t.Errorf("%v does not count as a lost connection", err)
+			}
+			if wrapped := fmt.Errorf("calling tool: %w", err); !isConnectionLost(wrapped) {
+				t.Errorf("%v does not count as a lost connection once wrapped", wrapped)
+			}
+		})
+	}
+	if isConnectionLost(testError("upstream unavailable")) {
+		t.Error("an error the server reported counts as a lost connection")
 	}
 }
 

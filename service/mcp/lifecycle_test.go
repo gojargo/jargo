@@ -211,3 +211,89 @@ func TestInitializeNamesTheClientAndAdvertisesNoCapability(t *testing.T) {
 		t.Errorf("capabilities = %s, want none beyond the SDK's empty roots", caps)
 	}
 }
+
+// Concurrent opens share one connection.
+func TestConcurrentStartsOpenOneConnection(t *testing.T) {
+	pool := &serverPool{t: t}
+	c := newClient(pool.dial, Config{})
+	t.Cleanup(func() { _ = c.Close() })
+
+	errs := make(chan error, 3)
+	for range 3 {
+		go func() { errs <- c.Start(t.Context()) }()
+	}
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+	}
+	if got := pool.dials(); got != 1 {
+		t.Errorf("dials = %d, want one connection", got)
+	}
+}
+
+// An open and a close are taken in turn, so the one that reaches the client
+// last decides. An open behind a close leaves a live session for the next
+// call.
+func TestAStartBehindACloseLeavesALiveSession(t *testing.T) {
+	c, pool := pooledClient(t)
+	closing, release := make(chan struct{}), make(chan struct{})
+	pool.set(func(p *serverPool) {
+		p.onClose = func() {
+			close(closing)
+			<-release
+		}
+	})
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	<-closing // the close holds the client
+	started := make(chan error, 1)
+	go func() { started <- c.Start(t.Context()) }()
+	close(release)
+
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := <-started; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := pool.dials(); got != 2 {
+		t.Errorf("dials = %d, want the start to have connected again", got)
+	}
+	if out, err := c.call(t.Context(), "greet", nil); err != nil || out != "hello there" {
+		t.Errorf("call = %q, %v; want the tool's output", out, err)
+	}
+}
+
+// A close behind an open leaves nothing open, and a call after it fails
+// without connecting.
+func TestACloseBehindAStartLeavesNothingOpen(t *testing.T) {
+	connecting, release := make(chan struct{}), make(chan struct{})
+	c, pool := hookedClient(t, func(context.Context) error {
+		close(connecting)
+		<-release
+		return nil
+	})
+	started := make(chan error, 1)
+	go func() { started <- c.Start(t.Context()) }()
+	<-connecting // the start holds the client
+	closed := make(chan error, 1)
+	go func() { closed <- c.Close() }()
+	close(release)
+
+	if err := <-started; err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if err := <-closed; err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := pool.openConnections(); got != 0 {
+		t.Errorf("%d connections are still open", got)
+	}
+	if _, err := c.call(t.Context(), "greet", nil); !errors.Is(err, errNotConnected) {
+		t.Errorf("call = %v, want it to report holding no session", err)
+	}
+	if got := pool.dials(); got != 1 {
+		t.Errorf("dials = %d, want no connection behind the close", got)
+	}
+}
