@@ -72,6 +72,7 @@ VAD. They need the ONNX Runtime, like the getting-started voice agents.
 | [`voice-inworld`](voice/voice-inworld) | Deepgram speech-to-text, an OpenAI LLM and Inworld text-to-speech (over WebSocket). |
 | [`voice-inworld-http`](voice/voice-inworld-http) | Deepgram speech-to-text, an OpenAI LLM and Inworld (over HTTP) text-to-speech. |
 | [`voice-kokoro`](voice/voice-kokoro) | Deepgram speech-to-text, an OpenAI LLM and local Kokoro text-to-speech (espeak-ng and the ONNX Runtime, no server). |
+| [`voice-meta`](voice/voice-meta) | Meta speech-to-text, an OpenAI LLM and Cartesia text-to-speech. |
 | [`voice-minimax`](voice/voice-minimax) | Deepgram speech-to-text, an OpenAI LLM and MiniMax text-to-speech. |
 | [`voice-moonshine`](voice/voice-moonshine) | Local Moonshine speech-to-text (libmoonshine, no server), an OpenAI LLM and Cartesia text-to-speech. |
 | [`voice-mistral`](voice/voice-mistral) | Mistral speech-to-text and text-to- speech, with an OpenAI LLM. |
@@ -296,6 +297,7 @@ Each transcribes the user with one STT service, logging the interim and final tr
 | [`transcription-google`](transcription/transcription-google) | Google Cloud Speech-to-Text. | Google Cloud |
 | [`transcription-google-gemini`](transcription/transcription-google-gemini) | Gemini. | Google AI |
 | [`transcription-gradium`](transcription/transcription-gradium) | Gradium. | Gradium |
+| [`transcription-meta`](transcription/transcription-meta) | Meta. | Meta |
 | [`transcription-mistral`](transcription/transcription-mistral) | Mistral. | Mistral |
 | [`transcription-nvidia`](transcription/transcription-nvidia) | NVIDIA Riva. | NVIDIA |
 | [`transcription-openai`](transcription/transcription-openai) | OpenAI realtime transcription. | OpenAI |

@@ -38,6 +38,7 @@ const (
 	GoogleTTFSP99             = 1570 * time.Millisecond
 	GradiumTTFSP99            = 620 * time.Millisecond
 	GroqTTFSP99               = 1540 * time.Millisecond
+	MetaTTFSP99               = 1920 * time.Millisecond
 	MistralTTFSP99            = 1890 * time.Millisecond
 	OpenAITTFSP99             = 2010 * time.Millisecond
 	OpenAIRealtimeTTFSP99     = 1660 * time.Millisecond
