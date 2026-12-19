@@ -18,6 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Meta Muse Realtime Voice speech-to-speech in `provider/meta/realtime` (`realtime.New`): server or locally driven turns, the conversation seeded as history on each new session, automatic reconnection with backoff, and two delegation modes. `ResponsesDelegation` hands tool work to a Muse model Meta hosts, with the function calls run locally and optional web search. `ClientDelegation` hands it to a local `llmworker` backend worker, which the service adds as a child of the pipeline worker. Settings are checked against the server's limits, a rejected API key is a permanent authentication error, and `ResetConversation` opens a new session with the conversation as its history. New `realtime-meta-responses-delegation`, `realtime-meta-client-delegation`, `realtime-meta-locally-driven-turns` and `persistent-context-meta-realtime-responses-delegation` examples.
 
+### Changed
+
+- **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
+
+### Fixed
+
+- An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.
+
 
 ## [1.9.0] - 2026-12-19
 

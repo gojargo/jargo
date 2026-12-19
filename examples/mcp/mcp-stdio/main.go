@@ -70,7 +70,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	llm.SetSystemInstruction(systemPrompt)
 
 	// https://github.com/modelcontextprotocol/servers/tree/main/src/memory
-	server, err := mcp.Connect(ctx, mcp.Config{
+	server, err := mcp.New(mcp.Config{
 		Command: []string{"npx", "-y", "@modelcontextprotocol/server-memory"},
 		// Env: map[string]string{"MEMORY_FILE_PATH": "/tmp/jargo_memory.jsonl"}, // Optional: specify MEMORY_FILE_PATH
 	})

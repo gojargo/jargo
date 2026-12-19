@@ -26,6 +26,15 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+// connected is a client of dial, started, as a caller of Start holds one.
+func connected(ctx context.Context, dial func(context.Context) mcpsdk.Transport, cfg Config) (*Client, error) {
+	c := newClient(dial, cfg)
+	if err := c.Start(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 // testClient spins up an in-process MCP server exposing one "greet" tool and
 // returns a jargo MCP client connected to it over an in-memory transport.
 func testClient(t *testing.T, filter []string) *Client {
@@ -54,7 +63,7 @@ func testClientWith(t *testing.T, cfg Config) *Client {
 	})
 	go func() { _ = server.Run(ctx, serverT) }()
 
-	c, err := connect(ctx, func(context.Context) mcpsdk.Transport { return clientT }, cfg)
+	c, err := connected(ctx, func(context.Context) mcpsdk.Transport { return clientT }, cfg)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

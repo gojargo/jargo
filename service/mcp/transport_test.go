@@ -107,9 +107,12 @@ func streamableServer(t *testing.T) (string, *recorder) {
 func connectAndCall(t *testing.T, cfg Config) *Client {
 	t.Helper()
 	ctx := context.Background()
-	c, err := Connect(ctx, cfg)
+	c, err := New(cfg)
 	if err != nil {
-		t.Fatalf("Connect: %v", err)
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 	if _, err := c.Tools(ctx); err != nil {
 		t.Fatalf("Tools: %v", err)

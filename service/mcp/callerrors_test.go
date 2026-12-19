@@ -200,7 +200,7 @@ func (p *serverPool) kill() {
 func pooledClient(t *testing.T) (*Client, *serverPool) {
 	t.Helper()
 	pool := &serverPool{t: t}
-	c, err := connect(t.Context(), pool.dial, Config{})
+	c, err := connected(t.Context(), pool.dial, Config{})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -315,7 +315,7 @@ func TestDroppingASessionAnotherCallReplacedClosesNothing(t *testing.T) {
 	}
 	live := held(c)
 
-	if err := c.dropSession(replaced); err != nil {
+	if err := c.dropSession(t.Context(), replaced); err != nil {
 		t.Fatalf("dropSession: %v", err)
 	}
 	if held(c) != live {
