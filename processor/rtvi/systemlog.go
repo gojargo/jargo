@@ -46,7 +46,8 @@ var systemLogs struct {
 
 // systemLogSink is one observer's sink: the lines logged since it last sent,
 // sent in order by a goroutine of its own, so that logging never waits on the
-// pipeline.
+// pipeline. Removing it drops the lines not yet sent and does not wait for the
+// one being sent, which may need the very loop the remover holds.
 type systemLogSink struct {
 	send func(Message)
 
@@ -54,13 +55,12 @@ type systemLogSink struct {
 	cond    *sync.Cond
 	pending []string
 	closed  bool
-	done    chan struct{}
 }
 
 // addSystemLogSink adds a sink sending each log line through send, and returns
 // it for removeSystemLogSink.
 func addSystemLogSink(send func(Message)) *systemLogSink {
-	s := &systemLogSink{send: send, done: make(chan struct{})}
+	s := &systemLogSink{send: send}
 	s.cond = sync.NewCond(&s.mu)
 	go s.run()
 
@@ -160,8 +160,8 @@ func (h *logPackageHandler) WithGroup(name string) slog.Handler {
 	return &c
 }
 
-// removeSystemLogSink removes s and stops its goroutine. Removing it again does
-// nothing.
+// removeSystemLogSink removes s and stops its goroutine, without waiting for
+// the line it may be sending. Removing it again does nothing.
 func removeSystemLogSink(s *systemLogSink) {
 	systemLogs.mu.Lock()
 	if _, ok := systemLogs.sinks[s]; ok {
@@ -183,9 +183,9 @@ func removeSystemLogSink(s *systemLogSink) {
 		return
 	}
 	s.closed = true
+	s.pending = nil
 	s.cond.Signal()
 	s.mu.Unlock()
-	<-s.done
 }
 
 // haveSystemLogSinks reports whether any sink is added.
@@ -208,7 +208,6 @@ func (s *systemLogSink) queue(line string) {
 
 // run sends the lines as they come, until the sink is removed.
 func (s *systemLogSink) run() {
-	defer close(s.done)
 	for {
 		s.mu.Lock()
 		for len(s.pending) == 0 && !s.closed {
@@ -218,12 +217,10 @@ func (s *systemLogSink) run() {
 			s.mu.Unlock()
 			return
 		}
-		lines := s.pending
-		s.pending = nil
+		line := s.pending[0]
+		s.pending = s.pending[1:]
 		s.mu.Unlock()
-		for _, line := range lines {
-			s.send(SystemLog(line))
-		}
+		s.send(SystemLog(line))
 	}
 }
 
