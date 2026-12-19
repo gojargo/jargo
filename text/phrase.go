@@ -51,7 +51,7 @@ func CompilePhrasePattern(phrase string) *regexp.Regexp {
 // phrase to start on a word boundary.
 func startBoundary(r rune) string {
 	switch {
-	case isUnspacedScript(r):
+	case IsUnspacedScript(r):
 		return ""
 	case isPhraseWord(r):
 		return `(?:^|` + phraseNonWordClass + `)`
@@ -64,7 +64,7 @@ func startBoundary(r rune) string {
 // end on a word boundary.
 func endBoundary(r rune) string {
 	switch {
-	case isUnspacedScript(r):
+	case IsUnspacedScript(r):
 		return ""
 	case isPhraseWord(r):
 		return `(?:$|` + phraseNonWordClass + `)`
@@ -79,9 +79,11 @@ func isPhraseWord(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
 }
 
-// isUnspacedScript reports whether r belongs to a script written without spaces
-// between words: Thai, Japanese kana, and the CJK ideographs.
-func isUnspacedScript(r rune) bool {
+// IsUnspacedScript reports whether r belongs to a script written without spaces
+// between words: Thai, Japanese kana, and the CJK ideographs. A word can end
+// at any such character, where text in other scripts ends a word only at a
+// space.
+func IsUnspacedScript(r rune) bool {
 	switch {
 	case r >= 0x0e00 && r <= 0x0e7f, // Thai
 		r >= 0x3040 && r <= 0x30ff,   // Hiragana and Katakana

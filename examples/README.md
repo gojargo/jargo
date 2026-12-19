@@ -187,6 +187,7 @@ too, for the user aggregator's default turn strategies.
 | [`realtime-rime`](realtime/realtime-rime) | Rime's Prism, with server turn detection, tools and transcript logging. | Rime |
 | [`realtime-rime-async-tool`](realtime/realtime-rime-async-tool) | Rime's Prism, with a slow tool that reports an intermediate result and runs while the conversation goes on. | Rime |
 | [`realtime-rime-billing-handoff`](realtime/realtime-rime-billing-handoff) | Rime's Prism handing the call off to billing support mid-conversation: a settings update swaps the instructions, tools and tool fillers. | Rime |
+| [`realtime-soniox-omnio`](realtime/realtime-soniox-omnio) | Soniox Omnio, which detects the turns and interruptions itself, opening the conversation, with a tool, typed input and transcript logging. | Soniox |
 
 ## Features
 

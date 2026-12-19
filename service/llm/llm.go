@@ -868,7 +868,7 @@ func (b *Base) start(ctx context.Context) {
 	// A realtime service can run a tool it was configured with before the
 	// first conversation reaches it, so the handlers of its own tools are
 	// registered up front. Conversations re-sync them from then on.
-	b.SyncToolHandlers(ctx, frames.ToolsSchema{})
+	b.syncToolHandlers(ctx, frames.ToolsSchema{})
 }
 
 // stop ends what start began, and the summary generation in flight, when the
@@ -1726,7 +1726,7 @@ func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir proc
 		// any advertised tool carries, and drop the ones for tools no longer
 		// advertised. A service generating continuously does not get a
 		// conversation per turn, so it also syncs on its own LLMSetToolsFrame.
-		b.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
+		b.syncToolHandlers(ctx, fr.Context.ToolsSchema())
 	}
 	return nil
 }

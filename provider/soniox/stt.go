@@ -153,9 +153,10 @@ var sonioxSTTLanguages = map[language.Language]string{
 	language.Chinese:         "zh",
 }
 
-// sonioxSTTLanguage maps a language to Soniox's code for it, the base code.
-// Bokmål is Norwegian to Soniox, which takes it under "no".
-func sonioxSTTLanguage(l language.Language) string {
+// LanguageCode maps a language to Soniox's code for it, the base code, as the
+// speech-to-text and Omnio APIs take it. Bokmål is Norwegian to Soniox, which
+// takes it under "no".
+func LanguageCode(l language.Language) string {
 	return language.Resolve(l, sonioxSTTLanguages, true)
 }
 
@@ -164,7 +165,7 @@ func sonioxSTTLanguage(l language.Language) string {
 func prepareLanguageHints(hints []string) []string {
 	prepared := make([]string, 0, len(hints))
 	for _, hint := range hints {
-		code := sonioxSTTLanguage(language.Language(hint))
+		code := LanguageCode(language.Language(hint))
 		if !slices.Contains(prepared, code) {
 			prepared = append(prepared, code)
 		}
@@ -307,7 +308,7 @@ func newSTTSettings(cfg Config) *Settings {
 		}
 		s.LanguageHints = settings.Set(hints)
 		if cfg.Language != "" {
-			s.Language = settings.Set(sonioxSTTLanguage(cfg.Language))
+			s.Language = settings.Set(LanguageCode(cfg.Language))
 		}
 	case slices.Contains(language.All(), cfg.Language):
 		s.LanguageHints = settings.Set([]string{cfg.Language.Code()})
@@ -403,7 +404,7 @@ func (c *connector) UpdateSettings(ctx context.Context, changed settings.Changed
 
 // ServiceLanguage names a language the way Soniox does, by its base code.
 func (c *connector) ServiceLanguage(l language.Language) string {
-	return sonioxSTTLanguage(l)
+	return LanguageCode(l)
 }
 
 // WebsocketOptions hands the stream base the connection settings the
@@ -494,7 +495,7 @@ func (c *connector) reportError(ctx context.Context, code json.RawMessage, messa
 		return
 	}
 	var opts []processor.ErrorOption
-	if category := classifyErrorCode(code); category != errclass.Unset {
+	if category := ClassifyErrorCode(code); category != errclass.Unset {
 		opts = append(opts, processor.WithErrorCategory(category))
 	}
 	c.svc.PushError(ctx, msg, nil, opts...)

@@ -594,11 +594,11 @@ func (m *ttsMessage) errorCodeText() string {
 	return string(m.ErrorCode)
 }
 
-// classifyErrorCode is the category of an error Soniox reports in a stream.
+// ClassifyErrorCode is the category of an error Soniox reports in a stream.
 // Its error code is an HTTP status (402 when the account is out of credit, 401
 // for a rejected key, and so on); a code that is missing or not a whole number
 // leaves the category unset, which reports it as unknown.
-func classifyErrorCode(code json.RawMessage) errclass.Category {
+func ClassifyErrorCode(code json.RawMessage) errclass.Category {
 	status, err := strconv.Atoi(string(code))
 	if err != nil {
 		return errclass.Unset
@@ -663,7 +663,7 @@ func (s *ttsSynthesizer) handleError(ctx context.Context, m *ttsMessage) {
 		msg := fmt.Sprintf("Soniox TTS error %s %s (stream %s): %s",
 			m.errorCodeText(), m.ErrorType, streamID, m.ErrorMessage)
 		var opts []processor.ErrorOption
-		if category := classifyErrorCode(m.ErrorCode); category != errclass.Unset {
+		if category := ClassifyErrorCode(m.ErrorCode); category != errclass.Unset {
 			opts = append(opts, processor.WithErrorCategory(category))
 		}
 		s.host.PushError(ctx, msg, nil, opts...)

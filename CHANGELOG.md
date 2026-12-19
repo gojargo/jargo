@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Soniox Omnio speech-to-speech service in `provider/soniox/omnio`. Omnio hears the user, detects turns and interruptions itself, speaks its answers and calls function tools. The service sends the context as the interaction's history and instructions and keeps the first conversation's tools. It reports playback positions on its own or from the app's playback frames, and takes typed text, app events and app state through `SonioxOmnioEventFrame` and `SonioxOmnioStateFrame`. New `realtime-soniox-omnio` example. `text.IsUnspacedScript`, `soniox.LanguageCode` and `soniox.ClassifyErrorCode` are now exported, and `llm.ToolHandlerSyncer` lets a service decide which toolsets its function registry follows.
+
+
 ## [1.9.0] - 2026-12-19
 
 ### Changed

@@ -67,6 +67,27 @@ func (b *Base) SyncToolHandlers(ctx context.Context, tools frames.ToolsSchema) {
 	b.composeSystemInstruction()
 }
 
+// ToolHandlerSyncer is an optional interface a Generator implements to decide
+// which toolsets the registry follows. Every service has SyncToolHandlers
+// through the Base it embeds; a service that defines its own takes over the
+// syncs the base makes, at start and on each conversation, and calls
+// Base.SyncToolHandlers for the toolsets it does follow. A service whose
+// provider fixes its tools when a session opens follows the first
+// conversation's toolset only, say.
+type ToolHandlerSyncer interface {
+	SyncToolHandlers(ctx context.Context, tools frames.ToolsSchema)
+}
+
+// syncToolHandlers syncs the registry through the concrete service, which may
+// decline the toolset (see ToolHandlerSyncer).
+func (b *Base) syncToolHandlers(ctx context.Context, tools frames.ToolsSchema) {
+	if s, ok := b.gen.(ToolHandlerSyncer); ok {
+		s.SyncToolHandlers(ctx, tools)
+		return
+	}
+	b.SyncToolHandlers(ctx, tools)
+}
+
 // ServiceToolsHolder is an optional interface a Generator implements when it
 // accepts tools configured on the service itself, as an alternative to
 // advertising them through the conversation. The realtime services do: their
