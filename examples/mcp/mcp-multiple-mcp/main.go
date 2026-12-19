@@ -77,7 +77,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	llm.SetSystemInstruction(systemPrompt)
 
 	// https://github.com/modelcontextprotocol/servers/tree/main/src/memory
-	memoryMCP, err := mcp.Connect(ctx, mcp.Config{
+	memoryMCP, err := mcp.New(mcp.Config{
 		Command: []string{"npx", "-y", "@modelcontextprotocol/server-memory"},
 		// Env: map[string]string{"MEMORY_FILE_PATH": "/tmp/jargo_memory.jsonl"}, // Optional: specify MEMORY_FILE_PATH
 	})
@@ -89,7 +89,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	// Generate a personal access token. It must be a Fine-grained token, classic tokens are not
 	// supported. (https://github.com/settings/personal-access-tokens)
 	// Set permissions you want to use (eg. "all repositories", "profile: read/write", etc)
-	githubMCP, err := mcp.Connect(ctx, mcp.Config{
+	githubMCP, err := mcp.New(mcp.Config{
 		HTTPURL: "https://api.githubcopilot.com/mcp/",
 		Headers: map[string]string{"Authorization": "Bearer " + os.Getenv("GITHUB_PERSONAL_ACCESS_TOKEN")},
 	})

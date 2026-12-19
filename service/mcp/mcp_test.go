@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -24,6 +27,15 @@ func TestValidate(t *testing.T) {
 	if err := (Config{Command: []string{"x"}, HTTPURL: "http://x"}).Validate(); err == nil {
 		t.Error("two transports should be rejected")
 	}
+}
+
+// connected is a client of dial, started, as a caller of Start holds one.
+func connected(ctx context.Context, dial func(context.Context) mcpsdk.Transport, cfg Config) (*Client, error) {
+	c := newClient(dial, cfg)
+	if err := c.Start(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // testClient spins up an in-process MCP server exposing one "greet" tool and
@@ -54,7 +66,7 @@ func testClientWith(t *testing.T, cfg Config) *Client {
 	})
 	go func() { _ = server.Run(ctx, serverT) }()
 
-	c, err := connect(ctx, func(context.Context) mcpsdk.Transport { return clientT }, cfg)
+	c, err := connected(ctx, func(context.Context) mcpsdk.Transport { return clientT }, cfg)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -104,17 +116,62 @@ type stubGen struct{}
 
 func (stubGen) Generate(context.Context, *frames.LLMContext, llm.Emit) error { return nil }
 
-func TestRegisterAddsToolsToContext(t *testing.T) {
-	ctx := context.Background()
-	c := testClient(t, nil)
-	base := llm.New("test", stubGen{})
-	convo := frames.NewLLMContext("system")
+// Register registers a handler for every tool and hands the tools back without
+// one, for the caller to advertise.
+func TestRegisterRegistersEveryToolAndReturnsThemWithoutHandlers(t *testing.T) {
+	c, _ := searchClient(t, Config{})
+	svc := llm.New("test", stubGen{})
 
-	if err := c.Register(ctx, base, convo); err != nil {
+	tools, err := c.Register(t.Context(), svc)
+	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	tools := convo.Tools()
-	if len(tools) != 1 || tools[0].Name != "greet" {
-		t.Fatalf("convo tools = %+v, want greet", tools)
+	if len(tools) != 2 {
+		t.Fatalf("got %d tools, want the server's two", len(tools))
+	}
+	for _, tool := range tools {
+		if !svc.HasFunction(tool.Name) {
+			t.Errorf("%s is not registered", tool.Name)
+		}
+		if tool.Handler != nil {
+			t.Errorf("%s carries a handler, want an advertise-only tool", tool.Name)
+		}
+	}
+}
+
+// Advertising the tools Register returned beside its own registration does not
+// trip the redundant-registration warning: they carry no handler.
+func TestRegisteredToolsAdvertisedDoNotWarnRedundant(t *testing.T) {
+	c, _ := searchClient(t, Config{})
+	svc := llm.New("test", stubGen{})
+	tools, err := c.Register(t.Context(), svc)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	convo := frames.NewLLMContext("")
+	convo.SetTools(tools)
+	svc.SyncToolHandlers(t.Context(), convo.ToolsSchema())
+
+	if buf.Len() != 0 {
+		t.Errorf("advertising the registered tools logged %q, want nothing", buf.String())
+	}
+	if !svc.HasFunction("search") {
+		t.Error("the registered handler was dropped")
+	}
+}
+
+// Register needs a started client: it reads the session and opens none.
+func TestRegisterOnAnUnstartedClientFails(t *testing.T) {
+	c := newClient(func(context.Context) mcpsdk.Transport {
+		t.Fatal("Register dialed the server")
+		return nil
+	}, Config{})
+	if _, err := c.Register(t.Context(), llm.New("test", stubGen{})); !errors.Is(err, errNotConnected) {
+		t.Errorf("Register = %v, want it to report holding no session", err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -107,9 +108,12 @@ func streamableServer(t *testing.T) (string, *recorder) {
 func connectAndCall(t *testing.T, cfg Config) *Client {
 	t.Helper()
 	ctx := context.Background()
-	c, err := Connect(ctx, cfg)
+	c, err := New(cfg)
 	if err != nil {
-		t.Fatalf("Connect: %v", err)
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
 	}
 	if _, err := c.Tools(ctx); err != nil {
 		t.Fatalf("Tools: %v", err)
@@ -374,6 +378,12 @@ func TestStdioCommandIsConfigured(t *testing.T) {
 	}
 	if !slices.Equal(tr.Command.Args, []string{"server", "--flag"}) {
 		t.Errorf("Args = %v", tr.Command.Args)
+	}
+	if tr.Command.Stderr != os.Stderr {
+		t.Errorf("Stderr = %v, want the server's stderr passed to this process's", tr.Command.Stderr)
+	}
+	if tr.TerminateDuration != 2*time.Second {
+		t.Errorf("TerminateDuration = %v, want 2s", tr.TerminateDuration)
 	}
 }
 

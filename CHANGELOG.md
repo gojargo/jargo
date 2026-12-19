@@ -18,6 +18,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Meta Muse Realtime Voice speech-to-speech in `provider/meta/realtime` (`realtime.New`): server or locally driven turns, the conversation seeded as history on each new session, automatic reconnection with backoff, and two delegation modes. `ResponsesDelegation` hands tool work to a Muse model Meta hosts, with the function calls run locally and optional web search. `ClientDelegation` hands it to a local `llmworker` backend worker, which the service adds as a child of the pipeline worker. Settings are checked against the server's limits, a rejected API key is a permanent authentication error, and `ResetConversation` opens a new session with the conversation as its history. New `realtime-meta-responses-delegation`, `realtime-meta-client-delegation`, `realtime-meta-locally-driven-turns` and `persistent-context-meta-realtime-responses-delegation` examples.
 
+- `provider/keenable`: `WebSearch` gives an agent web search and page reading through Keenable's hosted MCP server, keyless by default, with the pro or realtime search mode pinned on every call. New `features-keenable-web-search` example.
+
+### Changed
+
+- **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
+- **Breaking:** `mcp.Client.Register` is deprecated, takes only the service (or an `LLMSwitcher`, through the new `mcp.FunctionRegistrar`) and returns the tools without their handlers instead of adding them to a context. It needs a started client. Use `Client.Tools` and put its result on the context instead.
+
+### Fixed
+
+- An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.
+- A stdio MCP server's stderr now reaches this process's stderr instead of being discarded, and a server that does not exit once its stdin is closed is signaled after 2 seconds rather than 5.
+- An MCP client names itself `mcp` 0.1.0 in its initialize request and no longer advertises the roots capability with list-change notifications, which it never served.
+- Cleaning up an RTVI observer with system logs on no longer hangs when a log line is being sent at that moment. Removing the sink drops the lines not yet sent instead of waiting for them.
+- Advertising the tools `mcp.Client.Register` registered no longer logs a redundant-registration warning for each of them on the first inference.
+
 
 ## [1.9.0] - 2026-12-19
 

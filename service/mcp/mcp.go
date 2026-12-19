@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -31,7 +32,7 @@ import (
 //nolint:gochecknoglobals // sentinel errors
 var (
 	errNoTransport  = errors.New("mcp: config must set exactly one of Command, SSEURL or HTTPURL")
-	errNotConnected = errors.New("mcp: client holds no session; Connect it before calling its tools")
+	errNotConnected = errors.New("mcp: client is not connected; call Start or Tools before using it")
 )
 
 // maxErrorDetail is how much of a failure's text the model is told. The line
@@ -46,6 +47,18 @@ const (
 	callFailedTemplate = "Error calling MCP tool %s: %s"
 	noResultLine       = "Sorry, could not call the MCP tool"
 )
+
+// stdioTerminationTimeout is how long a stdio server is given to exit on its
+// own once its stdin is closed, before it is signaled to terminate, and again
+// before it is killed.
+const stdioTerminationTimeout = 2 * time.Second
+
+// defaultClientInfo is the implementation the client names in its initialize
+// request: the default of the reference MCP client, which sets none of its
+// own.
+//
+//nolint:gochecknoglobals // read-only
+var defaultClientInfo = &mcpsdk.Implementation{Name: "mcp", Version: "0.1.0"}
 
 // Config selects and configures a single MCP server. Exactly one transport must
 // be set: Command, SSEURL or HTTPURL. The options after each are its own, and
@@ -136,7 +149,9 @@ func (c Config) transport(ctx context.Context) mcpsdk.Transport {
 		cmd := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...)
 		cmd.Env = stdioEnvironment(c.Env)
 		cmd.Dir = c.Cwd
-		return &mcpsdk.CommandTransport{Command: cmd}
+		// What the server reports on stderr goes to this process's.
+		cmd.Stderr = os.Stderr
+		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: stdioTerminationTimeout}
 	case c.SSEURL != "":
 		return &mcpsdk.SSEClientTransport{
 			Endpoint:   c.SSEURL,
@@ -150,28 +165,37 @@ func (c Config) transport(ctx context.Context) mcpsdk.Transport {
 	}
 }
 
-// Client is a connected MCP session.
+// Client is a client of one MCP server. It holds a persistent connection to the
+// server, opened by the first call to [Client.Tools] or ahead of time by
+// [Client.Start]. The tools Tools returns carry their call handlers, so the LLM
+// service registers them when a context advertises them, and closes the
+// connection when the service is cleaned up:
+//
+//	client, err := mcp.New(mcp.Config{...})
+//	tools, err := client.Tools(ctx)
+//	convo.SetTools(tools)
 //
 // A tool call that finds its connection gone drops that session and tells the
-// model what happened, and the call after it connects again. A client that was
-// never connected, or whose owner has closed it, fails the call instead.
+// model what happened, and the call after it connects again.
+//
+// Call [Client.Close] only to release the connection earlier than the
+// service's cleanup. A closed client stays closed until Start or Tools opens it
+// again, and a tool call on one fails.
 type Client struct {
 	filter  map[string]bool
 	fixed   map[string]map[string]any
 	filters map[string]func(string) string
 
 	// dial builds the transport to connect over, and is called again for a
-	// session opened to replace a dead one.
+	// session opened to replace a dead one. The context it is given carries the
+	// opener's values but never ends: a session outlives the call that opened
+	// it, and a stdio server is a subprocess that would be killed with it.
 	dial func(context.Context) mcpsdk.Transport
-	// baseCtx scopes the connection, and is the context every session is opened
-	// under. It is the one Connect was given rather than a caller's own, so a
-	// reconnect does not tie the server to the tool call that happened to
-	// trigger it: a stdio server is a subprocess, and would be killed with it.
-	baseCtx context.Context //nolint:containedctx // the connection's own lifetime, not a call's
 
 	// mu owns the session's lifetime: opening one, closing it, dropping a dead
 	// one, and the reconnect a tool call does. It is held across the connect
-	// and the close, which wait on the server.
+	// and the close, which wait on the server. Waiting for it ends with the
+	// waiter's context or a cancel of its task, as an asyncio lock does.
 	mu      tasks.Mutex
 	session *mcpsdk.ClientSession
 	// wanted records that an owner has asked this client for a session, which is
@@ -180,22 +204,18 @@ type Client struct {
 	wanted bool
 }
 
-// Connect dials the configured MCP server and initializes the session.
-//
-// ctx scopes the connection rather than this call: it is the context every
-// session is opened under, including one opened to replace a session that died,
-// so canceling it ends the server this client talks to.
-func Connect(ctx context.Context, cfg Config) (*Client, error) {
+// New returns a client for the configured MCP server. It does not connect:
+// [Client.Start] or the first [Client.Tools] does.
+func New(cfg Config) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return connect(ctx, cfg.transport, cfg)
+	return newClient(cfg.transport, cfg), nil
 }
 
-func connect(ctx context.Context, dial func(context.Context) mcpsdk.Transport, cfg Config) (*Client, error) {
+func newClient(dial func(context.Context) mcpsdk.Transport, cfg Config) *Client {
 	c := &Client{
 		dial:    dial,
-		baseCtx: ctx,
 		fixed:   cfg.ToolsArguments,
 		filters: cfg.ToolsOutputFilters,
 	}
@@ -205,10 +225,18 @@ func connect(ctx context.Context, dial func(context.Context) mcpsdk.Transport, c
 			c.filter[name] = true
 		}
 	}
-	if _, err := c.openSession(true); err != nil {
-		return nil, err
-	}
-	return c, nil
+	return c
+}
+
+// Start opens the persistent connection to the MCP server and initializes the
+// session, which every later tool call and listing reuses until [Client.Close].
+// It does nothing on a client already connected, and [Client.Tools] calls it.
+//
+// ctx bounds the connect: canceling it stops a connect still in flight. The
+// connection, once open, outlives it.
+func (c *Client) Start(ctx context.Context) error {
+	_, err := c.openSession(ctx, true)
+	return err
 }
 
 // openSession returns the session the caller runs on, opening one if this client
@@ -219,20 +247,39 @@ func connect(ctx context.Context, dial func(context.Context) mcpsdk.Transport, c
 // runs on the session an owner asked for: it may reconnect one that was dropped,
 // but it neither opens a client nobody connected nor reopens one its owner
 // closed.
-func (c *Client) openSession(asOwner bool) (*mcpsdk.ClientSession, error) {
-	c.mu.Lock()
+//
+// A caller canceled while it waits, for the lock or for the connect, gets the
+// cancellation back and leaves no session behind: the connect is stopped, and a
+// session that connected all the same is closed, since nobody is left to hand
+// it to.
+func (c *Client) openSession(ctx context.Context, asOwner bool) (*mcpsdk.ClientSession, error) {
+	if err := c.mu.Acquire(ctx); err != nil {
+		return nil, err
+	}
 	defer c.mu.Unlock()
 	if asOwner {
 		c.wanted = true
 	}
 	if c.wanted && c.session == nil {
-		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "jargo", Version: "0.0.1"}, nil)
+		client := mcpsdk.NewClient(defaultClientInfo, &mcpsdk.ClientOptions{
+			// This client answers none of the server's requests (roots,
+			// sampling, elicitation), so it advertises none. The SDK still
+			// writes an empty roots object, which it cannot leave out.
+			Capabilities: &mcpsdk.ClientCapabilities{},
+		})
 		var (
 			session *mcpsdk.ClientSession
 			err     error
 		)
-		tasks.Await(func() { session, err = client.Connect(c.baseCtx, c.dial(c.baseCtx), nil) })
+		// ctx bounds only the handshake: the transports detach the connection
+		// from it, and the stdio server is started under a context that does
+		// not end.
+		tasks.Await(func() { session, err = client.Connect(ctx, c.dial(context.WithoutCancel(ctx)), nil) })
 		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = closeSession(session)
 			return nil, err
 		}
 		c.session = session
@@ -247,8 +294,10 @@ func (c *Client) openSession(asOwner bool) (*mcpsdk.ClientSession, error) {
 // again. A session outlives its transport, so without this every later call runs
 // on a dead one. Tool calls run at the same time on a single client, so a caller
 // whose session another call has already replaced drops nothing.
-func (c *Client) dropSession(session *mcpsdk.ClientSession) error {
-	c.mu.Lock()
+func (c *Client) dropSession(ctx context.Context, session *mcpsdk.ClientSession) error {
+	if err := c.mu.Acquire(ctx); err != nil {
+		return err
+	}
 	defer c.mu.Unlock()
 	if c.session != session {
 		return nil
@@ -257,26 +306,43 @@ func (c *Client) dropSession(session *mcpsdk.ClientSession) error {
 	return closeSession(session)
 }
 
-// Tools lists the server's tools converted to jargo tools, honoring the filter.
+// Tools returns the server's tools, ready for the LLM service to register,
+// starting the connection if it is not open.
 //
 // Each carries its own handler, so putting the result on an LLMContext is all it
 // takes: the LLM service registers what the context advertises and drops it
-// again when the toolset changes, and the tools and the code answering them stay
-// the same set.
+// again when the toolset changes, and closes the connection when it is cleaned
+// up. Call [Client.Close] only to release it earlier.
 func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
-	session, err := c.openSession(true)
+	session, err := c.openSession(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	var res *mcpsdk.ListToolsResult
+	return c.listTools(ctx, session, true)
+}
+
+// listTools lists the tools session offers, honoring the filter, as jargo tools.
+// attachHandlers gives each its call handler and the cleanup that closes this
+// client; without it the tools are advertise-only.
+func (c *Client) listTools(
+	ctx context.Context, session *mcpsdk.ClientSession, attachHandlers bool,
+) ([]frames.Tool, error) {
+	var (
+		res *mcpsdk.ListToolsResult
+		err error
+	)
 	tasks.Await(func() { res, err = session.ListTools(ctx, nil) })
 	if err != nil {
 		return nil, err
 	}
 	advertised := make(map[string]bool, len(res.Tools))
-	var tools []frames.Tool
 	for _, t := range res.Tools {
 		advertised[t.Name] = true
+	}
+	c.warnUnknownFixedArguments(advertised)
+
+	var tools []frames.Tool
+	for _, t := range res.Tools {
 		if c.filter != nil && !c.filter[t.Name] {
 			continue
 		}
@@ -285,18 +351,16 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 			slog.Error("failed to read an MCP tool", "tool", t.Name, "err", err)
 			continue
 		}
-		tools = append(tools, frames.Tool{
-			Name:        t.Name,
-			Description: t.Description,
-			Parameters:  schema,
-			Handler:     c.handlerFor(t.Name),
+		tool := frames.Tool{Name: t.Name, Description: t.Description, Parameters: schema}
+		if attachHandlers {
+			tool.Handler = c.handlerFor(t.Name)
 			// Every tool here works through this one session, so registering any
 			// of them is what closes it at teardown, and registering all of them
 			// closes it once.
-			Cleanup: c,
-		})
+			tool.Cleanup = c
+		}
+		tools = append(tools, tool)
 	}
-	c.warnUnknownFixedArguments(advertised)
 	return tools, nil
 }
 
@@ -494,21 +558,49 @@ func (in *schemaInliner) ref(n map[string]any, ref string, expanding []string) (
 	return out, true, nil
 }
 
-// Register lists the server's tools, adds them to convo, and registers a handler
-// per tool on base that proxies calls to the MCP server. Existing tools on convo
-// are kept.
-func (c *Client) Register(ctx context.Context, base *llm.Base, convo *frames.LLMContext) error {
-	tools, err := c.Tools(ctx)
+// FunctionRegistrar is what [Client.Register] registers handlers on: an LLM
+// service, or an LLM switcher, which registers on every member.
+type FunctionRegistrar interface {
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
+}
+
+// Register lists the tools of the connected server and registers a handler per
+// tool on registrar, which proxies its calls to the server and closes the
+// connection when the service is cleaned up. It returns the tools without
+// their handlers, for the caller to advertise on a context.
+//
+// It needs a started client: it fails on one nobody started, or whose owner
+// closed it.
+//
+// Deprecated: use [Client.Tools] and put the result on the context; the
+// handlers then register themselves.
+func (c *Client) Register(ctx context.Context, registrar FunctionRegistrar) ([]frames.Tool, error) {
+	session, err := c.activeSession(ctx)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	tools, err := c.listTools(ctx, session, false)
+	if err != nil {
+		return nil, err
 	}
 	for _, t := range tools {
-		if err := base.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c)); err != nil {
-			return err
+		if err := registrar.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c)); err != nil {
+			return nil, err
 		}
 	}
-	convo.SetTools(append(convo.Tools(), tools...))
-	return nil
+	return tools, nil
+}
+
+// activeSession returns the session the client holds, without opening one.
+func (c *Client) activeSession(ctx context.Context) (*mcpsdk.ClientSession, error) {
+	if err := c.mu.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	if c.session == nil {
+		return nil, errNotConnected
+	}
+	return c.session, nil
 }
 
 // call proxies one tool invocation to the MCP server and returns what the model
@@ -545,15 +637,7 @@ func (c *Client) call(ctx context.Context, name string, args json.RawMessage) (s
 		return "", err
 	}
 
-	var sb strings.Builder
-	if res != nil {
-		for _, content := range res.Content {
-			if tc, ok := content.(*mcpsdk.TextContent); ok {
-				sb.WriteString(tc.Text)
-			}
-		}
-	}
-	text := sb.String()
+	text := resultsText(name, res)
 	// A filter owns the output of a successful call.
 	filter, filtered := c.filters[name]
 	switch {
@@ -571,17 +655,21 @@ func (c *Client) call(ctx context.Context, name string, args json.RawMessage) (s
 // callOnSession runs one tool call on the session an owner asked for. It
 // returns what the server answered, or the line the model reads when the call
 // failed, dropping a session the call found gone. Its error is for a call that
-// reached no session at all.
+// reached no session at all, and for a call canceled on the way, whose
+// cancellation goes back to the caller rather than to the model.
 func (c *Client) callOnSession(
 	ctx context.Context, name string, args map[string]any,
 ) (*mcpsdk.CallToolResult, string, error) {
-	session, err := c.openSession(false)
+	session, err := c.openSession(ctx, false)
 	if errors.Is(err, errNotConnected) {
 		// The call reached no session. That is a wiring mistake, so it goes to
 		// the caller, not to the model.
 		return nil, "", err
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "", err
+		}
 		// The connect that replaces a dropped session failed. The model is told
 		// why, and the call after it connects again.
 		slog.Error("an MCP tool call could not connect", "tool", name, "err", err)
@@ -596,12 +684,18 @@ func (c *Client) callOnSession(
 	if err == nil {
 		return res, "", nil
 	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
 	slog.Error("an MCP tool call failed", "tool", name, "err", err)
 	if isConnectionLost(err) {
 		slog.Warn("dropping the MCP session a tool call found gone", "tool", name)
 		// The model still gets the cause of its own call, so a transport that
 		// fails on the way out goes to the log and no further.
-		if dropErr := c.dropSession(session); dropErr != nil {
+		if dropErr := c.dropSession(ctx, session); dropErr != nil {
+			if ctx.Err() != nil {
+				return nil, "", dropErr
+			}
 			slog.Error("an MCP session failed to close after it was dropped", "err", dropErr)
 		}
 	}
@@ -635,6 +729,27 @@ func errorDetail(err error) string {
 	return detail
 }
 
+// resultsText joins the text chunks of a tool's results.
+func resultsText(name string, res *mcpsdk.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	if len(res.Content) == 0 {
+		slog.Error(fmt.Sprintf("Error getting content from %s results.", name))
+		return ""
+	}
+	var sb strings.Builder
+	for i, content := range res.Content {
+		if tc, ok := content.(*mcpsdk.TextContent); ok && tc.Text != "" {
+			slog.Debug(fmt.Sprintf("Tool response chunk %d: %s", i, tc.Text))
+			sb.WriteString(tc.Text)
+		} else {
+			slog.Debug(fmt.Sprintf("Tool response chunk %d carries no text: %T", i, content))
+		}
+	}
+	return sb.String()
+}
+
 // filterResult reshapes a tool's output for the model. A filter that panics
 // reads as the stock line: handing the model the unfiltered output would defeat
 // a filter that exists to cut something out of it.
@@ -652,11 +767,16 @@ func filterResult(name string, filter func(string) string, result string) (out s
 // have been named as the resource behind tools registered on more than one
 // service, and each of those releases it when it is cleaned up.
 //
-// The client stays closed until Tools asks it for a session again. A tool call
-// on a closed client fails rather than reconnecting, since the connection is no
+// The client stays closed until Start or Tools opens it again. A tool call on a
+// closed client fails rather than reconnecting, since the connection is no
 // longer anybody's to hold open.
+//
+// Called from a task that is canceled while it waits for the client, it
+// returns that cancellation and leaves the client as it was.
 func (c *Client) Close() error {
-	c.mu.Lock()
+	if err := c.mu.Acquire(context.Background()); err != nil {
+		return err
+	}
 	defer c.mu.Unlock()
 	c.wanted = false
 	session := c.session

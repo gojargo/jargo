@@ -72,7 +72,7 @@ func runBot(ctx context.Context, t transport.Transport, args runner.Arguments) e
 	// Generate a personal access token. It must be a Fine-grained token, classic tokens are not
 	// supported. (https://github.com/settings/personal-access-tokens)
 	// Set permissions you want to use (eg. "all repositories", "profile: read/write", etc)
-	server, err := mcp.Connect(ctx, mcp.Config{
+	server, err := mcp.New(mcp.Config{
 		HTTPURL: "https://api.githubcopilot.com/mcp/",
 		Headers: map[string]string{"Authorization": "Bearer " + os.Getenv("GITHUB_PERSONAL_ACCESS_TOKEN")},
 	})

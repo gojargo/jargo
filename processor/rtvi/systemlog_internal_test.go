@@ -94,3 +94,41 @@ func TestSystemLogsEnabledAddsASink(t *testing.T) {
 		}
 	})
 }
+
+// Removing a sink while it sends a line returns at once and drops the lines
+// queued behind it: the send may be waiting for the loop the remover holds, as
+// when an observer is cleaned up while the pipeline stops.
+func TestRemovingASinkDoesNotWaitForTheLineBeingSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		rec := &recordingSink{}
+		s := addSystemLogSink(func(m Message) {
+			<-release
+			rec.send(m)
+		})
+
+		slog.Info("the line being sent")
+		synctest.Wait() // the sink is blocked sending it
+		slog.Info("a line queued behind it")
+
+		removed := make(chan struct{})
+		go func() {
+			removeSystemLogSink(s)
+			close(removed)
+		}()
+		synctest.Wait()
+		select {
+		case <-removed:
+		default:
+			t.Fatal("removing the sink waited for the line being sent")
+		}
+
+		close(release)
+		synctest.Wait()
+		for _, m := range rec.messages() {
+			if d, _ := m.Data.(TextData); strings.Contains(d.Text, "queued behind") {
+				t.Errorf("sent %q after the sink was removed", d.Text)
+			}
+		}
+	})
+}

@@ -1,12 +1,17 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -200,7 +205,7 @@ func (p *serverPool) kill() {
 func pooledClient(t *testing.T) (*Client, *serverPool) {
 	t.Helper()
 	pool := &serverPool{t: t}
-	c, err := connect(t.Context(), pool.dial, Config{})
+	c, err := connected(t.Context(), pool.dial, Config{})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -315,7 +320,7 @@ func TestDroppingASessionAnotherCallReplacedClosesNothing(t *testing.T) {
 	}
 	live := held(c)
 
-	if err := c.dropSession(replaced); err != nil {
+	if err := c.dropSession(t.Context(), replaced); err != nil {
 		t.Fatalf("dropSession: %v", err)
 	}
 	if held(c) != live {
@@ -546,6 +551,34 @@ func TestAResultWithNoTextReadsAsTheStockLine(t *testing.T) {
 	}
 }
 
+// A result with no content at all is logged as an error; one whose content
+// carries no text is only noted at debug level.
+func TestAResultWithNoContentLogsAnError(t *testing.T) {
+	for name, tt := range map[string]struct {
+		greeting []mcpsdk.Content
+		logged   bool
+	}{
+		"empty":                {greeting: []mcpsdk.Content{}, logged: true},
+		"another content type": {greeting: []mcpsdk.Content{&mcpsdk.ImageContent{Data: []byte{1}, MIMEType: "image/png"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, pool := pooledClient(t)
+			pool.set(func(p *serverPool) { p.greeting = tt.greeting })
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			if _, err := c.call(t.Context(), "greet", nil); err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got := strings.Contains(buf.String(), "Error getting content from greet results."); got != tt.logged {
+				t.Errorf("logged the missing content = %v, want %v; log:\n%s", got, tt.logged, buf.String())
+			}
+		})
+	}
+}
+
 // The line goes into the conversation, so it is cut to size, and an error with
 // nothing to say names its type rather than leaving the line ending at a colon.
 func TestErrorDetail(t *testing.T) {
@@ -562,6 +595,32 @@ func TestErrorDetail(t *testing.T) {
 	// An error with nothing to say, as a closed-stream error can be.
 	if got := errorDetail(testError("")); got != "mcp.testError" {
 		t.Errorf("errorDetail = %q, want the type of an error carrying no message", got)
+	}
+}
+
+// Each error a dead transport surfaces counts as a lost connection, bare or
+// wrapped, and an error the server itself reported does not.
+func TestIsConnectionLost(t *testing.T) {
+	for name, err := range map[string]error{
+		"the SDK's closed connection": mcpsdk.ErrConnectionClosed,
+		"a closed pipe":               io.ErrClosedPipe,
+		"end of stream":               io.EOF,
+		"a stream cut short":          io.ErrUnexpectedEOF,
+		"a closed socket":             net.ErrClosed,
+		"a broken pipe":               syscall.EPIPE,
+		"a reset connection":          syscall.ECONNRESET,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !isConnectionLost(err) {
+				t.Errorf("%v does not count as a lost connection", err)
+			}
+			if wrapped := fmt.Errorf("calling tool: %w", err); !isConnectionLost(wrapped) {
+				t.Errorf("%v does not count as a lost connection once wrapped", wrapped)
+			}
+		})
+	}
+	if isConnectionLost(testError("upstream unavailable")) {
+		t.Error("an error the server reported counts as a lost connection")
 	}
 }
 
