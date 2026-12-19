@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -377,6 +378,12 @@ func TestStdioCommandIsConfigured(t *testing.T) {
 	}
 	if !slices.Equal(tr.Command.Args, []string{"server", "--flag"}) {
 		t.Errorf("Args = %v", tr.Command.Args)
+	}
+	if tr.Command.Stderr != os.Stderr {
+		t.Errorf("Stderr = %v, want the server's stderr passed to this process's", tr.Command.Stderr)
+	}
+	if tr.TerminateDuration != 2*time.Second {
+		t.Errorf("TerminateDuration = %v, want 2s", tr.TerminateDuration)
 	}
 }
 

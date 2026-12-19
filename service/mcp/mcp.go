@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -46,6 +47,11 @@ const (
 	callFailedTemplate = "Error calling MCP tool %s: %s"
 	noResultLine       = "Sorry, could not call the MCP tool"
 )
+
+// stdioTerminationTimeout is how long a stdio server is given to exit on its
+// own once its stdin is closed, before it is signaled to terminate, and again
+// before it is killed.
+const stdioTerminationTimeout = 2 * time.Second
 
 // defaultClientInfo is the implementation the client names in its initialize
 // request: the default of the reference MCP client, which sets none of its
@@ -143,7 +149,9 @@ func (c Config) transport(ctx context.Context) mcpsdk.Transport {
 		cmd := exec.CommandContext(ctx, c.Command[0], c.Command[1:]...)
 		cmd.Env = stdioEnvironment(c.Env)
 		cmd.Dir = c.Cwd
-		return &mcpsdk.CommandTransport{Command: cmd}
+		// What the server reports on stderr goes to this process's.
+		cmd.Stderr = os.Stderr
+		return &mcpsdk.CommandTransport{Command: cmd, TerminateDuration: stdioTerminationTimeout}
 	case c.SSEURL != "":
 		return &mcpsdk.SSEClientTransport{
 			Endpoint:   c.SSEURL,
