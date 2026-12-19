@@ -293,11 +293,14 @@ func (c *Client) Ask(
 	if err != nil {
 		return nil, Usage{}, fmt.Errorf("%w: cannot write the request: %w", classifier.ErrClassifier, err)
 	}
+	deadline := time.Now().Add(c.timeout)
 	ctx, cancel := context.WithTimeoutCause(ctx, c.timeout, errTimeout)
 	defer cancel()
 	data, err := c.post(ctx, body)
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errTimeout) {
+		// The HTTP client's own timeout is as long and can be the first to
+		// end the request, so a failure past the deadline is the timeout too.
+		if errors.Is(context.Cause(ctx), errTimeout) || !time.Now().Before(deadline) {
 			return nil, Usage{}, fmt.Errorf("%w: Nemotron Decision did not answer within %gs",
 				classifier.ErrClassifier, c.timeout.Seconds())
 		}
