@@ -188,6 +188,9 @@ too, for the user aggregator's default turn strategies.
 | [`realtime-rime`](realtime/realtime-rime) | Rime's Prism, with server turn detection, tools and transcript logging. | Rime |
 | [`realtime-rime-async-tool`](realtime/realtime-rime-async-tool) | Rime's Prism, with a slow tool that reports an intermediate result and runs while the conversation goes on. | Rime |
 | [`realtime-rime-billing-handoff`](realtime/realtime-rime-billing-handoff) | Rime's Prism handing the call off to billing support mid-conversation: a settings update swaps the instructions, tools and tool fillers. | Rime |
+| [`realtime-meta-responses-delegation`](realtime/realtime-meta-responses-delegation) | Meta's Muse Realtime Voice handing tool work to a Muse model Meta hosts, whose function calls run locally, with web search and transcript logging. | Meta |
+| [`realtime-meta-client-delegation`](realtime/realtime-meta-client-delegation) | Meta's Muse Realtime Voice handing tool work to a backend worker running Claude, with its own conversation and tools. | Meta, Anthropic |
+| [`realtime-meta-locally-driven-turns`](realtime/realtime-meta-locally-driven-turns) | Meta's Muse Realtime Voice with the turns ended by a local VAD, and Responses delegation for the tools. | Meta |
 | [`realtime-soniox-omnio`](realtime/realtime-soniox-omnio) | Soniox Omnio, which detects the turns and interruptions itself, opening the conversation, with a tool, typed input and transcript logging. | Soniox |
 
 ## Features
@@ -351,6 +354,7 @@ Tools save, list and load the conversation as files.
 | [`persistent-context-anthropic`](persistent-context/persistent-context-anthropic) | The same on Anthropic. | Deepgram, Cartesia, Anthropic |
 | [`persistent-context-gemini`](persistent-context/persistent-context-gemini) | The same on Gemini, plus a camera tool. | Deepgram, Cartesia, Google AI |
 | [`persistent-context-aws-nova-sonic`](persistent-context/persistent-context-aws-nova-sonic) | The same on Amazon Nova Sonic; loading resets the session. | AWS |
+| [`persistent-context-meta-realtime-responses-delegation`](persistent-context/persistent-context-meta-realtime-responses-delegation) | The same on Meta's Muse Realtime Voice, the tools run through Responses delegation; loading opens a new session. | Meta |
 
 ## RAG and observability
 

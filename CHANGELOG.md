@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Meta speech-to-text in `provider/meta` (`meta.NewSTT`): streams audio to Meta's Muse Voice realtime transcription WebSocket, with endpointing, push-to-talk and diarization modes, language bias, keywords and a locally applied speaker format. A rejected API key is a permanent authentication error. New `stt.MetaTTFSP99`, and new `transcription-meta` and `voice-meta` examples.
 
+- Meta Muse Realtime Voice speech-to-speech in `provider/meta/realtime` (`realtime.New`): server or locally driven turns, the conversation seeded as history on each new session, automatic reconnection with backoff, and two delegation modes. `ResponsesDelegation` hands tool work to a Muse model Meta hosts, with the function calls run locally and optional web search. `ClientDelegation` hands it to a local `llmworker` backend worker, which the service adds as a child of the pipeline worker. Settings are checked against the server's limits, a rejected API key is a permanent authentication error, and `ResetConversation` opens a new session with the conversation as its history. New `realtime-meta-responses-delegation`, `realtime-meta-client-delegation`, `realtime-meta-locally-driven-turns` and `persistent-context-meta-realtime-responses-delegation` examples.
+
 
 ## [1.9.0] - 2026-12-19
 
