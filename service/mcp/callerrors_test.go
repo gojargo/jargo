@@ -1,10 +1,12 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"runtime"
 	"strings"
@@ -544,6 +546,34 @@ func TestAResultWithNoTextReadsAsTheStockLine(t *testing.T) {
 			}
 			if want := "Sorry, could not call the MCP tool"; out != want {
 				t.Errorf("result = %q, want %q", out, want)
+			}
+		})
+	}
+}
+
+// A result with no content at all is logged as an error; one whose content
+// carries no text is only noted at debug level.
+func TestAResultWithNoContentLogsAnError(t *testing.T) {
+	for name, tt := range map[string]struct {
+		greeting []mcpsdk.Content
+		logged   bool
+	}{
+		"empty":                {greeting: []mcpsdk.Content{}, logged: true},
+		"another content type": {greeting: []mcpsdk.Content{&mcpsdk.ImageContent{Data: []byte{1}, MIMEType: "image/png"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, pool := pooledClient(t)
+			pool.set(func(p *serverPool) { p.greeting = tt.greeting })
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			if _, err := c.call(t.Context(), "greet", nil); err != nil {
+				t.Fatalf("call: %v", err)
+			}
+			if got := strings.Contains(buf.String(), "Error getting content from greet results."); got != tt.logged {
+				t.Errorf("logged the missing content = %v, want %v; log:\n%s", got, tt.logged, buf.String())
 			}
 		})
 	}

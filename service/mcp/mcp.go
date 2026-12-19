@@ -637,15 +637,7 @@ func (c *Client) call(ctx context.Context, name string, args json.RawMessage) (s
 		return "", err
 	}
 
-	var sb strings.Builder
-	if res != nil {
-		for _, content := range res.Content {
-			if tc, ok := content.(*mcpsdk.TextContent); ok {
-				sb.WriteString(tc.Text)
-			}
-		}
-	}
-	text := sb.String()
+	text := resultsText(name, res)
 	// A filter owns the output of a successful call.
 	filter, filtered := c.filters[name]
 	switch {
@@ -735,6 +727,27 @@ func errorDetail(err error) string {
 		return string(r[:maxErrorDetail]) + "..."
 	}
 	return detail
+}
+
+// resultsText joins the text chunks of a tool's results.
+func resultsText(name string, res *mcpsdk.CallToolResult) string {
+	if res == nil {
+		return ""
+	}
+	if len(res.Content) == 0 {
+		slog.Error(fmt.Sprintf("Error getting content from %s results.", name))
+		return ""
+	}
+	var sb strings.Builder
+	for i, content := range res.Content {
+		if tc, ok := content.(*mcpsdk.TextContent); ok && tc.Text != "" {
+			slog.Debug(fmt.Sprintf("Tool response chunk %d: %s", i, tc.Text))
+			sb.WriteString(tc.Text)
+		} else {
+			slog.Debug(fmt.Sprintf("Tool response chunk %d carries no text: %T", i, content))
+		}
+	}
+	return sb.String()
 }
 
 // filterResult reshapes a tool's output for the model. A filter that panics
