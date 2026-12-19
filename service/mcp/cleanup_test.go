@@ -178,8 +178,7 @@ func TestAServerNoServiceKnowsAboutIsLeftAlone(t *testing.T) {
 func TestRegisterAlsoReleasesTheServer(t *testing.T) {
 	c, _ := searchClient(t, Config{})
 	svc := newLLM("LLM")
-	convo := frames.NewLLMContext("")
-	if err := c.Register(context.Background(), svc, convo); err != nil {
+	if _, err := c.Register(context.Background(), svc); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 

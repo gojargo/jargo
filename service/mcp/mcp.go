@@ -286,26 +286,43 @@ func (c *Client) dropSession(ctx context.Context, session *mcpsdk.ClientSession)
 	return closeSession(session)
 }
 
-// Tools lists the server's tools converted to jargo tools, honoring the filter.
+// Tools returns the server's tools, ready for the LLM service to register,
+// starting the connection if it is not open.
 //
 // Each carries its own handler, so putting the result on an LLMContext is all it
 // takes: the LLM service registers what the context advertises and drops it
-// again when the toolset changes, and the tools and the code answering them stay
-// the same set.
+// again when the toolset changes, and closes the connection when it is cleaned
+// up. Call [Client.Close] only to release it earlier.
 func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 	session, err := c.openSession(ctx, true)
 	if err != nil {
 		return nil, err
 	}
-	var res *mcpsdk.ListToolsResult
+	return c.listTools(ctx, session, true)
+}
+
+// listTools lists the tools session offers, honoring the filter, as jargo tools.
+// attachHandlers gives each its call handler and the cleanup that closes this
+// client; without it the tools are advertise-only.
+func (c *Client) listTools(
+	ctx context.Context, session *mcpsdk.ClientSession, attachHandlers bool,
+) ([]frames.Tool, error) {
+	var (
+		res *mcpsdk.ListToolsResult
+		err error
+	)
 	tasks.Await(func() { res, err = session.ListTools(ctx, nil) })
 	if err != nil {
 		return nil, err
 	}
 	advertised := make(map[string]bool, len(res.Tools))
-	var tools []frames.Tool
 	for _, t := range res.Tools {
 		advertised[t.Name] = true
+	}
+	c.warnUnknownFixedArguments(advertised)
+
+	var tools []frames.Tool
+	for _, t := range res.Tools {
 		if c.filter != nil && !c.filter[t.Name] {
 			continue
 		}
@@ -314,18 +331,16 @@ func (c *Client) Tools(ctx context.Context) ([]frames.Tool, error) {
 			slog.Error("failed to read an MCP tool", "tool", t.Name, "err", err)
 			continue
 		}
-		tools = append(tools, frames.Tool{
-			Name:        t.Name,
-			Description: t.Description,
-			Parameters:  schema,
-			Handler:     c.handlerFor(t.Name),
+		tool := frames.Tool{Name: t.Name, Description: t.Description, Parameters: schema}
+		if attachHandlers {
+			tool.Handler = c.handlerFor(t.Name)
 			// Every tool here works through this one session, so registering any
 			// of them is what closes it at teardown, and registering all of them
 			// closes it once.
-			Cleanup: c,
-		})
+			tool.Cleanup = c
+		}
+		tools = append(tools, tool)
 	}
-	c.warnUnknownFixedArguments(advertised)
 	return tools, nil
 }
 
@@ -523,21 +538,49 @@ func (in *schemaInliner) ref(n map[string]any, ref string, expanding []string) (
 	return out, true, nil
 }
 
-// Register lists the server's tools, adds them to convo, and registers a handler
-// per tool on base that proxies calls to the MCP server. Existing tools on convo
-// are kept.
-func (c *Client) Register(ctx context.Context, base *llm.Base, convo *frames.LLMContext) error {
-	tools, err := c.Tools(ctx)
+// FunctionRegistrar is what [Client.Register] registers handlers on: an LLM
+// service, or an LLM switcher, which registers on every member.
+type FunctionRegistrar interface {
+	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
+}
+
+// Register lists the tools of the connected server and registers a handler per
+// tool on registrar, which proxies its calls to the server and closes the
+// connection when the service is cleaned up. It returns the tools without
+// their handlers, for the caller to advertise on a context.
+//
+// It needs a started client: it fails on one nobody started, or whose owner
+// closed it.
+//
+// Deprecated: use [Client.Tools] and put the result on the context; the
+// handlers then register themselves.
+func (c *Client) Register(ctx context.Context, registrar FunctionRegistrar) ([]frames.Tool, error) {
+	session, err := c.activeSession(ctx)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	tools, err := c.listTools(ctx, session, false)
+	if err != nil {
+		return nil, err
 	}
 	for _, t := range tools {
-		if err := base.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c)); err != nil {
-			return err
+		if err := registrar.RegisterFunction(t.Name, c.handlerFor(t.Name), llm.WithToolCleanup(c)); err != nil {
+			return nil, err
 		}
 	}
-	convo.SetTools(append(convo.Tools(), tools...))
-	return nil
+	return tools, nil
+}
+
+// activeSession returns the session the client holds, without opening one.
+func (c *Client) activeSession(ctx context.Context) (*mcpsdk.ClientSession, error) {
+	if err := c.mu.Acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer c.mu.Unlock()
+	if c.session == nil {
+		return nil, errNotConnected
+	}
+	return c.session, nil
 }
 
 // call proxies one tool invocation to the MCP server and returns what the model

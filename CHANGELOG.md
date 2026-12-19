@@ -21,10 +21,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
+- **Breaking:** `mcp.Client.Register` is deprecated, takes only the service (or an `LLMSwitcher`, through the new `mcp.FunctionRegistrar`) and returns the tools without their handlers instead of adding them to a context. It needs a started client. Use `Client.Tools` and put its result on the context instead.
 
 ### Fixed
 
 - An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.
+- Advertising the tools `mcp.Client.Register` registered no longer logs a redundant-registration warning for each of them on the first inference.
 
 
 ## [1.9.0] - 2026-12-19
