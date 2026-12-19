@@ -205,6 +205,7 @@ too, for the user aggregator's default turn strategies.
 | [`features-concurrent-llm-evaluation`](features/features-concurrent-llm-evaluation) | Two LLMs answering the same turns in a ParallelPipeline, with one shared UserTurnProcessor. | Deepgram, Cartesia, OpenAI, Groq |
 | [`features-concurrent-llm-rtvi-ignored-sources`](features/features-concurrent-llm-rtvi-ignored-sources) | Keeping a silent evaluator branch's RTVI messages from the client with IgnoredSources. | Deepgram, Cartesia, OpenAI |
 | [`features-custom-frame-processor`](features/features-custom-frame-processor) | A custom processor that pretty-prints metrics frames. | Deepgram, Cartesia, OpenAI |
+| [`features-keenable-web-search`](features/features-keenable-web-search) | Live web search and page reading for a voice agent through Keenable's hosted MCP server, keyless by default. | Deepgram, Cartesia, OpenAI |
 | [`features-live-translation`](features/features-live-translation) | English to Spanish live translation, with a turn opened on every transcript. | Deepgram, Cartesia, OpenAI |
 | [`features-pattern-pair-voice-switching`](features/features-pattern-pair-voice-switching) | Switching TTS voices on `<voice>` tags with a PatternPairAggregator. | Deepgram, Cartesia, OpenAI |
 | [`features-processor-usable`](features/features-processor-usable) | Processor health events, error categories and TTS failover. | Deepgram, Cartesia, ElevenLabs, OpenAI |

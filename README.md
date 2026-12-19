@@ -169,6 +169,7 @@ Pick any per category; each is a small `Config` + constructor.
   [AWS Nova Sonic](https://aws.amazon.com/nova/models/), [xAI](https://x.ai/)
   Realtime, [Rime](https://www.rime.ai/) Prism.
 - **Memory**: [mem0](https://mem0.ai/).
+- **Web search**: [Keenable](https://keenable.ai/).
 
 ## Usage
 
