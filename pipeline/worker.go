@@ -847,6 +847,12 @@ func (t *Worker) Flush(ctx context.Context) error {
 // Origin are set here, because the flush waits on Event and other workers
 // report progress to Origin. A nil probe is a new one.
 func (t *Worker) FlushWithProbe(ctx context.Context, probe *frames.PipelineFlushFrame) error {
+	// A context already done ends the flush before the probe goes out. Once it
+	// is out, the probe can come back before the wait below starts, and the
+	// wait reports an event already set over a done context.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if probe == nil {
 		probe = frames.NewPipelineFlushFrame()
 	}

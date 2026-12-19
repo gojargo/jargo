@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.9.0] - 2026-12-18
+## [1.9.0] - 2026-12-19
 
 ### Changed
 
@@ -514,6 +514,7 @@ Deepgram STT holds an idle session open through the STT base's keepalive: after 
 
 ### Fixed
 
+- `Worker.Flush` and `FlushWithProbe` given a context that is already done return its error, as documented. Before, a probe that made the round trip before the wait began made them return nil.
 - Security: an RTVI client could settle any function call, a server-side
   one included, by sending `llm-function-call-result` with its tool call id.
   The processor now pushes a `ClientFunctionCallResultFrame`, which the LLM
