@@ -47,6 +47,13 @@ const (
 	noResultLine       = "Sorry, could not call the MCP tool"
 )
 
+// defaultClientInfo is the implementation the client names in its initialize
+// request: the default of the reference MCP client, which sets none of its
+// own.
+//
+//nolint:gochecknoglobals // read-only
+var defaultClientInfo = &mcpsdk.Implementation{Name: "mcp", Version: "0.1.0"}
+
 // Config selects and configures a single MCP server. Exactly one transport must
 // be set: Command, SSEURL or HTTPURL. The options after each are its own, and
 // setting one for a transport that is not in use is rejected.
@@ -246,7 +253,12 @@ func (c *Client) openSession(ctx context.Context, asOwner bool) (*mcpsdk.ClientS
 		c.wanted = true
 	}
 	if c.wanted && c.session == nil {
-		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "jargo", Version: "0.0.1"}, nil)
+		client := mcpsdk.NewClient(defaultClientInfo, &mcpsdk.ClientOptions{
+			// This client answers none of the server's requests (roots,
+			// sampling, elicitation), so it advertises none. The SDK still
+			// writes an empty roots object, which it cannot leave out.
+			Capabilities: &mcpsdk.ClientCapabilities{},
+		})
 		var (
 			session *mcpsdk.ClientSession
 			err     error

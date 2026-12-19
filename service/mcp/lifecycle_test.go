@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -185,5 +186,28 @@ func TestACanceledToolCallReturnsItsCancellation(t *testing.T) {
 	}
 	if held(c) != before {
 		t.Error("a canceled call dropped the session")
+	}
+}
+
+// The initialize request names the client as the reference client does and
+// advertises no capability it would have to honor, since the client answers
+// none of the server's requests.
+func TestInitializeNamesTheClientAndAdvertisesNoCapability(t *testing.T) {
+	_, pool := pooledClient(t)
+	pool.mu.Lock()
+	params := pool.sessions[0].InitializeParams()
+	pool.mu.Unlock()
+
+	if info := params.ClientInfo; info == nil || info.Name != "mcp" || info.Version != "0.1.0" {
+		t.Errorf("client info = %+v, want mcp 0.1.0", info)
+	}
+	caps, err := json.Marshal(params.Capabilities)
+	if err != nil {
+		t.Fatalf("marshal capabilities: %v", err)
+	}
+	// The SDK writes an empty roots object whatever it is told (its Roots field
+	// is a struct, not a pointer), so that is the least it can send.
+	if string(caps) != `{"roots":{}}` {
+		t.Errorf("capabilities = %s, want none beyond the SDK's empty roots", caps)
 	}
 }
