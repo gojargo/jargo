@@ -43,11 +43,15 @@ func (b *Base) CurrentSpeaker(contextID string) *frames.TranscriptionSpeaker {
 	return b.ttsContexts[contextID].speaker
 }
 
-// setContextSpeaker records the speaker of the text spoken in a context.
+// setContextSpeaker records the speaker of the text spoken in a context. A
+// context forgotten meanwhile, by an interruption say, is not recorded anew.
 func (b *Base) setContextSpeaker(contextID string, speaker *frames.TranscriptionSpeaker) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
-	c := b.ttsContexts[contextID]
+	c, ok := b.ttsContexts[contextID]
+	if !ok {
+		return
+	}
 	c.speaker = speaker
 	b.ttsContexts[contextID] = c
 }
