@@ -495,34 +495,13 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 	}, t)
 	t.registerEvents()
 
-	pipe = t.maybeAddRTVI(pipe, &cfg)
+	prependRTVI := t.maybeAddRTVI(pipe, &cfg)
 	// Taken again: adding RTVI puts an observer among the caller's, and the
 	// copy above was made before that.
 	t.cfg = cfg
 	t.answerClientReady()
 
-	// A bridged pipeline is wrapped in the two edges before the worker's own
-	// source and sink go around it, so what the pipeline produces is teed onto
-	// the bus and what arrives from the bus enters the pipeline proper. The
-	// edges read the bus when they are set up rather than when they are built,
-	// so the worker need only be attached by the time it runs.
-	if cfg.Bridged != nil {
-		pipe = New(
-			bus.NewEdgeProcessor(bus.EdgeConfig{
-				Worker:        t,
-				Direction:     processor.Upstream,
-				Bridges:       cfg.Bridged,
-				ExcludeFrames: cfg.ExcludeFrames,
-			}),
-			pipe,
-			bus.NewEdgeProcessor(bus.EdgeConfig{
-				Worker:        t,
-				Direction:     processor.Downstream,
-				Bridges:       cfg.Bridged,
-				ExcludeFrames: cfg.ExcludeFrames,
-			}),
-		)
-	}
+	pipe = t.bridge(pipe)
 	if t.clk == nil {
 		t.clk = clock.NewSystem()
 	}
@@ -532,7 +511,14 @@ func NewWorker(pipe processor.Processor, cfg WorkerConfig) *Worker {
 	// They bracket the user pipeline so the worker can inject and observe frames.
 	t.source = processor.NewSource("Worker::Source", t.sourcePush)
 	t.sink = processor.NewSink("Worker::Sink", t.sinkPush)
-	t.pipeline = build(t.source, t.sink, []processor.Processor{pipe})
+	// A worker's own RTVI processor goes outside the edges, so what it pushes
+	// upstream is not teed onto the bus. One the pipeline already holds stays where
+	// it is.
+	procs := []processor.Processor{pipe}
+	if prependRTVI {
+		procs = []processor.Processor{t.rtvi, pipe}
+	}
+	t.pipeline = build(t.source, t.sink, procs)
 	return t
 }
 
@@ -1932,13 +1918,36 @@ var (
 // announced when the worker becomes ready so the others know it can be fed.
 func (t *Worker) Bridged() bool { return t.cfg.Bridged != nil }
 
-// maybeAddRTVI puts an RTVI processor at the head of the pipeline, and its
-// observer alongside the others, unless the pipeline already carries one.
+// bridge wraps the pipeline of a bridged worker in the two bus edges.
+//
+// It comes before the worker's own source and sink go around it, so what the
+// pipeline produces is teed onto the bus and what arrives from the bus enters the
+// pipeline proper. The edges read the bus when they are set up rather than when
+// they are built, so the worker need only be attached by the time it runs.
+func (t *Worker) bridge(pipe processor.Processor) processor.Processor {
+	if t.cfg.Bridged == nil {
+		return pipe
+	}
+	edge := func(dir processor.Direction) processor.Processor {
+		return bus.NewEdgeProcessor(bus.EdgeConfig{
+			Worker:        t,
+			Direction:     dir,
+			Bridges:       t.cfg.Bridged,
+			ExcludeFrames: t.cfg.ExcludeFrames,
+		})
+	}
+	return New(edge(processor.Upstream), pipe, edge(processor.Downstream))
+}
+
+// maybeAddRTVI settles the worker's RTVI processor and puts its observer
+// alongside the others, unless the pipeline already carries them. It reports
+// whether the processor is the worker's own, to be put at the head of the
+// pipeline.
 //
 // A client talks to the session over RTVI, so a pipeline usually wants one and
 // gets it without having to be built for it. A pipeline that already contains
 // one keeps it: adding a second would put it in the frame path twice.
-func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) processor.Processor {
+func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) bool {
 	existing := findRTVI(pipe)
 	hasObserver := slices.ContainsFunc(cfg.Observers, rtvi.IsObserver)
 
@@ -1947,17 +1956,17 @@ func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) proce
 		// The two go together: the processor sends to the client and the
 		// observer is what feeds it.
 		slog.Error("the pipeline has an RTVI processor but no RTVI observer was given; add both")
-		return pipe
+		return false
 	case existing == nil && hasObserver:
 		slog.Error("an RTVI observer was given but the pipeline has no RTVI processor; add both")
-		return pipe
+		return false
 	case existing != nil && hasObserver:
 		slog.Warn("the pipeline already has an RTVI processor and observer, keeping them; " +
 			"a worker adds both itself, so they need not be added by hand")
 		t.rtvi = existing
-		return pipe
+		return false
 	case !boolOrDefault(cfg.EnableRTVI, cfg.Bridged == nil):
-		return pipe
+		return false
 	}
 
 	t.rtvi = cfg.RTVIProcessor
@@ -1971,7 +1980,7 @@ func (t *Worker) maybeAddRTVI(pipe processor.Processor, cfg *WorkerConfig) proce
 	observer := t.rtvi.CreateObserver(params)
 	cfg.Observers = append(append([]processor.Observer(nil), cfg.Observers...), observer)
 
-	return New(t.rtvi, pipe)
+	return true
 }
 
 // answerClientReady has the RTVI processor answer the client being ready with

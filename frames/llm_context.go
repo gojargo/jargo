@@ -786,7 +786,7 @@ func (c *LLMContext) AddToolResult(r ToolResult) {
 	c.mu.Unlock()
 }
 
-// UpdateToolResult rewrites the content of the result message belonging to
+// UpdateToolResult rewrites the content of every result message belonging to
 // toolCallID, reporting whether it found one. Updating in place, rather than
 // appending, is what stops a late result from landing after messages that were
 // added while the call was running, which would separate it from the tool call
@@ -794,15 +794,19 @@ func (c *LLMContext) AddToolResult(r ToolResult) {
 func (c *LLMContext) UpdateToolResult(toolCallID, content string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for i := range c.messages {
-		for j := range c.messages[i].ToolResults {
-			if c.messages[i].ToolResults[j].ID == toolCallID {
-				c.messages[i].ToolResults[j].Content = content
-				return true
+	found := false
+	for _, m := range c.messages {
+		if m.IsLLMSpecific() {
+			continue
+		}
+		for i := range m.ToolResults {
+			if m.ToolResults[i].ID == toolCallID {
+				m.ToolResults[i].Content = content
+				found = true
 			}
 		}
 	}
-	return false
+	return found
 }
 
 // Messages returns a copy of the conversation messages, deep enough that a

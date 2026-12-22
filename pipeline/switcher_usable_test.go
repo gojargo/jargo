@@ -34,7 +34,28 @@ func threeServices(t *testing.T) (pipeline.SwitcherStrategy, []*plainSvc) {
 	for i, s := range svcs {
 		procs[i] = s
 	}
-	return pipeline.NewFailoverStrategy(procs), svcs
+	return failoverOver(t, procs...), svcs
+}
+
+func failoverOver(t *testing.T, services ...processor.Processor) pipeline.SwitcherStrategy {
+	t.Helper()
+	strategy, err := pipeline.NewFailoverStrategy(services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strategy
+}
+
+func TestAStrategyNeedsAService(t *testing.T) {
+	t.Parallel()
+	_, base := pipeline.NewBaseSwitcherStrategy(nil, nil)
+	_, manual := pipeline.NewManualStrategy(nil)
+	_, failover := pipeline.NewFailoverStrategy(nil)
+	for name, err := range map[string]error{"base": base, "manual": manual, "failover": failover} {
+		if err == nil || !strings.Contains(err.Error(), "needs at least one service") {
+			t.Errorf("%s strategy over no services: err = %v", name, err)
+		}
+	}
 }
 
 // failure is the error frame a service pushes, attributed to it.
@@ -107,7 +128,7 @@ func TestConsecutiveErrorsCycleThroughServices(t *testing.T) {
 func TestSingleServiceHasNowhereToGo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		only := newPlainSvc("only")
-		strategy := pipeline.NewFailoverStrategy([]processor.Processor{only})
+		strategy := failoverOver(t, only)
 		only.SetUsable(context.Background(), false)
 
 		if got := strategy.HandleError(failure(only, "error")); got != nil {
@@ -134,7 +155,10 @@ func TestFailoverSkipsServicesThatCannotWork(t *testing.T) {
 func TestManualSwitchRefusesAServiceThatCannotWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first, second := newPlainSvc("first"), newPlainSvc("second")
-		strategy := pipeline.NewManualStrategy([]processor.Processor{first, second})
+		strategy, err := pipeline.NewManualStrategy([]processor.Processor{first, second})
+		if err != nil {
+			t.Fatal(err)
+		}
 		second.SetUsable(context.Background(), false)
 
 		got := strategy.HandleFrame(frames.NewManuallySwitchServiceFrame(second), processor.Downstream)
@@ -496,12 +520,9 @@ func TestStrategySeesEveryErrorFromTheActiveService(t *testing.T) {
 		// it hears about them all, not only the ones that end a service.
 		var mu sync.Mutex
 		var seen []*frames.ErrorFrame
-		recording := func(services []processor.Processor) pipeline.SwitcherStrategy {
-			return &recordingStrategy{
-				SwitcherStrategy: pipeline.NewManualStrategy(services),
-				seen:             &seen,
-				mu:               &mu,
-			}
+		recording := func(services []processor.Processor) (pipeline.SwitcherStrategy, error) {
+			manual, err := pipeline.NewManualStrategy(services)
+			return &recordingStrategy{SwitcherStrategy: manual, seen: &seen, mu: &mu}, err
 		}
 
 		failing := newTagSvc("A:", "FAIL")

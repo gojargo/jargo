@@ -12,6 +12,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/processor/rtvi"
 	"github.com/gojargo/jargo/registry"
 )
 
@@ -388,5 +389,44 @@ func TestBusInboundDrainsAfterWorkerQueuedFrames(t *testing.T) {
 
 		w.StopWhenDone()
 		awaitClosed(t, done, "the run returning")
+	})
+}
+
+// A bridged worker's own RTVI processor sits outside the bus edges: what it
+// pushes upstream stays off the bus, unlike what the pipeline pushes.
+func TestBridgedWorkerKeepsRTVIOutsideTheEdges(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		proc, echo := rtvi.NewProcessor(), newEcho()
+		w := pipeline.NewWorker(pipeline.New(echo), pipeline.WorkerConfig{
+			Params:        pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			Name:          "worker",
+			Bridged:       []string{},
+			EnableRTVI:    new(true),
+			RTVIProcessor: proc,
+			IdleTimeout:   -1,
+		})
+		msgBus := bus.NewAsyncQueueBus()
+		rec := &busRecorder{}
+		msgBus.Subscribe(rec)
+		w.Attach(t.Context(), registry.New(runner), msgBus.Bus, nil)
+		if err := msgBus.Start(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(msgBus.Stop)
+
+		done := runBridged(t, w)
+		for text, p := range map[string]processor.Processor{"from_rtvi": proc, "from_pipeline": echo} {
+			if err := p.PushFrame(t.Context(), frames.NewTextFrame(text), processor.Upstream); err != nil {
+				t.Fatal(err)
+			}
+		}
+		eventuallyTrue(t, "the pipeline's frame reaches the bus", func() bool { return len(rec.texts()) > 0 })
+		w.StopWhenDone()
+		awaitClosed(t, done, "the run returning")
+
+		if got := rec.texts(); len(got) != 1 || got[0][1] != "from_pipeline" {
+			t.Errorf("on the bus: %v, want the pipeline's frame alone", got)
+		}
 	})
 }
