@@ -164,6 +164,14 @@ func TestUpdateToolResult(t *testing.T) {
 		t.Errorf("msg[2] = %+v, want the later turn undisturbed", msgs[2])
 	}
 
+	// Every result answering the call settles, not only the first.
+	c.AddToolResult(frames.ToolResult{ID: "c1", Name: "get_weather", Content: "IN_PROGRESS"})
+	c.UpdateToolResult("c1", "rain")
+	msgs = c.Messages()
+	if msgs[1].ToolResults[0].Content != "rain" || msgs[3].ToolResults[0].Content != "rain" {
+		t.Errorf("messages = %+v, want both results settled", msgs)
+	}
+
 	if c.UpdateToolResult("nope", "x") {
 		t.Error("UpdateToolResult should report false for a call with no result message")
 	}

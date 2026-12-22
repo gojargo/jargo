@@ -13,6 +13,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/processor/turns"
@@ -481,4 +482,35 @@ func TestProposedFramesGoUnresolvedWhileTheUserIsMuted(t *testing.T) {
 			}
 		}
 	})
+}
+
+// setupCountingStop counts how many times it is set up.
+type setupCountingStop struct {
+	*turns.SpeechTimeoutStop
+	setups int
+}
+
+func (s *setupCountingStop) Setup(setup processor.Setup) error {
+	s.setups++
+	return s.SpeechTimeoutStop.Setup(setup)
+}
+
+// The strategies start over on every realtime broadcast, one that finds no
+// transcript dependence left to strip included.
+func TestEveryRealtimeBroadcastStartsTheStrategiesOver(t *testing.T) {
+	stop := &setupCountingStop{SpeechTimeoutStop: turns.NewSpeechTimeoutStop(turns.SpeechTimeoutConfig{})}
+	pair := aggregators.New(frames.NewLLMContext(""), aggregators.WithTurns(turns.Config{
+		Strategies: turns.UserTurnStrategies{
+			Start: []turns.StartStrategy{turns.NewVADStart()}, Stop: []turns.StopStrategy{stop},
+		},
+	}))
+	pipelinetest.RunTest(t, pair.User(), pipelinetest.Options{
+		FramesToSend: []frames.Frame{
+			realtimeMetadata("realtime"), realtimeMetadata("realtime"), realtimeMetadata("realtime"),
+		},
+	})
+	// Once as the pipeline is set up, and once for each broadcast.
+	if stop.setups != 4 {
+		t.Errorf("the strategy was set up %d times, want 4", stop.setups)
+	}
 }

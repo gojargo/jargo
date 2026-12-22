@@ -67,8 +67,9 @@ const EventServiceSwitched = "on_service_switched"
 
 // StrategyFunc builds a strategy over a set of services. A switcher is given the
 // constructor rather than a built strategy, so the strategy is always paired
-// with the services the switcher actually manages.
-type StrategyFunc func(services []processor.Processor) SwitcherStrategy
+// with the services the switcher actually manages. It fails when there is no
+// service to choose from.
+type StrategyFunc func(services []processor.Processor) (SwitcherStrategy, error)
 
 // ServiceSwitcher routes the pipeline through one of several interchangeable
 // services at a time. Every service is started and kept warm, but only the
@@ -123,14 +124,15 @@ func newServiceSwitcherAs(
 	services []processor.Processor,
 	newStrategy StrategyFunc,
 ) (*ServiceSwitcher, error) {
-	if len(services) == 0 {
-		return nil, errNoServices
-	}
 	if newStrategy == nil {
 		newStrategy = NewManualStrategy
 	}
+	strategy, err := newStrategy(services)
+	if err != nil {
+		return nil, err
+	}
 
-	s := &ServiceSwitcher{strategy: newStrategy(services)}
+	s := &ServiceSwitcher{strategy: strategy}
 	if self == nil {
 		self = s
 	}
@@ -473,14 +475,20 @@ type BaseSwitcherStrategy struct {
 
 // NewBaseSwitcherStrategy builds the base of a strategy choosing between
 // services, the first of which starts active. self is the strategy embedding
-// it, which EventServiceSwitched names as its source; nil names the base.
-func NewBaseSwitcherStrategy(self SwitcherStrategy, services []processor.Processor) *BaseSwitcherStrategy {
+// it, which EventServiceSwitched names as its source; nil names the base. It
+// fails when there is no service to choose from.
+func NewBaseSwitcherStrategy(
+	self SwitcherStrategy, services []processor.Processor,
+) (*BaseSwitcherStrategy, error) {
+	if len(services) == 0 {
+		return nil, errNoServices
+	}
 	b := &BaseSwitcherStrategy{self: self, services: services, active: services[0]}
 	if b.self == nil {
 		b.self = b
 	}
 	b.events.Register(EventServiceSwitched, false)
-	return b
+	return b, nil
 }
 
 // switcherStrategyBase seals SwitcherStrategy: a type is a strategy by
@@ -562,15 +570,16 @@ type manualStrategy struct {
 }
 
 // NewManualStrategy builds a strategy that changes the active service only on an
-// explicit request. The first service starts active.
-func NewManualStrategy(services []processor.Processor) SwitcherStrategy {
-	return newManualStrategy(services)
-}
-
-func newManualStrategy(services []processor.Processor) *manualStrategy {
+// explicit request. The first service starts active. It fails when there is no
+// service to choose from.
+func NewManualStrategy(services []processor.Processor) (SwitcherStrategy, error) {
 	m := &manualStrategy{}
-	m.BaseSwitcherStrategy = NewBaseSwitcherStrategy(m, services)
-	return m
+	base, err := NewBaseSwitcherStrategy(m, services)
+	if err != nil {
+		return nil, err
+	}
+	m.BaseSwitcherStrategy = base
+	return m, nil
 }
 
 // HandleFrame activates the service a manual switch request names.
@@ -590,11 +599,16 @@ type failoverStrategy struct {
 
 // NewFailoverStrategy builds a strategy that switches to the next service when
 // the active one reports a non-fatal error, and can still be switched by hand.
-// The failed service stays in the list and can be switched back to.
-func NewFailoverStrategy(services []processor.Processor) SwitcherStrategy {
+// The failed service stays in the list and can be switched back to. It fails
+// when there is no service to choose from.
+func NewFailoverStrategy(services []processor.Processor) (SwitcherStrategy, error) {
 	f := &failoverStrategy{manualStrategy: &manualStrategy{}}
-	f.BaseSwitcherStrategy = NewBaseSwitcherStrategy(f, services)
-	return f
+	base, err := NewBaseSwitcherStrategy(f, services)
+	if err != nil {
+		return nil, err
+	}
+	f.BaseSwitcherStrategy = base
+	return f, nil
 }
 
 // HandleError moves to the next service that can still do its job.

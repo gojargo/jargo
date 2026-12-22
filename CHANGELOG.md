@@ -35,6 +35,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Rime answers an asynchronous call's late result when the assistant aggregator asks for a reply, instead of requesting one itself.
 - **Breaking:** `LLMServiceMetadataFrame.IsRealtimeService` is replaced by `Kind`. Set `Kind: frames.LLMServiceKindRealtime` where it was true, and test `f.Kind.KeepsOwnConversationHistory()`, or the method that names what you need, where it was read.
 - **Breaking:** `llmwithbackend.ConnectorContext.FrontendIsRealtime` is replaced by `FrontendKind`, a `frames.LLMServiceKind`.
+- **Breaking:** `pipeline.StrategyFunc`, `pipeline.NewManualStrategy`, `pipeline.NewFailoverStrategy` and `pipeline.NewBaseSwitcherStrategy` also return an error, for a strategy over no services. They used to panic. Passing `pipeline.NewFailoverStrategy` to a switcher is unchanged; a custom `StrategyFunc` returns `strategy, nil`.
+- An LLM response that starts while an assistant turn is still open starts the turn anew: `on_assistant_turn_started` fires again, and the turn dates from the later start.
 - Replacing the conversation (`LLMMessagesUpdateFrame`, `LLMMessagesTransformFrame`) now cancels the function calls still in progress whose tool message it removes, through the new `frames.LLMCancelFunctionCallsFrame`. Their late results used to run the LLM, and an asynchronous call's result was added to the new conversation. To keep a call running, keep its tool call message and its tool message. A removed call no longer holds back the other calls of its group.
 - An `LLMMessagesUpdateFrame` or `LLMMessagesTransformFrame` with `RunLLM` that reaches the assistant aggregator now runs the LLM once the bot and the user are done talking, together with the results and edits queued behind it. It used to run at once, over the bot's speech.
 - **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
@@ -43,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - `LLMContext.SetMessages` keeps the pointer of each message it leaves in place, and a conversation summary keeps those of the recent messages, so a realtime service can still remove them at its provider afterwards.
+- Writing the assistant's text to the context drops the thought being collected with it, so a later thought no longer starts with an old one.
+- A function call's result settles every tool message answering that call, not only the first.
+- A user's message still waiting for its transcript is no longer written after the user aggregator was cleaned up.
+- The user turn strategies start over on every realtime service broadcast, not only on the first.
+- A bridged worker's own RTVI processor sits outside the bus edges, so what it pushes upstream no longer reaches the other workers.
 - The run a function call canceled by its deadline asks for is no longer lost when a frame that asks for none is queued behind the cancellation.
 - `LLMSwitcher` delivers a client function result to the LLM that made the call, and a request to cancel function calls to every LLM running one of them. Both only reached the active LLM, so a call made before a switch waited until it timed out.
 - An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.

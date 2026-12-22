@@ -827,6 +827,11 @@ func (u *UserAggregator) stopControllers() {
 // exactly once, which is why releasing a shared detector or strategy belongs
 // here rather than at the end of the session.
 func (u *UserAggregator) Cleanup(ctx context.Context) error {
+	// A user's message still waiting for its transcript is not written once this
+	// aggregator is gone. The session ending has written it already.
+	u.mu.Lock()
+	u.cancelHandoff()
+	u.mu.Unlock()
 	if u.vad != nil {
 		u.vad.Cleanup()
 	}
@@ -1023,9 +1028,7 @@ func (u *UserAggregator) handleLLMServiceMetadata(
 	}
 
 	strategies := u.turn.Strategies()
-	if !u.mutateForRealtime(&strategies) {
-		return nil
-	}
+	u.mutateForRealtime(&strategies)
 	if err := u.turn.UpdateStrategies(strategies); err != nil {
 		slog.ErrorContext(ctx, "could not apply the speech-to-speech turn strategies",
 			"processor", u.Name(), "err", err)
@@ -1034,13 +1037,13 @@ func (u *UserAggregator) handleLLMServiceMetadata(
 	return nil
 }
 
-// mutateForRealtime strips the transcript dependence from the chains and reports
-// whether anything changed. Strategies the application configured itself are
-// worth saying out loud, since the change is not what it asked for.
-func (u *UserAggregator) mutateForRealtime(s *turns.UserTurnStrategies) bool {
+// mutateForRealtime strips the transcript dependence from the chains. Strategies
+// the application configured itself are worth saying out loud, since the change is
+// not what it asked for.
+func (u *UserAggregator) mutateForRealtime(s *turns.UserTurnStrategies) {
 	dropped, flipped := s.ApplyRealtimeServiceMode()
 	if len(dropped) == 0 && len(flipped) == 0 {
-		return false
+		return
 	}
 	msg := "speech-to-speech mode: the turn strategies no longer wait on transcripts"
 	args := []any{
@@ -1053,7 +1056,6 @@ func (u *UserAggregator) mutateForRealtime(s *turns.UserTurnStrategies) bool {
 	} else {
 		slog.Debug(msg, args...)
 	}
-	return true
 }
 
 // disableEmptyUserTurnRecovery turns off empty user turn recovery for realtime
@@ -1812,9 +1814,7 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		// It is how an utterance the service speaks, with no response around it to
 		// mark where the turn begins, still gets one, while deferring to a turn the
 		// model already started.
-		if fr.AppendToContext {
-			a.openTurn(ctx)
-		}
+		a.openTurnForSpeech(ctx, fr)
 	case *frames.LLMThoughtStartFrame, *frames.LLMThoughtTextFrame, *frames.LLMThoughtEndFrame:
 		a.routeThought(ctx, f)
 		return nil
@@ -2878,15 +2878,22 @@ func (a *AssistantAggregator) handleSpeakingState(
 	return a.pushDeferredContext(ctx)
 }
 
-// openTurn marks an assistant turn open and reports that the bot has begun.
-// Opening one that is already open changes nothing: the turn belongs to the
-// response, not to each frame of it.
+// openTurnForSpeech opens a turn for speech that will be recorded, when none is
+// open.
+func (a *AssistantAggregator) openTurnForSpeech(ctx context.Context, f *frames.TTSStartedFrame) {
+	a.mu.Lock()
+	open := a.turnStartedAt != ""
+	a.mu.Unlock()
+	if f.AppendToContext && !open {
+		a.openTurn(ctx)
+	}
+}
+
+// openTurn marks an assistant turn open and reports that the bot has begun. A
+// response starting while one is open starts it anew: the turn is reported again,
+// and dates from the later start.
 func (a *AssistantAggregator) openTurn(ctx context.Context) {
 	a.mu.Lock()
-	if a.turnStartedAt != "" {
-		a.mu.Unlock()
-		return
-	}
 	a.turnStartedAt = frames.NowTimestamp()
 	a.mu.Unlock()
 	a.Events().Call(ctx, EventAssistantTurnStarted, a)
@@ -2981,6 +2988,7 @@ func (a *AssistantAggregator) addAggregationToContext(ctx context.Context) (stri
 	a.aggregation, a.aggregationItemIDs = nil, nil
 	if len(parts) > 0 {
 		a.aggregationSpeaker = nil
+		a.resetThought()
 	}
 	taggedAfterLLM := a.taggedAfterLLM
 	a.mu.Unlock()
