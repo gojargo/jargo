@@ -185,6 +185,46 @@ func TestAnInterruptionDoesNotAskForInference(t *testing.T) {
 	})
 }
 
+// Each listed call is canceled, sync or async, and ids not running are ignored.
+func TestACancelFrameCancelsTheListedCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", &advertisedToolGen{})
+		var canceled, sideEffects, rolledBack ids
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			for _, c := range calls {
+				canceled.add(c.ToolCallID)
+			}
+		})
+		if err := svc.RegisterFunction("slow", slowHandler(&sideEffects, &rolledBack),
+			llm.WithCancelOnInterruption(false)); err != nil {
+			t.Fatal(err)
+		}
+
+		run := startCalls(t, svc)
+		defer run.stop(t)
+		run.call("slow")
+		time.Sleep(callDeadline)
+		run.task.QueueFrame(frames.NewLLMCancelFunctionCallsFrame([]string{"call_1", "unknown"}))
+		time.Sleep(callDeadline)
+
+		if got := rolledBack.get(); !slices.Equal(got, []string{"call_1"}) {
+			t.Errorf("rolled back = %v, want [call_1]", got)
+		}
+		if got := canceled.get(); !slices.Equal(got, []string{"call_1"}) {
+			t.Errorf("canceled calls = %v, want [call_1]", got)
+		}
+		var cancels []*frames.FunctionCallCancelFrame
+		for _, f := range run.watch.snapshot() {
+			if c, ok := f.(*frames.FunctionCallCancelFrame); ok {
+				cancels = append(cancels, c)
+			}
+		}
+		if len(cancels) != 1 || cancels[0].ToolCallID != "call_1" || cancels[0].RunLLM {
+			t.Errorf("cancel frames = %+v, want one for call_1 that runs no inference", cancels)
+		}
+	})
+}
+
 // A call canceled by its deadline does not take the runner of sequential calls
 // down with it: the next call still runs.
 func TestTheSequentialRunnerSurvivesATimeout(t *testing.T) {

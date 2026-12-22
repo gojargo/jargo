@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -21,6 +22,18 @@ type LLMMember interface {
 	SyncToolHandlers(ctx context.Context, tools frames.ToolsSchema)
 	// RegisterFunction records a handler for a tool the model may call.
 	RegisterFunction(name string, h llm.FunctionCallHandler, opts ...llm.RegisterOption) error
+}
+
+// clientFunctionWaiter is implemented by a member that sends function calls to
+// the client. The LLM service base implements it.
+type clientFunctionWaiter interface {
+	AwaitsClientFunctionResult(toolCallID string) bool
+}
+
+// functionCallRunner is implemented by a member that runs function calls. The
+// LLM service base implements it.
+type functionCallRunner interface {
+	RunningFunctionCalls() []llm.FunctionCallRunnerItem
 }
 
 // LLMSwitcher routes the conversation through one of several language model
@@ -149,7 +162,20 @@ func (s *LLMSwitcher) RegisterFunction(
 //
 // With WithRetryOnFailover, it also keeps the request being answered, until an
 // interruption or the end of the pipeline makes it outdated.
+//
+// A client's answer to a client function call goes to the LLM that made the
+// call, which may no longer be the active one if the switcher failed over while
+// the call waited for the client.
+//
+// A request to cancel function calls also goes to each inactive LLM running one
+// of them, since a call keeps running on the LLM that made it when the switcher
+// moves to another.
 func (s *LLMSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	if fr, ok := f.(*frames.ClientFunctionCallResultFrame); ok {
+		if caller := s.clientFunctionCaller(fr.ToolCallID); caller != nil && caller != s.ActiveLLM() {
+			return caller.QueueFrame(ctx, f, dir)
+		}
+	}
 	if s.retryOnFailover {
 		if s.requests.shouldDropRetry(f) {
 			return nil
@@ -159,9 +185,53 @@ func (s *LLMSwitcher) ProcessFrame(ctx context.Context, f frames.Frame, dir proc
 	if err := s.ServiceSwitcher.ProcessFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if cf, ok := f.(*frames.LLMContextFrame); ok && cf.Context != nil {
+	switch fr := f.(type) {
+	case *frames.LLMContextFrame:
+		if fr.Context == nil {
+			return nil
+		}
 		for _, l := range s.llms {
-			l.SyncToolHandlers(ctx, cf.Context.ToolsSchema())
+			l.SyncToolHandlers(ctx, fr.Context.ToolsSchema())
+		}
+	case *frames.LLMCancelFunctionCallsFrame:
+		return s.cancelInactiveFunctionCalls(ctx, fr, dir)
+	}
+	return nil
+}
+
+// clientFunctionCaller is the LLM waiting for the client's answer to a client
+// function call, or nil when none is.
+func (s *LLMSwitcher) clientFunctionCaller(toolCallID string) LLMMember {
+	for _, l := range s.llms {
+		if w, ok := l.(clientFunctionWaiter); ok && w.AwaitsClientFunctionResult(toolCallID) {
+			return l
+		}
+	}
+	return nil
+}
+
+// cancelInactiveFunctionCalls hands a cancel request to the inactive LLMs
+// running the calls it lists. The active LLM receives the request through its
+// branch.
+func (s *LLMSwitcher) cancelInactiveFunctionCalls(
+	ctx context.Context, f *frames.LLMCancelFunctionCallsFrame, dir processor.Direction,
+) error {
+	active := s.ActiveLLM()
+	for _, l := range s.llms {
+		runner, ok := l.(functionCallRunner)
+		if !ok || l == active {
+			continue
+		}
+		if !slices.ContainsFunc(runner.RunningFunctionCalls(), func(call llm.FunctionCallRunnerItem) bool {
+			return slices.Contains(f.ToolCallIDs, call.ToolCallID)
+		}) {
+			continue
+		}
+		// A copy, so each LLM's request travels on as a frame of its own.
+		request := frames.NewLLMCancelFunctionCallsFrame(f.ToolCallIDs)
+		request.Reason = f.Reason
+		if err := l.QueueFrame(ctx, request, dir); err != nil {
+			return err
 		}
 	}
 	return nil

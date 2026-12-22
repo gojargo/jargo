@@ -1703,6 +1703,10 @@ func (b *Base) ProcessServiceFrame(ctx context.Context, f frames.Frame, dir proc
 		b.handleSummaryRequest(ctx, fr)
 	case *frames.ClientFunctionCallResultFrame:
 		b.handleClientFunctionCallResult(ctx, fr)
+	case *frames.LLMCancelFunctionCallsFrame:
+		b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
+			return slices.Contains(fr.ToolCallIDs, call.toolCallID)
+		}, fr.Reason, false)
 	case *frames.LLMConfigureOutputFrame:
 		b.setSkipTTS(fr.SkipTTS)
 	case *frames.LLMUpdateSettingsFrame:

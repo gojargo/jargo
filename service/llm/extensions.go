@@ -748,6 +748,9 @@ func (b *Base) RunningFunctionCalls() []FunctionCallRunnerItem {
 // canceled, the call is settled downstream as canceled, and
 // EventFunctionCallsCancelled fires. reason is what triggered the cancellation,
 // for the logs.
+//
+// It does the work of frames.LLMCancelFunctionCallsFrame, for code that holds
+// the service.
 func (b *Base) CancelFunctionCall(ctx context.Context, toolCallID, reason string) {
 	b.cancelFunctionCallTasks(ctx, func(call *functionCall) bool {
 		return call.toolCallID == toolCallID
