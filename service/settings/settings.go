@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -56,6 +55,14 @@ func Set[T any](v T) Opt[T] { return Opt[T]{given: true, value: &v} }
 // one: to stop naming a language and go back to detecting it, say. It differs
 // from leaving the field alone, which asks for no change at all.
 func Cleared[T any]() Opt[T] { return Opt[T]{given: true} }
+
+// NotGiven is the previous value [Changed] reports for a field, or an extra
+// setting, the store did not have before the update gave it. It is distinct
+// from nil, which is the previous value of a field that held no value.
+type NotGiven struct{}
+
+// String implements fmt.Stringer.
+func (NotGiven) String() string { return "NOT_GIVEN" }
 
 // IsGiven reports whether the setting was mentioned at all.
 func (o Opt[T]) IsGiven() bool { return o.given }
@@ -187,11 +194,27 @@ type option interface {
 	AsAny() any
 }
 
+// previous is what a field held, as [Changed] reports it: its value, nil when
+// it held none, or NotGiven when it was never given.
+func previous(o option) any {
+	if !o.IsGiven() {
+		return NotGiven{}
+	}
+	return o.AsAny()
+}
+
+// sameSetting reports whether two fields carry the same thing: both not given,
+// or both given and holding equal values (none counting as a value).
+func sameSetting(a, b option) bool {
+	return a.IsGiven() == b.IsGiven() && reflect.DeepEqual(a.AsAny(), b.AsAny())
+}
+
 //nolint:gochecknoglobals // the reflected interface, resolved once
 var optionType = reflect.TypeFor[option]()
 
 // Changed maps each field a delta altered to the value it held before, so a
-// service can see both what moved and what it is moving away from.
+// service can see both what moved and what it is moving away from. A field the
+// store did not have before reports NotGiven.
 type Changed map[string]any
 
 // Names lists the changed fields in a stable order.
@@ -414,14 +437,14 @@ type Vision struct {
 // the update carries, or one built from the plain names and values it carries
 // instead. It reports false when the update asks for nothing at all.
 //
-// A delta given as plain names and values rather than as a settings value, as
-// one that crossed a process boundary in a type the far end did not know
-// arrives, is read like the plain settings it is.
+// The delta takes precedence: when the update carries one, its plain settings
+// are not read. A delta given as plain names and values rather than as a
+// settings value, as one that crossed a process boundary in a type the far end
+// did not know arrives, is read like the plain settings it is.
 func Resolve(f *frames.ServiceUpdateSettingsFrame, store any) (delta any, ok bool, err error) {
 	values := f.Settings
 	if plain, isMap := f.Delta.(map[string]any); isMap {
-		values = maps.Clone(plain)
-		maps.Copy(values, f.Settings)
+		values = plain
 	} else if f.Delta != nil {
 		return f.Delta, true, nil
 	}
@@ -485,23 +508,134 @@ func SetNamed(v any, name string, value any) error {
 	return nil
 }
 
-// Copy is a copy of a settings value, for code that is to change a delta without
-// changing the one its caller holds. The fields are copied, and the extra
-// settings with them; the values a field holds are shared, which is safe since
-// a field is changed by replacing its value. v must be a pointer to a settings
-// struct.
+// Copy is a deep copy of a settings value, for code that is to change a delta
+// or a store without changing the one its caller holds: the fields, the values
+// they hold and the extra settings are all copied, nested maps, slices and
+// pointers included. The entries of the extensions setting are the exception:
+// each is an extension attached to one service, or one to be attached, so the
+// copy holds the same ones. v must be a pointer to a settings struct.
 func Copy(v any) (any, error) {
 	sv, err := settingsValue(v)
 	if err != nil {
 		return nil, err
 	}
 	c := reflect.New(sv.Type())
-	c.Elem().Set(sv)
-	if extra := extraField(c.Elem()); extra.IsValid() && !extra.IsNil() {
-		values, _ := reflect.TypeAssert[map[string]any](extra)
-		extra.Set(reflect.ValueOf(maps.Clone(values)))
-	}
+	c.Elem().Set((&copier{seen: map[copied]reflect.Value{}}).copy(sv))
 	return c.Interface(), nil
+}
+
+// deepCopier is a value that copies itself deeply. Every Opt is one, since the
+// value it holds is out of the reach of reflection.
+type deepCopier interface {
+	copyDeep(c *copier) any
+}
+
+// copyDeep is o with a deep copy of its value.
+func (o Opt[T]) copyDeep(c *copier) any {
+	if o.value == nil {
+		return o
+	}
+	held := reflect.New(reflect.TypeFor[T]())
+	held.Elem().Set(c.copy(reflect.ValueOf(o.value).Elem()))
+	value, _ := reflect.TypeAssert[*T](held)
+	return Opt[T]{given: o.given, value: value}
+}
+
+// copied identifies a pointer, map or slice already copied.
+type copied struct {
+	ptr uintptr
+	typ reflect.Type
+}
+
+// copier makes deep copies. Each pointer, map and slice is copied once, so
+// values that share one share its copy, and a cycle ends.
+type copier struct {
+	seen map[copied]reflect.Value
+}
+
+//nolint:gochecknoglobals // the reflected type, resolved once
+var extensionsType = reflect.TypeFor[Extensions]()
+
+// copy returns a deep copy of v, of v's type. Functions and channels are
+// shared, and so are the unexported fields of a struct, which are copied as
+// the struct is.
+func (c *copier) copy(v reflect.Value) reflect.Value {
+	if v.CanInterface() && v.Kind() != reflect.Interface {
+		if dc, ok := reflect.TypeAssert[deepCopier](v); ok {
+			return reflect.ValueOf(dc.copyDeep(c))
+		}
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map:
+		return c.copyShared(v)
+	case reflect.Interface:
+		if v.IsNil() {
+			return v
+		}
+		out := reflect.New(v.Type()).Elem()
+		out.Set(c.copy(v.Elem()))
+		return out
+	case reflect.Slice:
+		return c.copySlice(v)
+	case reflect.Array:
+		out := reflect.New(v.Type()).Elem()
+		for i := range v.Len() {
+			out.Index(i).Set(c.copy(v.Index(i)))
+		}
+		return out
+	case reflect.Struct:
+		out := reflect.New(v.Type()).Elem()
+		out.Set(v)
+		for i := range v.NumField() {
+			if field := out.Field(i); field.CanSet() {
+				field.Set(c.copy(v.Field(i)))
+			}
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+// copyShared copies a pointer or a map once, so everything that shares it
+// shares the copy.
+func (c *copier) copyShared(v reflect.Value) reflect.Value {
+	if v.IsNil() {
+		return v
+	}
+	key := copied{v.Pointer(), v.Type()}
+	if done, ok := c.seen[key]; ok {
+		return done
+	}
+	if v.Kind() == reflect.Pointer {
+		out := reflect.New(v.Type().Elem())
+		c.seen[key] = out
+		out.Elem().Set(c.copy(v.Elem()))
+		return out
+	}
+	out := reflect.MakeMapWithSize(v.Type(), v.Len())
+	c.seen[key] = out
+	for it := v.MapRange(); it.Next(); {
+		out.SetMapIndex(c.copy(it.Key()), c.copy(it.Value()))
+	}
+	return out
+}
+
+// copySlice copies a slice and its elements, except the entries of the
+// extensions setting, which are held, not copied.
+func (c *copier) copySlice(v reflect.Value) reflect.Value {
+	if v.IsNil() {
+		return v
+	}
+	out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+	if v.Type() == extensionsType {
+		reflect.Copy(out, v)
+		return out
+	}
+	for i := range v.Len() {
+		out.Index(i).Set(c.copy(v.Index(i)))
+	}
+	return out
 }
 
 // NewDelta builds an empty delta of the same type as store, for an update that
@@ -599,10 +733,10 @@ func ApplyFields(store, delta any) (Changed, error) {
 			u.field.Set(reflect.ValueOf(Set(mergeExtensions(held, added))))
 			continue
 		}
-		if reflect.DeepEqual(s.AsAny(), d.AsAny()) {
+		if sameSetting(s, d) {
 			continue
 		}
-		changed[u.name] = s.AsAny()
+		changed[u.name] = previous(s)
 		u.field.Set(u.value)
 	}
 	applyExtra(sv, dv, changed)
@@ -648,15 +782,17 @@ func applyExtra(store, delta reflect.Value, changed Changed) {
 		storeExtra.Set(reflect.MakeMap(storeExtra.Type()))
 	}
 	for _, key := range deltaExtra.MapKeys() {
-		newVal := deltaExtra.MapIndex(key).Interface()
-		var old any
+		newVal := deltaExtra.MapIndex(key)
+		var old any = NotGiven{}
 		if cur := storeExtra.MapIndex(key); cur.IsValid() {
 			old = cur.Interface()
-			if reflect.DeepEqual(old, newVal) {
+			if reflect.DeepEqual(old, newVal.Interface()) {
 				continue
 			}
 		}
-		storeExtra.SetMapIndex(key, reflect.ValueOf(newVal))
+		// The value is set as the map holds it, so a key given no value is
+		// stored with none rather than removed.
+		storeExtra.SetMapIndex(key, newVal)
 		changed[key.String()] = old
 	}
 }

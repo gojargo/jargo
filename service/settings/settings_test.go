@@ -192,6 +192,55 @@ func TestApplyClearingASettingIsAChange(t *testing.T) {
 	}
 }
 
+// Clearing a setting a store never had is a change too: what was not given is
+// given no value.
+func TestApplyNoneIsAValidValue(t *testing.T) {
+	t.Parallel()
+
+	current := &settings.TTS{}
+	changed, err := settings.Apply(current, &settings.TTS{Language: settings.Cleared[string]()})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if !changed.Has("language") {
+		t.Fatalf("changed = %v, want language reported", changed)
+	}
+	if changed["language"] != (settings.NotGiven{}) {
+		t.Errorf("previous language = %v, want NOT_GIVEN", changed["language"])
+	}
+	if _, ok := current.Language.Value(); ok || !current.Language.IsGiven() {
+		t.Errorf("language = %v, want it given no value", current.Language)
+	}
+}
+
+// An extra setting given no value is stored with none, and reported changed
+// once.
+func TestApplyStoresAnExtraGivenNoValue(t *testing.T) {
+	t.Parallel()
+
+	current := &settings.TTS{}
+	current.Extra = map[string]any{"speed": 1.0}
+	delta := &settings.TTS{Extra: map[string]any{"speed": nil, "pace": nil}}
+	changed, err := settings.Apply(current, delta)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if changed["speed"] != 1.0 || changed["pace"] != (settings.NotGiven{}) {
+		t.Errorf("changed = %v, want speed from 1.0 and pace from NOT_GIVEN", changed)
+	}
+	want := map[string]any{"speed": nil, "pace": nil}
+	if !reflect.DeepEqual(current.Extra, want) {
+		t.Errorf("extra = %v, want %v", current.Extra, want)
+	}
+	again, err := settings.Apply(current, delta)
+	if err != nil {
+		t.Fatalf("apply again: %v", err)
+	}
+	if len(again) != 0 {
+		t.Errorf("changed again = %v, want nothing", again)
+	}
+}
+
 func TestApplyGivingAValueToAClearedSetting(t *testing.T) {
 	t.Parallel()
 
@@ -375,6 +424,46 @@ func TestFromMapRefusesAValueThatDoesNotFit(t *testing.T) {
 	}
 }
 
+func TestFromMapModelField(t *testing.T) {
+	t.Parallel()
+
+	var delta settings.LLM
+	if err := settings.FromMap(&delta, map[string]any{"model": "gpt-4o", "temperature": 0.7}); err != nil {
+		t.Fatalf("from map: %v", err)
+	}
+	if delta.Model.Or("") != "gpt-4o" || delta.Temperature.Or(0) != 0.7 {
+		t.Errorf("model = %v, temperature = %v, want gpt-4o and 0.7", delta.Model, delta.Temperature)
+	}
+}
+
+func TestFromMapLLMSettings(t *testing.T) {
+	t.Parallel()
+
+	var delta settings.LLM
+	err := settings.FromMap(&delta, map[string]any{"temperature": 0.5, "max_tokens": 1000, "custom_param": true})
+	if err != nil {
+		t.Fatalf("from map: %v", err)
+	}
+	if delta.Temperature.Or(0) != 0.5 || delta.MaxTokens.Or(0) != 1000 {
+		t.Errorf("temperature = %v, max_tokens = %v, want 0.5 and 1000", delta.Temperature, delta.MaxTokens)
+	}
+	if !reflect.DeepEqual(delta.Extra, map[string]any{"custom_param": true}) {
+		t.Errorf("extra = %v, want custom_param", delta.Extra)
+	}
+}
+
+func TestFromMapSTTSettings(t *testing.T) {
+	t.Parallel()
+
+	var delta settings.STT
+	if err := settings.FromMap(&delta, map[string]any{"language": "fr", "model": "whisper-large"}); err != nil {
+		t.Fatalf("from map: %v", err)
+	}
+	if delta.Language.Or("") != "fr" || delta.Model.Or("") != "whisper-large" {
+		t.Errorf("language = %v, model = %v, want fr and whisper-large", delta.Language, delta.Model)
+	}
+}
+
 func TestFromMapEmpty(t *testing.T) {
 	t.Parallel()
 
@@ -432,6 +521,8 @@ func TestFromMapThenApply(t *testing.T) {
 	t.Parallel()
 
 	current := store("alice", "en")
+	current.Model = settings.Set("eleven_flash_v2_5")
+	current.Extra = map[string]any{"stability": 0.5, "speed": 1.0}
 
 	var delta settings.TTS
 	if err := settings.FromMap(&delta, map[string]any{"voice_id": "bob", "speed": 1.2}); err != nil {
@@ -446,6 +537,9 @@ func TestFromMapThenApply(t *testing.T) {
 	if got := changed.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("changed = %v, want %v", got, want)
 	}
+	if changed["voice"] != "alice" || changed["speed"] != 1.0 {
+		t.Errorf("previous voice = %v, speed = %v, want alice and 1.0", changed["voice"], changed["speed"])
+	}
 	if v, _ := current.Voice.Value(); v != "bob" {
 		t.Errorf("voice = %v, want bob", v)
 	}
@@ -454,6 +548,73 @@ func TestFromMapThenApply(t *testing.T) {
 	}
 	if current.Extra["speed"] != 1.2 {
 		t.Errorf("extra speed = %v, want 1.2", current.Extra["speed"])
+	}
+	if current.Extra["stability"] != 0.5 {
+		t.Errorf("extra stability = %v, want 0.5 left alone", current.Extra["stability"])
+	}
+}
+
+func TestFromMapPreservesModel(t *testing.T) {
+	t.Parallel()
+
+	current := &settings.LLM{Temperature: settings.Set(0.7)}
+	current.Model = settings.Set("gpt-4o")
+	var delta settings.LLM
+	if err := settings.FromMap(&delta, map[string]any{"model": "gpt-4o-mini", "temperature": 0.9}); err != nil {
+		t.Fatalf("from map: %v", err)
+	}
+	changed, err := settings.Apply(current, &delta)
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	if got := changed.Names(); !reflect.DeepEqual(got, []string{"model", "temperature"}) {
+		t.Errorf("changed = %v, want model and temperature", got)
+	}
+	if changed["model"] != "gpt-4o" {
+		t.Errorf("previous model = %v, want gpt-4o", changed["model"])
+	}
+	if current.Model.Or("") != "gpt-4o-mini" || current.Temperature.Or(0) != 0.9 {
+		t.Errorf("model = %v, temperature = %v, want gpt-4o-mini and 0.9", current.Model, current.Temperature)
+	}
+}
+
+// The given fields of each shared settings type are the ones set.
+func TestGivenFieldsOfEachType(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		delta any
+		want  map[string]any
+	}{
+		{
+			"llm", &settings.LLM{Temperature: settings.Set(0.7), Seed: settings.Set(42)},
+			map[string]any{"temperature": 0.7, "seed": 42},
+		},
+		{"tts", &settings.TTS{Voice: settings.Set("alice")}, map[string]any{"voice": "alice"}},
+		{
+			"stt", &settings.STT{Language: settings.Set("en"), Model: settings.Set("whisper-large")},
+			map[string]any{"language": "en", "model": "whisper-large"},
+		},
+	}
+	for _, tc := range cases {
+		given, err := settings.Given(tc.delta)
+		if err != nil {
+			t.Fatalf("%s: given: %v", tc.name, err)
+		}
+		if !reflect.DeepEqual(given, tc.want) {
+			t.Errorf("%s: given = %v, want %v", tc.name, given, tc.want)
+		}
+	}
+}
+
+// Every value is given, the zero values of their types included.
+func TestIsGivenWithValues(t *testing.T) {
+	t.Parallel()
+
+	if !settings.Set(0).IsGiven() || !settings.Set("").IsGiven() || !settings.Set(false).IsGiven() ||
+		!settings.Set(42).IsGiven() || !settings.Set("hello").IsGiven() {
+		t.Error("a value set reads as not given")
 	}
 }
 
@@ -488,6 +649,72 @@ func TestOptStates(t *testing.T) {
 	}
 	if got := set.Or("fallback"); got != "value" {
 		t.Errorf("Or = %q, want the value it holds", got)
+	}
+}
+
+// A copy is deep: changing a value nested in the copy leaves the original
+// alone.
+func TestCopyIsDeep(t *testing.T) {
+	t.Parallel()
+
+	s := &settings.Base{Model: settings.Set("gpt-4o"), Extra: map[string]any{"nested": map[string]any{"a": 1}}}
+	c, err := settings.Copy(s)
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	copied, _ := c.(*settings.Base)
+	if copied.Model.Or("") != "gpt-4o" {
+		t.Errorf("model = %v, want gpt-4o", copied.Model)
+	}
+	if !reflect.DeepEqual(copied.Extra, map[string]any{"nested": map[string]any{"a": 1}}) {
+		t.Errorf("extra = %v, want the original's", copied.Extra)
+	}
+	nested, _ := copied.Extra["nested"].(map[string]any)
+	nested["a"] = 999
+	original, _ := s.Extra["nested"].(map[string]any)
+	if got := original["a"]; got != 1 {
+		t.Errorf("original nested a = %v, want 1", got)
+	}
+}
+
+// A value a setting holds is copied too, so changing a list in the copy leaves
+// the original's alone.
+func TestCopyCopiesTheValuesSettingsHold(t *testing.T) {
+	t.Parallel()
+
+	type listSettings struct {
+		settings.Base
+		Terms settings.Opt[[]string] `settings:"terms"`
+	}
+	s := &listSettings{Terms: settings.Set([]string{"coffee"})}
+	c, err := settings.Copy(s)
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	copied, _ := c.(*listSettings)
+	terms, _ := copied.Terms.Value()
+	terms[0] = "tea"
+	if got, _ := s.Terms.Value(); got[0] != "coffee" {
+		t.Errorf("original terms = %v, want [coffee]", got)
+	}
+}
+
+// The extensions a copy holds are the original's own: each is attached to one
+// service, so a copy of one would be attached to none.
+func TestCopyKeepsTheExtensionsHeld(t *testing.T) {
+	t.Parallel()
+
+	held := &extensionStub{"held"}
+	var s settings.LLM
+	s.Extensions = settings.Set(settings.Extensions{held})
+	c, err := settings.Copy(&s)
+	if err != nil {
+		t.Fatalf("Copy: %v", err)
+	}
+	copied, _ := c.(*settings.LLM)
+	got, _ := copied.Extensions.Value()
+	if len(got) != 1 || got[0] != any(held) {
+		t.Errorf("extensions = %v, want the one held", got)
 	}
 }
 

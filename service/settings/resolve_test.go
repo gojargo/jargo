@@ -71,6 +71,27 @@ func TestResolveBuildsADeltaFromPlainSettings(t *testing.T) {
 	}
 }
 
+// TestResolveTakesAPlainDeltaOverThePlainSettings checks a delta that arrived
+// as plain names and values still takes precedence: the plain settings beside
+// it are not read, as for a typed delta.
+func TestResolveTakesAPlainDeltaOverThePlainSettings(t *testing.T) {
+	f := frames.NewTTSUpdateSettingsFrame(nil)
+	f.Delta = map[string]any{"voice": "nova"}
+	f.Settings = map[string]any{"voice": "ignored", "speed": 1.5}
+
+	delta, ok, err := settings.Resolve(&f.ServiceUpdateSettingsFrame, &settings.TTS{})
+	if err != nil || !ok {
+		t.Fatalf("Resolve: %v, %v", ok, err)
+	}
+	typed, _ := delta.(*settings.TTS)
+	if typed == nil || typed.Voice.Or("") != "nova" {
+		t.Fatalf("Resolve built %v, want voice nova from the delta", delta)
+	}
+	if len(typed.Extra) != 0 {
+		t.Errorf("extra = %v, want nothing from the plain settings", typed.Extra)
+	}
+}
+
 // TestResolveReportsAnEmptyUpdate checks that an update asking for nothing is
 // reported as such rather than as an empty delta a service would go on to apply.
 func TestResolveReportsAnEmptyUpdate(t *testing.T) {

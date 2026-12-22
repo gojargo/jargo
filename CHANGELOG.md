@@ -32,6 +32,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An MCP client names itself `mcp` 0.1.0 in its initialize request and no longer advertises the roots capability with list-change notifications, which it never served.
 - Cleaning up an RTVI observer with system logs on no longer hangs when a log line is being sent at that moment. Removing the sink drops the lines not yet sent instead of waiting for them.
 - Advertising the tools `mcp.Client.Register` registered no longer logs a redundant-registration warning for each of them on the first inference.
+- **Breaking:** `settings.Changed` reports the new `settings.NotGiven` as the previous value of a field or extra setting the store did not have, instead of nil. Nil now only means the field held no value. A check for nil meaning "unset before" should test for `settings.NotGiven{}` as well.
+- `settings.Copy` is now a deep copy: nested maps, slices and pointers in the fields and in `Extra` are copied, so changing a copy no longer changes the original. The extensions an LLM store holds are the exception and stay shared.
+- Clearing a setting a store never had (`settings.Cleared` on a field that was not given) is now applied and reported as a change, instead of being taken as no change.
+- An `Extra` key an update gives as nil is now stored with no value and reported changed once. It used to be removed from the store and reported changed on every re-send.
+- A settings update whose delta arrived as plain names and values now takes that delta alone, as for a typed delta. The plain `Settings` map beside it used to be merged in and to override it.
+- The streaming Deepgram STT service now sends its settings' `Extra` keys as query parameters, and a key of `Extra` that names a setting the update does not give sets that setting, at construction and on every update. They used to be stored and to reopen the session without reaching Deepgram. New `deepgram.Config.Settings` overrides the settings the other fields give.
 
 
 ## [1.9.0] - 2026-12-19
