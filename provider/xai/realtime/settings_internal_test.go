@@ -581,3 +581,21 @@ func TestPlainTurnDetectionWithoutATypeIsServerVAD(t *testing.T) {
 		t.Errorf("properties = %+v, want server VAD with its tuning", sp)
 	}
 }
+
+// SetSystemInstruction reaches the session properties, which keep their own copy
+// of the prompt, and so the session.
+func TestSetSystemInstructionReachesTheSessionProperties(t *testing.T) {
+	for _, instruction := range []string{"AGENT", ""} {
+		s, sent := offlineService(t, Config{Instructions: "APP"}, 24000, 24000)
+		s.SetSystemInstruction(instruction)
+		if got := s.live.SystemInstruction.Or(""); got != instruction {
+			t.Errorf("system instruction = %q, want %q", got, instruction)
+		}
+		if got := s.sessionProperties().Instructions; got != instruction {
+			t.Errorf("properties' instructions = %q, want %q", got, instruction)
+		}
+		if got := sendAndCapture(t, s, sent).Instructions; got != instruction {
+			t.Errorf("instructions sent = %q, want %q", got, instruction)
+		}
+	}
+}

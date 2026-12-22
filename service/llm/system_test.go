@@ -72,6 +72,46 @@ func TestAppendedInstructionsSurviveANewBase(t *testing.T) {
 	})
 }
 
+// heldInstruction is the system instruction the service's settings hold.
+func heldInstruction(t *testing.T, svc *llm.Base) string {
+	t.Helper()
+	held, ok := svc.CurrentSettings().(*settings.LLM)
+	if !ok {
+		t.Fatalf("settings are a %T, want *settings.LLM", svc.CurrentSettings())
+	}
+	return held.SystemInstruction.Or("")
+}
+
+func TestSetSystemInstructionReplacesThePromptAndKeepsAppendedText(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", plainGenerator{})
+		svc.SetSystemInstruction("APP")
+		svc.AppendSystemInstruction("GUIDE")
+		svc.SetSystemInstruction("AGENT")
+		if got := heldInstruction(t, svc); got != "AGENT\n\nGUIDE" {
+			t.Errorf("system instruction = %q, want %q", got, "AGENT\n\nGUIDE")
+		}
+	})
+}
+
+func TestASettingsFrameReplacesTheSetSystemInstruction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeLLM", plainGenerator{})
+		svc.SetSystemInstruction("AGENT")
+		task, stop := runLLM(t, svc)
+		defer stop()
+		task.QueueFrame(frames.NewLLMUpdateSettingsFrame(&settings.LLM{
+			SystemInstruction: settings.Set("NEW"),
+		}))
+		if !waitFor(3*time.Second, func() bool { return svc.SystemInstruction() == "NEW" }) {
+			t.Fatalf("system instruction = %q, want NEW", svc.SystemInstruction())
+		}
+		if got := heldInstruction(t, svc); got != "NEW" {
+			t.Errorf("settings hold %q, want NEW", got)
+		}
+	})
+}
+
 func TestComposingIsRepeatable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := llm.New("FakeLLM", plainGenerator{})

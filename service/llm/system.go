@@ -31,12 +31,42 @@ func (b *Base) SystemInstruction() string {
 	return b.systemInstruction
 }
 
-// SetSystemInstruction replaces the base system prompt and rebuilds the
-// composed instruction from it. It is what an LLMUpdateSettingsFrame carrying a
-// system instruction ends up calling.
+// SetSystemInstruction sets the application's prompt on a service whose pipeline
+// is not running yet, in place of the one it has; empty for no prompt.
+//
+// It is for code that is handed an LLM service and configures it before frames
+// can reach it. It does the work of an LLMUpdateSettingsFrame whose delta sets
+// the system instruction; once the pipeline runs, use that frame. Text from
+// AppendSystemInstruction still composes after the prompt.
 func (b *Base) SetSystemInstruction(instruction string) {
+	// Applying an update also reaches settings that keep their own copy of the
+	// prompt, such as a realtime service's session properties.
+	if err := b.applySystemInstruction(instruction); err != nil {
+		slog.Error("setting the system instruction", "service", b.Name(), "err", err)
+	}
 	b.setBaseSystemInstruction(instruction)
 	b.composeSystemInstruction()
+}
+
+// applySystemInstruction merges an update giving only the system instruction
+// into the settings. An empty one clears it.
+func (b *Base) applySystemInstruction(instruction string) error {
+	b.settingsMu.Lock()
+	defer b.settingsMu.Unlock()
+	store := b.settingsStore()
+	delta, err := settings.NewDelta(store)
+	if err != nil {
+		return err
+	}
+	var value any
+	if instruction != "" {
+		value = instruction
+	}
+	if err = settings.SetNamed(delta, "system_instruction", value); err != nil {
+		return err
+	}
+	_, err = settings.Apply(store, delta)
+	return err
 }
 
 // setBaseSystemInstruction replaces the base system prompt without composing,
