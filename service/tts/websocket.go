@@ -434,20 +434,29 @@ func (w *Websocket) resetConnection(ctx context.Context) {
 	w.svc.Connect(ctx)
 }
 
-// wsHandler adapts the service to the wsservice base. A redial gives the service
-// its chance to prepare, then ends the audio contexts of the connection it
-// replaces before closing it.
+// wsHandler adapts the service to the wsservice base.
 type wsHandler struct{ w *Websocket }
 
 func (h wsHandler) ConnectWebsocket(ctx context.Context) error {
 	return h.w.svc.ConnectWebsocket(ctx)
 }
 
-func (h wsHandler) DisconnectWebsocket(ctx context.Context) error {
+// PrepareReconnect begins a redial: it gives the service its chance to prepare,
+// then ends the audio contexts of the connection being replaced. It comes ahead
+// of any wait before the new handshake, so a reply cut off by the drop does not
+// stay open through it, and what is spoken next opens a context of its own.
+func (h wsHandler) PrepareReconnect(ctx context.Context) {
 	if p, ok := h.w.svc.(WebsocketReconnectPreparer); ok {
 		p.PrepareReconnectWebsocket(ctx)
+		if ctx.Err() != nil {
+			// Canceled as the service waited: the redial goes no further.
+			return
+		}
 	}
 	h.w.closeConnectionContexts()
+}
+
+func (h wsHandler) DisconnectWebsocket(ctx context.Context) error {
 	return h.w.svc.DisconnectWebsocket(ctx)
 }
 

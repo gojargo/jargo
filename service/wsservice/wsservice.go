@@ -101,6 +101,14 @@ type Handler interface {
 	Usable() bool
 }
 
+// ReconnectPreparer is an optional interface a Handler implements when it has
+// something to do as each reconnect attempt begins. PrepareReconnect comes
+// ahead of everything else, the wait failed handshakes may still ask for
+// included, so what it settles does not wait that out.
+type ReconnectPreparer interface {
+	PrepareReconnect(ctx context.Context)
+}
+
 // Config configures a Base. A zero field takes its default.
 type Config struct {
 	// ReconnectOnError says whether a failed connection is reconnected at all.
@@ -410,10 +418,17 @@ func reportError(
 }
 
 // reconnectWebsocket closes what is left of the old connection and opens a new
-// one, then checks it is really there. It waits first while failed handshakes
+// one, then checks it is really there. Once the handler has prepared (see
+// ReconnectPreparer), it waits while failed handshakes
 // still hold back a new one, as when a refused handshake's Retry-After asks for
 // longer than the receive loop's own backoff.
 func (b *Base) reconnectWebsocket(ctx context.Context, attempt int) (bool, error) {
+	if p, ok := b.handler.(ReconnectPreparer); ok {
+		p.PrepareReconnect(ctx)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+	}
 	if wait := b.handshakeWait(); wait > 0 {
 		slog.Debug("waiting before reconnecting websocket", "wait", wait)
 		b.sleep(ctx, wait)

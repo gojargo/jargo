@@ -2,12 +2,15 @@ package tts
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/gojargo/jargo/service/wsservice"
+	"github.com/gojargo/jargo/service/wsutil"
 )
 
 // hookedWSSynth records the hooks the base calls around a redial and a
@@ -67,6 +70,37 @@ func TestARedialPreparesBeforeTheContextsEnd(t *testing.T) {
 		defer syn.hmu.Unlock()
 		if !slices.Equal(syn.hooks, want) {
 			t.Errorf("hooks = %q, want %q", syn.hooks, want)
+		}
+	})
+}
+
+// TestARedialEndsTheContextsBeforeItWaits checks the replaced connection's
+// contexts end as the redial begins, not after the wait a refused handshake
+// asked for: a reply cut off by the drop does not stay open through it.
+func TestARedialEndsTheContextsBeforeItWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		syn := newWSSynth()
+		b := newTestBase("WebsocketTTS", syn)
+		syn.ws = NewWebsocket(b, syn, wsservice.Options{})
+		b.setTurnContextID("turn")
+		refused := &wsutil.HandshakeError{
+			StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"10"}}, Err: errConnectionReset,
+		}
+		if err := syn.ws.WebsocketConnect(t.Context(), func(context.Context) error { return refused }); err == nil {
+			t.Fatal("the refused handshake succeeded")
+		}
+
+		done := make(chan bool, 1)
+		go func() { done <- syn.ws.TryReconnect(t.Context()) }()
+		time.Sleep(time.Second)
+		if syn.Connected() {
+			t.Error("reconnected before the wait was over")
+		}
+		if b.turnContextID() == "turn" {
+			t.Error("the turn is still on the dropped connection's context while the redial waits")
+		}
+		if !<-done {
+			t.Error("the redial failed")
 		}
 	})
 }
