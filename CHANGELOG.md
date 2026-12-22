@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An MCP client names itself `mcp` 0.1.0 in its initialize request and no longer advertises the roots capability with list-change notifications, which it never served.
 - Cleaning up an RTVI observer with system logs on no longer hangs when a log line is being sent at that moment. Removing the sink drops the lines not yet sent instead of waiting for them.
 - Advertising the tools `mcp.Client.Register` registered no longer logs a redundant-registration warning for each of them on the first inference.
+- The streaming Deepgram STT service now sends its settings' `Extra` keys as query parameters, and a key of `Extra` that names a setting the update does not give sets that setting, at construction and on every update. They used to be stored and to reopen the session without reaching Deepgram. New `deepgram.Config.Settings` overrides the settings the other fields give.
 
 
 ## [1.9.0] - 2026-12-19

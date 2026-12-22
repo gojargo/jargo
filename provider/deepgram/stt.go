@@ -121,6 +121,12 @@ type Config struct {
 	// ExtraQuery sets arbitrary additional Deepgram query parameters not modeled
 	// above; values override any param of the same name set from other fields.
 	ExtraQuery map[string]string
+	// Settings overrides the settings the fields above give, field by field,
+	// and is applied after them: a field it does not give keeps the value they
+	// set, and one given no value (settings.Cleared) leaves the parameter out.
+	// A key of its Extra that names a setting it does not give sets that
+	// setting; any other key is sent as a query parameter of that name.
+	Settings *Settings
 
 	// TTFSP99 overrides the measured transcript latency the turn strategies
 	// size their wait by; nil uses stt.DeepgramTTFSP99, and zero means no wait.
@@ -163,7 +169,23 @@ func buildSTT(cfg Config, opts ...stt.Option) *stt.StreamService {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultHost
 	}
-	c := &connector{cfg: cfg, live: newSettings(cfg)}
+	live := newSettings(cfg)
+	if cfg.Settings != nil {
+		// The delta is synced first: an unset field of a delta is not given,
+		// so a matching key of its Extra can still be promoted to it. On the
+		// merged store every field already holds a default and the value
+		// would be dropped.
+		if delta, err := settings.Copy(cfg.Settings); err == nil {
+			d, _ := delta.(*Settings)
+			syncExtraToFields(d, d.Extra)
+			if _, err := settings.Apply(live, d); err != nil {
+				slog.Warn("deepgram: the configured settings could not be applied", "err", err)
+			}
+		}
+	}
+	// The store is synced too, so it holds the values that will be used.
+	syncExtraToFields(live, live.Extra)
+	c := &connector{cfg: cfg, live: live}
 	svc := stt.NewStream("DeepgramSTT", c, cfg.SampleRate, opts...)
 	// The connector is handed the service it drives, so a session can record
 	// the finalize it asks for, which Deepgram's answer then confirms.
@@ -181,10 +203,9 @@ func deepgramLanguage(l language.Language) string {
 // streaming and pre-recorded. Settings and SegmentedSTTSettings embed it and add
 // the settings only their own API accepts.
 //
-// Model and Language come from settings.STT. On the segmented service, any
-// other Deepgram request parameter can be passed through Extra, and a key of
-// Extra that names one of the settings below sets that setting instead (see
-// syncExtraToFields).
+// Model and Language come from settings.STT. Any other Deepgram request
+// parameter can be passed through Extra, and a key of Extra that names one of
+// the settings below sets that setting instead (see syncExtraToFields).
 type BaseSTTSettings struct {
 	settings.STT
 
@@ -356,6 +377,16 @@ func (cfg *Config) query(sampleRate int, live *Settings) url.Values {
 	addAll(q, "language_hint", live.LanguageHint.Or(nil))
 	setStrOpt(q, "version", live.Version.Or(""))
 
+	// Any remaining values in Extra, the keys that name no setting.
+	for key, value := range live.Extra {
+		if value == nil {
+			continue
+		}
+		for _, v := range queryValues(value) {
+			q.Add(key, v)
+		}
+	}
+
 	for k, v := range cfg.ExtraQuery {
 		q.Set(k, v)
 	}
@@ -428,10 +459,21 @@ func (c *connector) Metadata() stt.Metadata {
 // Settings is the configuration a caller may change while the pipeline runs.
 func (c *connector) Settings() any { return c.live }
 
-// UpdateSettings asks for the session to be reopened whenever anything but a
-// local setting changed. Deepgram takes the rest as query parameters when the
-// session opens, so a change reaches it only by opening another.
+// PrepareSettings promotes the keys of an update's Extra that name a setting to
+// that setting, implementing stt.SettingsPreparer.
+func (c *connector) PrepareSettings(delta any) error {
+	if d, ok := delta.(*Settings); ok {
+		syncExtraToFields(d, d.Extra)
+	}
+	return nil
+}
+
+// UpdateSettings keeps the store unambiguous after an update, and asks for the
+// session to be reopened whenever anything but a local setting changed.
+// Deepgram takes the rest as query parameters when the session opens, so a
+// change reaches it only by opening another.
 func (c *connector) UpdateSettings(_ context.Context, changed settings.Changed) (bool, error) {
+	syncExtraToFields(c.live, c.live.Extra)
 	return len(changed.Except(localSTTFields...)) > 0, nil
 }
 
