@@ -676,6 +676,14 @@ func TestTrackerWithTransforms(t *testing.T) {
 		}
 	})
 
+	t.Run("without a transform the caption follows each word", func(t *testing.T) {
+		tr := plainTracker("hello world")
+		tr.AddWord("hello")
+		if got := tr.AccumulatedUserFacingText(); got != "hello" || tr.Suppress() {
+			t.Fatalf("shown = %q, suppressed = %v, want the word shown", got, tr.Suppress())
+		}
+	})
+
 	t.Run("words before the transform are not suppressed", func(t *testing.T) {
 		tr := billing("")
 		addWords(tr, "Your", "balance", "is")
