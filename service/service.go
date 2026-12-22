@@ -9,6 +9,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"iter"
 	"log/slog"
 	"slices"
@@ -80,7 +81,13 @@ const EventDisconnected = "on_disconnected"
 // provider: it fires EventConnectionError with the message, then pushes the
 // error frame. forceTreatAsPermanent says the failure will keep recurring, as
 // it does once reconnecting has been given up on.
+//
+// A connection attempt given up on because ctx was canceled, by an interruption
+// say, did not fail, and is not reported.
 func (b *Base) ReportConnectionError(ctx context.Context, ef *frames.ErrorFrame, forceTreatAsPermanent bool) {
+	if errors.Is(ctx.Err(), context.Canceled) && errors.Is(ef.Err, context.Canceled) {
+		return
+	}
 	b.Events().Call(ctx, EventConnectionError, b.Self(), ef.Error)
 	b.PushErrorFrame(ctx, ef, forceTreatAsPermanent)
 }

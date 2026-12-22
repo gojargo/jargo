@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -1205,5 +1206,49 @@ func TestTTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
 	b, _ := newTTS(Config{APIKey: "k", VoiceID: testVoiceID, Language: language.French})
 	if got := b.TextAggregationLanguage(); got != "fr" {
 		t.Errorf("sentence language = %q, want fr", got)
+	}
+}
+
+// interruptedConnection is a connection whose writes are cut off by an
+// interruption.
+type interruptedConnection struct {
+	deadConnection
+	interrupt context.CancelFunc
+}
+
+func (c interruptedConnection) Write(ctx context.Context, _ websocket.MessageType, _ []byte) error {
+	c.interrupt()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRunTTSInterruptedSendKeepsTheConnection checks an interruption arriving
+// while a sentence is sent is not taken for a dead connection: nothing is
+// reported, and the connection is neither dropped nor dialed again.
+func TestRunTTSInterruptedSendKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
+	s := newSynthesizer(ttsConfig(endpoint))
+	host := &ttsHost{}
+	s.SetAudioContextHost(host)
+	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.ws.SetWebsocket(interruptedConnection{interrupt: cancel})
+
+	yielded := 0
+	err := s.RunTTS(ctx, "hi", "c1", func(frames.Frame) error { yielded++; return nil })
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("RunTTS = %v, want the cancellation", err)
+	}
+	if _, kept := s.ws.Websocket().(interruptedConnection); !kept {
+		t.Error("the connection was replaced")
+	}
+	if dials, _ := seen.connections(); dials != 0 {
+		t.Errorf("dialed %d times, want none", dials)
+	}
+	if errs := host.pushedErrors(); yielded != 0 || len(errs) != 0 {
+		t.Errorf("yielded %d frames and reported %d errors, want none", yielded, len(errs))
 	}
 }

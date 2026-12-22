@@ -679,6 +679,10 @@ func (s *ttsSynthesizer) RunTTS(
 		s.Connect(ctx)
 	}
 	if err := s.send(ctx, map[string]any{keyType: ttsClientDelta, "delta": text}); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID

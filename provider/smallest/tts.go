@@ -467,6 +467,10 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 		s.Connect(ctx)
 	}
 	if err := s.send(ctx, s.buildMsg(text, contextID, true)); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID

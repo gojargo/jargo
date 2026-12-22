@@ -439,6 +439,10 @@ func (s *synthesizer) RunTTS(
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
+	}
 
 	// There was no connection to send on, or the server's view of it is unknown
 	// from here, so the sentence's speech is stopped and the connection is

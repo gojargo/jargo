@@ -403,6 +403,10 @@ func (b *wsTTS) RunTTS(
 		return errWebsocketUnavailable
 	}
 	if err := b.sendSentence(ctx, text, contextID, yield); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID

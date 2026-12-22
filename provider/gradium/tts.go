@@ -634,6 +634,10 @@ func (s *ttsConn) RunTTS(ctx context.Context, text, contextID string, yield func
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
+	}
 	if yield != nil {
 		stopped := frames.NewTTSStoppedFrame()
 		stopped.ContextID = contextID

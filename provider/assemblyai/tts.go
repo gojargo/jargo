@@ -949,6 +949,10 @@ func (s *synthesizer) RunTTS(
 	}
 
 	if err := s.sendText(ctx, text, contextID); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		s.yieldStopped(contextID, yield)
 		s.Disconnect(ctx)
 		s.Connect(ctx)

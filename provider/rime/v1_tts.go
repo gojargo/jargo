@@ -741,6 +741,10 @@ func (s *v1Synthesizer) RunTTS(
 	if err == nil {
 		return nil
 	}
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
+	}
 	// The connection's state is unknown from here, so the sentence's speech is
 	// stopped and the connection is dropped and dialed again.
 	if yield != nil {

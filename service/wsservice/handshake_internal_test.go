@@ -363,3 +363,32 @@ func TestAReceiveLoopReconnectThatWakesEarlyIsNotHeldBack(t *testing.T) {
 		t.Errorf("the reconnect came after %v, want it as the sleep ended", waited)
 	}
 }
+
+// A handshake given up on because its caller was canceled did not fail, however
+// many there are in a row; one that ran out of time did.
+func TestACanceledHandshakeIsNotCounted(t *testing.T) {
+	e := newGateEnv(t, 0, nil)
+	for range ConnectMaxFailures + 1 {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := e.base.WebsocketConnect(ctx, e.rec.report, func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled handshake = %v, want the cancellation", err)
+		}
+	}
+	if e.base.ConnectHeldBack() || !e.rec.Usable() || len(e.rec.all()) != 0 {
+		t.Errorf("held back = %v, usable = %v, reported %q; want the cancellations to leave no trace",
+			e.base.ConnectHeldBack(), e.rec.Usable(), e.rec.all())
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	_ = e.base.WebsocketConnect(ctx, e.rec.report, func(ctx context.Context) error { return ctx.Err() })
+	e.base.mu.Lock()
+	defer e.base.mu.Unlock()
+	if e.base.handshakeFailures != 1 {
+		t.Errorf("failures = %d after a handshake that timed out, want 1", e.base.handshakeFailures)
+	}
+}

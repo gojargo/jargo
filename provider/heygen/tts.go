@@ -717,6 +717,10 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 		s.Connect(ctx)
 	}
 	if err := s.sendText(ctx, text, contextID); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err
 		_ = yield(ef)

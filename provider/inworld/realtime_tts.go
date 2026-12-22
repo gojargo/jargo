@@ -759,6 +759,10 @@ func (s *realtimeSynthesizer) RunTTS(
 	}
 
 	if err := s.sendTurnText(ctx, text, contextID, yield); err != nil {
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
+		}
 		if yield != nil {
 			stopped := frames.NewTTSStoppedFrame()
 			stopped.ContextID = contextID
