@@ -1006,6 +1006,10 @@ func NewLLMSetToolChoiceFrame(choice ToolChoice) *LLMSetToolChoiceFrame {
 // swap the conversation wholesale, for example when restoring a saved session
 // or resetting the conversation without rebuilding the pipeline. It is a data
 // frame, so the replacement is ordered against the surrounding conversation.
+//
+// A function call still in progress whose tool message the new messages do not
+// include is canceled. To keep a call running, keep its tool call message and
+// its tool message.
 type LLMMessagesUpdateFrame struct {
 	BaseDataFrame
 	// Messages replaces the context's current messages.
@@ -1029,6 +1033,9 @@ func NewLLMMessagesUpdateFrame(messages []Message) *LLMMessagesUpdateFrame {
 // tool returned, dropping the turns about a topic the user asked to forget. It
 // is a data frame, so the rewrite is ordered against the surrounding
 // conversation.
+//
+// A function call still in progress whose tool message the transform removes is
+// canceled, as with LLMMessagesUpdateFrame.
 type LLMMessagesTransformFrame struct {
 	BaseDataFrame
 	// Transform takes the context's current messages and returns what they

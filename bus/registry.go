@@ -111,6 +111,7 @@ func init() {
 	Types.Register("InterruptionFrame", &frames.InterruptionFrame{})
 	Types.Register("InterruptionWorkerFrame", &frames.InterruptionWorkerFrame{})
 	Types.Register("LLMAssistantPushAggregationFrame", &frames.LLMAssistantPushAggregationFrame{})
+	Types.Register("LLMCancelFunctionCallsFrame", &frames.LLMCancelFunctionCallsFrame{})
 	Types.Register("LLMConfigureOutputFrame", &frames.LLMConfigureOutputFrame{})
 	Types.Register("LLMContextAssistantTimestampFrame", &frames.LLMContextAssistantTimestampFrame{})
 	Types.Register("LLMContextAssistantTurnFrame", &frames.LLMContextAssistantTurnFrame{})

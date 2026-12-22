@@ -22,11 +22,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Replacing the conversation (`LLMMessagesUpdateFrame`, `LLMMessagesTransformFrame`) now cancels the function calls still in progress whose tool message it removes, through the new `frames.LLMCancelFunctionCallsFrame`. Their late results used to run the LLM, and an asynchronous call's result was added to the new conversation. To keep a call running, keep its tool call message and its tool message. A removed call no longer holds back the other calls of its group.
+- An `LLMMessagesUpdateFrame` or `LLMMessagesTransformFrame` with `RunLLM` that reaches the assistant aggregator now runs the LLM once the bot and the user are done talking, together with the results and edits queued behind it. It used to run at once, over the bot's speech.
 - **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
 - **Breaking:** `mcp.Client.Register` is deprecated, takes only the service (or an `LLMSwitcher`, through the new `mcp.FunctionRegistrar`) and returns the tools without their handlers instead of adding them to a context. It needs a started client. Use `Client.Tools` and put its result on the context instead.
 
 ### Fixed
 
+- The run a function call canceled by its deadline asks for is no longer lost when a frame that asks for none is queued behind the cancellation.
+- `LLMSwitcher` delivers a client function result to the LLM that made the call, and a request to cancel function calls to every LLM running one of them. Both only reached the active LLM, so a call made before a switch waited until it timed out.
 - An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.
 - A stdio MCP server's stderr now reaches this process's stderr instead of being discarded, and a server that does not exit once its stdin is closed is signaled after 2 seconds rather than 5.
 - An MCP client names itself `mcp` 0.1.0 in its initialize request and no longer advertises the roots capability with list-change notifications, which it never served.

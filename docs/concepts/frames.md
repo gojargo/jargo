@@ -248,6 +248,7 @@ frames of the turn they are changing.
 | `FunctionCallInProgressFrame` | control | A specific call started. **Uninterruptible.** |
 | `FunctionCallResultFrame` | data | The result. **Uninterruptible.** |
 | `FunctionCallCancelFrame` | system | The call was canceled. |
+| `LLMCancelFunctionCallsFrame` | system | Asks the LLM service to cancel some of the calls it is running. |
 | `BackgroundWorkStartedFrame` / `BackgroundWorkFinishedFrame` | system | Bracket work the bot runs without blocking the conversation: an asynchronous call, or a backend's task. |
 
 ### TTS

@@ -497,29 +497,6 @@ func TestAsyncToolResultAfterADeveloperMessageIsDeferred(t *testing.T) {
 	})
 }
 
-// TestAsyncToolResultAfterAContextRebuildIsDeferred covers a placeholder the
-// conversation no longer holds, because it was replaced while the call ran.
-// There is nothing left to settle into, so the result is deferred.
-func TestAsyncToolResultAfterAContextRebuildIsDeferred(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		convo := frames.NewLLMContext("system")
-		drainAssistant(t, convo,
-			frames.NewFunctionCallsStartedFrame([]frames.FunctionCallFromLLM{{ToolCallID: "c1", FunctionName: "lookup"}}),
-			inProgressAsync("c1", "lookup"),
-			frames.NewLLMMessagesUpdateFrame([]frames.Message{
-				{Role: frames.RoleDeveloper, Text: "Fresh start."},
-			}),
-			noRun(frames.NewFunctionCallResultFrame("c1", "lookup", nil, "42")),
-		)
-
-		msgs := convo.Messages()
-		p, ok := frames.ParseAsyncToolMessage(msgs[len(msgs)-1])
-		if !ok || p.Kind != frames.AsyncToolFinal || p.ToolCallID != "c1" {
-			t.Fatalf("last message = %+v, want c1's deferred final result", msgs[len(msgs)-1])
-		}
-	})
-}
-
 // TestAssistantAggregatorCancelBeforeTheCallRunsLeavesItRunning checks a cancel
 // that reaches the aggregator before the call is in progress: there is nothing
 // in the conversation to settle yet, and the call stays counted as running.

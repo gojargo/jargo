@@ -256,6 +256,21 @@ func NewAsyncToolCanceledMessage(toolCallID string) Message {
 	}.message()
 }
 
+// IsPendingToolResult reports whether a tool result still awaits its function
+// call's result.
+//
+// A function call in progress holds one such result in the context: the
+// ToolResultInProgress placeholder of a synchronous call, or the started
+// message of an async one. The call's result takes its place, or for an async
+// call that the conversation moved past, follows in a final message.
+func IsPendingToolResult(r ToolResult) bool {
+	if r.Content == ToolResultInProgress {
+		return true
+	}
+	p, ok := ParseAsyncToolMessage(Message{Role: RoleUser, ToolResults: []ToolResult{r}})
+	return ok && p.Kind == AsyncToolStarted
+}
+
 // ParseAsyncToolMessage decodes an async-tool payload out of a conversation
 // message, reporting false when the message is not one. A realtime LLM service
 // uses it to spot async-tool messages as it walks the context, so it can deliver

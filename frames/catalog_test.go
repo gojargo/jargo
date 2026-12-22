@@ -640,6 +640,10 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewFunctionCallCancelFrame("a", "get_weather") },
 		},
 		{
+			label: "LLMCancelFunctionCallsFrame", cat: system,
+			build: func() frames.Frame { return frames.NewLLMCancelFunctionCallsFrame([]string{"a"}) },
+		},
+		{
 			label: "ClientFunctionCallResultFrame", cat: system,
 			build: func() frames.Frame { return frames.NewClientFunctionCallResultFrame("a", "sunny") },
 		},

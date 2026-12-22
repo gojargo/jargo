@@ -148,6 +148,23 @@ func (b *Base) forgetClientCall(toolCallID string) {
 	b.callsMu.Unlock()
 }
 
+// AwaitsClientFunctionResult reports whether a client function call with this id
+// is waiting for the client's answer.
+func (b *Base) AwaitsClientFunctionResult(toolCallID string) bool {
+	b.callsMu.Lock()
+	defer b.callsMu.Unlock()
+	waiting := b.clientCalls[toolCallID]
+	if waiting == nil {
+		return false
+	}
+	select {
+	case <-waiting.done:
+		return false
+	default:
+		return true
+	}
+}
+
 // handleClientFunctionCallResult settles the client function call the result
 // answers, if one is waiting for it, and ignores it otherwise.
 func (b *Base) handleClientFunctionCallResult(ctx context.Context, f *frames.ClientFunctionCallResultFrame) {

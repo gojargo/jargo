@@ -185,6 +185,36 @@ func NewFunctionCallCancelFrame(toolCallID, name string) *FunctionCallCancelFram
 	}
 }
 
+// LLMCancelFunctionCallsFrame asks the LLM service to cancel some of the function
+// calls it is running.
+//
+// The service cancels each listed call it is running, whether or not the call
+// survives interruptions, the way its CancelFunctionCall does: the handler's
+// context is canceled, a FunctionCallCancelFrame settles the call, and
+// EventFunctionCallsCancelled fires. No inference runs for the cancellations.
+// Ids of calls the service is not running are ignored.
+//
+// The context aggregators push it when an LLMMessagesUpdateFrame or an
+// LLMMessagesTransformFrame removes the tool message of a call still in
+// progress.
+type LLMCancelFunctionCallsFrame struct {
+	BaseSystemFrame
+	// ToolCallIDs are the calls to cancel.
+	ToolCallIDs []string
+	// Reason is what asked for the cancellation, for the logs.
+	Reason string
+}
+
+// NewLLMCancelFunctionCallsFrame builds an LLMCancelFunctionCallsFrame with the
+// default reason.
+func NewLLMCancelFunctionCallsFrame(toolCallIDs []string) *LLMCancelFunctionCallsFrame {
+	return &LLMCancelFunctionCallsFrame{
+		BaseSystemFrame: NewBaseSystemFrame("LLMCancelFunctionCallsFrame"),
+		ToolCallIDs:     toolCallIDs,
+		Reason:          "cancelled", //nolint:misspell // the default reason's spelling
+	}
+}
+
 // ClientFunctionCallResultFrame is the client's result for a function call it
 // executes.
 //

@@ -3,7 +3,6 @@ package align
 import (
 	"encoding/base64"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -138,24 +137,6 @@ func estimateAudioTokens(audio frames.ContentInputAudio) int {
 	return 0
 }
 
-// isToolResultPending reports whether a tool result is a placeholder standing in
-// for an answer that has not arrived: the sentinel written the moment a
-// synchronous call starts, or an async tool's started marker. Either way the
-// call it belongs to is still running.
-func isToolResultPending(content string) bool {
-	if content == frames.ToolResultInProgress {
-		return true
-	}
-	var payload struct {
-		Type   string `json:"type"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal([]byte(content), &payload); err != nil {
-		return false
-	}
-	return payload.Type == frames.AsyncToolPayloadType && payload.Status == frames.AsyncToolStatusRunning
-}
-
 // earliestUnresolvedToolCall finds the first message in [start, end) that
 // requested a tool call nothing in that range answers, and returns its index, or
 // -1 when every call made in the range is answered inside it.
@@ -192,7 +173,7 @@ func earliestUnresolvedToolCall(messages []frames.Message, start, end int) int {
 			if _, ok := pending[tr.ID]; !ok {
 				continue
 			}
-			if !isToolResultPending(tr.Content) {
+			if !frames.IsPendingToolResult(tr) {
 				delete(pending, tr.ID)
 			}
 		}
