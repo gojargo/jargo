@@ -207,9 +207,10 @@ func pairKeptMessages(messages, newMessages []*Message) []keptMessage {
 func longestCommonPairs(start, rows, columns int, paired func(index, newIndex int) bool) []keptMessage {
 	// lengths[i][j] is how many pairs the rest of each list can make, from row i
 	// of the messages and column j of the new ones on.
-	lengths := make([][]int, rows+1)
+	// The last row and the last column stand for the end of a list and stay zero.
+	lengths := append(make([][]int, rows), nil)
 	for i := range lengths {
-		lengths[i] = make([]int, columns+1)
+		lengths[i] = append(make([]int, columns), 0)
 	}
 	for i := rows - 1; i >= 0; i-- {
 		for j := columns - 1; j >= 0; j-- {
