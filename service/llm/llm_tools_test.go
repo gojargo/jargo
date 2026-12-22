@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
 	"github.com/gojargo/jargo/service/llm"
@@ -1931,4 +1932,40 @@ func TestAsyncToolCancellationOffersTheBuiltInTool(t *testing.T) {
 			t.Errorf("tools = %+v, want none: cancellation was not enabled", gen.tools)
 		}
 	})
+}
+
+// TestCustomToolsAloneRunTheToolLoop checks a conversation whose only tools are
+// custom ones is generated with its tools, and one with none is not.
+func TestCustomToolsAloneRunTheToolLoop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		schema frames.ToolsSchema
+		want   bool
+	}{
+		"custom tools only": {frames.ToolsSchema{
+			Custom: map[frames.AdapterType][]any{frames.AdapterTypeOpenAI: {map[string]any{"type": "tool_search"}}},
+		}, true},
+		"no tools": {frames.ToolsSchema{}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gen := &loopGen{}
+			convo := frames.NewLLMContext("")
+			convo.AddUserMessage("go on then")
+			convo.SetToolsSchema(tc.schema)
+			pipelinetest.RunTest(t, llm.New("FakeToolLLM", gen),
+				pipelinetest.Options{FramesToSend: []frames.Frame{frames.NewLLMContextFrame(convo)}})
+			if gen.withTools != tc.want {
+				t.Errorf("generated with tools = %v, want %v", gen.withTools, tc.want)
+			}
+		})
+	}
+}
+
+// loopGen records whether it was asked to generate with tools.
+type loopGen struct{ withTools bool }
+
+func (*loopGen) Generate(context.Context, *frames.LLMContext, llm.Emit) error { return nil }
+
+func (g *loopGen) GenerateWithTools(context.Context, *frames.LLMContext, llm.Sink) error {
+	g.withTools = true
+	return nil
 }

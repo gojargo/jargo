@@ -2,10 +2,14 @@ package gemini
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/pipeline/pipelinetest"
 	"github.com/gojargo/jargo/service/llm/adapter"
 )
 
@@ -126,5 +130,33 @@ func TestSafetySettingValidation(t *testing.T) {
 				t.Error("Validate accepted a setting the API would reject")
 			}
 		})
+	}
+}
+
+// A conversation advertising custom tools alone still sends them: they are tools
+// even with no standard tool beside them.
+func TestCustomToolsAloneAreSent(t *testing.T) {
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decoding the request: %v", err)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hello\"}]}}]}\n\n"))
+	}))
+	defer srv.Close()
+	svc := NewLLM(Config{APIKey: "k"})
+	svc.shaper = &testShaper{base: srv.URL}
+
+	search := map[string]any{"google_search": map[string]any{}}
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Any news?")
+	convo.SetToolsSchema(frames.ToolsSchema{
+		Custom: map[frames.AdapterType][]any{frames.AdapterTypeGemini: {search}},
+	})
+	pipelinetest.RunTest(t, svc, pipelinetest.Options{FramesToSend: []frames.Frame{frames.NewLLMContextFrame(convo)}})
+
+	if want := []any{search}; !reflect.DeepEqual(body["tools"], want) {
+		t.Errorf("tools = %v, want %v", body["tools"], want)
 	}
 }

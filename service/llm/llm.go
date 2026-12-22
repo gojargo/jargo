@@ -1852,8 +1852,9 @@ func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
 // process goroutine's context, so an interruption cancels the in-flight work.
 func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
 	// The tools this service implements itself go out on every request, so they
-	// are the toolset when the conversation advertises none of its own.
-	if len(convo.Tools()) > 0 || b.hasBuiltinTools() {
+	// are the toolset when the conversation advertises none of its own. Custom
+	// tools count as tools, even with no standard tool beside them.
+	if !convo.ToolsSchema().Empty() || b.hasBuiltinTools() {
 		if tg, ok := b.gen.(ToolGenerator); ok {
 			return b.runWithTools(ctx, convo, tg)
 		}
