@@ -8,6 +8,7 @@ package inworld
 // that reach the LLM context, including when the user interrupts.
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -55,10 +56,19 @@ func ttsTextFrames(fs []frames.Frame) []*frames.TTSTextFrame {
 	return out
 }
 
-// spokenWords is the words reported as spoken, in order.
+// spokenWords is the words reported as spoken, in the order they are heard. An
+// output transport delivers timed words by their timestamps, and the service can
+// push them in another order: streaming tokens, words that came before their
+// sentence was complete are replayed behind the words already queued.
 func spokenWords(fs []frames.Frame) []string {
+	words := ttsTextFrames(fs)
+	slices.SortStableFunc(words, func(a, b *frames.TTSTextFrame) int {
+		aPTS, _ := a.PTS()
+		bPTS, _ := b.PTS()
+		return cmp.Compare(aPTS, bPTS)
+	})
 	var texts []string
-	for _, f := range ttsTextFrames(fs) {
+	for _, f := range words {
 		texts = append(texts, f.Text)
 	}
 	return strings.Fields(strings.Join(texts, " "))
@@ -175,7 +185,7 @@ func fakeInworldHTTP(t *testing.T, reply string, streaming bool, audioSeconds fl
 		chunks := fakeAudioChunks(audioSeconds)
 		var timestamps map[string]any
 		if reply == "timestamps" {
-			timestamps = fakeAlignment(spokenSentence, audioSeconds)
+			timestamps = fakeAlignment(spokenSentence, 0, audioSeconds)
 		}
 		if streaming {
 			for i, c := range chunks {

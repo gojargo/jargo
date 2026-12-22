@@ -113,6 +113,9 @@ func (f *fakeInworld) serve(w http.ResponseWriter, r *http.Request) {
 		send(contextID, map[string]any{"status": map[string]any{"code": code, "message": message}})
 	}
 	contexts := map[string]bool{}
+	// spoken is where the words of each context's current generation end: its
+	// timestamps carry on from one text to the next until a flush.
+	spoken := map[string]float64{}
 	closed := 0
 	for {
 		_, data, err := c.Read(ctx)
@@ -155,16 +158,19 @@ func (f *fakeInworld) serve(w http.ResponseWriter, r *http.Request) {
 					for i, audio := range fakeAudioChunks(f.audioSeconds) {
 						chunk := map[string]any{"audioContent": audio}
 						if f.reply == "timestamps" && i == 0 {
-							chunk["timestampInfo"] = fakeAlignment(text, f.audioSeconds)
+							chunk["timestampInfo"] = fakeAlignment(text, spoken[contextID], f.audioSeconds)
+							spoken[contextID] += alignedSeconds(f.audioSeconds)
 						}
 						send(contextID, map[string]any{"audioChunk": chunk})
 					}
 				}
 			}
 		case msg["flush_context"] != nil:
+			delete(spoken, contextID)
 			send(contextID, map[string]any{"flushCompleted": map[string]any{}})
 		case msg["close_context"] != nil:
 			delete(contexts, contextID)
+			delete(spoken, contextID)
 			send(contextID, map[string]any{"contextClosed": map[string]any{}})
 			closed++
 			if index == 0 && closed == f.dropAfterTurns {
@@ -186,18 +192,24 @@ func fakeAudioChunks(seconds float64) []string {
 	return slices.Repeat([]string{chunk}, int(math.Round(seconds*10)))
 }
 
-// fakeAlignment times text's words evenly over seconds of audio, 0.6 s when
-// seconds is 0, the way Inworld reports a word alignment.
-func fakeAlignment(text string, seconds float64) map[string]any {
+// alignedSeconds is how long the words of a text answered with seconds of audio
+// are timed over: 0.6 s when seconds is 0.
+func alignedSeconds(seconds float64) float64 {
 	if seconds == 0 {
-		seconds = 0.6
+		return 0.6
 	}
+	return seconds
+}
+
+// fakeAlignment times text's words evenly over seconds of audio (see
+// alignedSeconds) starting at from, the way Inworld reports a word alignment.
+func fakeAlignment(text string, from, seconds float64) map[string]any {
 	words := strings.Fields(text)
-	step := seconds / float64(len(words))
+	step := alignedSeconds(seconds) / float64(len(words))
 	starts, ends := make([]float64, len(words)), make([]float64, len(words))
 	for i := range words {
-		starts[i] = float64(i) * step
-		ends[i] = (float64(i) + 0.9) * step
+		starts[i] = from + float64(i)*step
+		ends[i] = from + (float64(i)+0.9)*step
 	}
 	return map[string]any{"wordAlignment": map[string]any{
 		"words": words, "wordStartTimeSeconds": starts, "wordEndTimeSeconds": ends,
