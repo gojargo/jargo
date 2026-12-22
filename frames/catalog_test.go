@@ -267,6 +267,17 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewUserWaitingTimeoutUpdateFrame(5 * time.Second) },
 		},
 		{
+			label: "LLMContextRealtimeAttachFrame", cat: system,
+			build: func() frames.Frame { return frames.NewLLMContextRealtimeAttachFrame(frames.NewLLMContext("")) },
+		},
+		{
+			label: "LLMContextRealtimeMessageWrittenFrame", cat: system,
+			build: func() frames.Frame {
+				return frames.NewLLMContextRealtimeMessageWrittenFrame(
+					&frames.Message{Role: frames.RoleUser, Text: "hi"}, []string{"item"})
+			},
+		},
+		{
 			label: "UserTurnIdleFrame", cat: system,
 			build: func() frames.Frame { return frames.NewUserTurnIdleFrame(1.5) },
 		},

@@ -80,6 +80,12 @@ func offlineServiceWith(t *testing.T, cfg Config, setup processor.Setup) (*LLMSe
 	return s, sent
 }
 
+// attachContext gives the service the conversation its session is part of, without
+// starting the session.
+func attachContext(s *LLMService, convo *frames.LLMContext) {
+	s.contextSync.HandleFrame(context.Background(), frames.NewLLMContextFrame(convo), processor.Downstream)
+}
+
 // sendAndCapture runs a session update and returns the session it sent.
 func sendAndCapture(t *testing.T, s *LLMService, sent *sentEvents) protocol.SessionProperties {
 	t.Helper()
@@ -433,7 +439,7 @@ func TestSendSessionUpdatePreservesServiceTools(t *testing.T) {
 func TestBuiltInToolsJoinTheServiceTools(t *testing.T) {
 	s, sent := offlineService(t, Config{SessionProperties: protocol.SessionProperties{Tools: sampleTools()}})
 	s.adapter.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
-	s.convo = frames.NewLLMContext("")
+	attachContext(s, frames.NewLLMContext(""))
 	got := toolNames(sendAndCapture(t, s, sent))
 	if len(got) != 2 || got[0] != "sample" || got[1] != "delegate" {
 		t.Errorf("tools = %v, want the configured one and the built-in", got)
@@ -443,7 +449,7 @@ func TestBuiltInToolsJoinTheServiceTools(t *testing.T) {
 func TestBuiltInToolsAreSentWhenTheServiceHasNone(t *testing.T) {
 	s, sent := offlineService(t, Config{})
 	s.adapter.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
-	s.convo = frames.NewLLMContext("")
+	attachContext(s, frames.NewLLMContext(""))
 	if got := toolNames(sendAndCapture(t, s, sent)); len(got) != 1 || got[0] != "delegate" {
 		t.Errorf("tools = %v, want the built-in alone", got)
 	}

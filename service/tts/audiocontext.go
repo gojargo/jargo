@@ -1051,6 +1051,11 @@ type ttsContext struct {
 	// speaker is the speaker of the text being spoken in this context, for a
 	// service that voices several speakers.
 	speaker *frames.TranscriptionSpeaker
+	// llmProviderItemID is the id of the item, in the LLM provider's
+	// conversation, that the text spoken in this context is from. A context holds
+	// one: text from a second item spoken in the same context counts as the
+	// first's.
+	llmProviderItemID string
 }
 
 // setTTSContext records what a context carries.
@@ -1077,6 +1082,45 @@ func (b *Base) ttsContextOrDefault(contextID string, def ttsContext) ttsContext 
 	}
 	b.ttsContexts[contextID] = def
 	return def
+}
+
+// startTTSContextFrom returns what a context carries, starting it from the text spoken
+// in it when it has nothing yet.
+func (b *Base) startTTSContextFrom(src *frames.AggregatedTextFrame, contextID string) ttsContext {
+	return b.ttsContextOrDefault(contextID, ttsContext{
+		appendToContext:   true,
+		interruptible:     frames.Interruptible(src),
+		llmProviderItemID: src.LLMProviderItemID,
+	})
+}
+
+// applyContextProviderItem names, on a text frame of a context, the provider item
+// its context's text is from.
+//
+// The service builds the text frames it pushes: sentences, and words as they are
+// spoken. Each carries on the LLMProviderItemID of the LLM text it was built from,
+// so a processor downstream still knows which of the LLM provider's items the text
+// belongs to.
+func (b *Base) applyContextProviderItem(f frames.Frame) {
+	id := frameContextID(f)
+	if id == "" {
+		return
+	}
+	var aggregated *frames.AggregatedTextFrame
+	switch fr := f.(type) {
+	case *frames.TTSTextFrame:
+		aggregated = &fr.AggregatedTextFrame
+	case frames.AnyAggregatedTextFrame:
+		aggregated = fr.AggregatedText()
+	default:
+		return
+	}
+	b.audioCtxMu.Lock()
+	itemID := b.ttsContexts[id].llmProviderItemID
+	b.audioCtxMu.Unlock()
+	if itemID != "" {
+		aggregated.LLMProviderItemID = itemID
+	}
 }
 
 // applyContextInterruptible makes a frame of an uninterruptible context

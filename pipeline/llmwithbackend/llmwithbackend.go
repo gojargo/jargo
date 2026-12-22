@@ -120,9 +120,9 @@ type LLMWithBackend struct {
 
 // New builds an LLMWithBackend. It reports an error when the frontend service
 // declines the role, when it cannot carry built-in tools, when the connector's
-// request strategy reads the frontend's context and the frontend is
-// speech-to-speech, or when predictive delegation is given with a
-// speech-to-speech frontend or with a request strategy whose delegate call needs
+// request strategy reads the frontend's context and that context can lag the
+// user's audio, or when predictive delegation is given with a frontend that hears
+// the audio itself or with a request strategy whose delegate call needs
 // arguments.
 func New(cfg Config) (*LLMWithBackend, error) {
 	slog.Warn("LLMWithBackend is alpha: its API is likely to change between releases")
@@ -141,16 +141,16 @@ func New(cfg Config) (*LLMWithBackend, error) {
 	if connector == nil {
 		connector = NewBackendConnector(ConnectorConfig{})
 	}
-	realtime := isRealtime(frontend)
+	kind := serviceKind(frontend)
 	if err := connector.Bind(ConnectorContext{
-		BackendName:        name,
-		FrontendIsRealtime: realtime,
+		BackendName:  name,
+		FrontendKind: kind,
 	}); err != nil {
 		return nil, err
 	}
 	var gated predictiveFrontend
 	if predictive := cfg.PredictiveDelegation; predictive != nil {
-		if realtime {
+		if kind.UserTranscriptCanArriveAfterTurnEnd() {
 			return nil, ErrPredictiveDelegationNeedsTextFrontend
 		}
 		if strategy := connector.RequestStrategy(); strategy.DelegateNeedsArguments() {
@@ -190,10 +190,12 @@ func New(cfg Config) (*LLMWithBackend, error) {
 	}, nil
 }
 
-// isRealtime reports whether a service announces itself as speech-to-speech.
-func isRealtime(frontend Frontend) bool {
-	md, ok := frontend.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame)
-	return ok && md.IsRealtimeService
+// serviceKind is the kind a service announces itself as.
+func serviceKind(frontend Frontend) frames.LLMServiceKind {
+	if md, ok := frontend.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame); ok {
+		return md.Kind
+	}
+	return frames.LLMServiceKindCascade
 }
 
 // Frontend is the frontend LLM service.

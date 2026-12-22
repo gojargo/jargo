@@ -65,6 +65,12 @@ type currentContent struct {
 }
 
 // LLMService is the Nova Sonic speech-to-speech service.
+//
+// The model answers from the provider's own conversation, so the service applies
+// an LLMMessagesAppendFrame, an LLMMessagesUpdateFrame or an
+// LLMMessagesTransformFrame there as well as to the LLMContext. Nova Sonic only
+// adds to the end of its conversation, so an update or a transform that does
+// anything else changes the LLMContext only.
 type LLMService struct {
 	*llm.Base
 	cfg     Config
@@ -73,6 +79,11 @@ type LLMService struct {
 	tools   frames.ToolsSchema
 	adapter *Adapter
 	sc      *sessionContinuation
+
+	// contextSync keeps the session's conversation in sync with appended messages
+	// and function call results as their frames pass. It has no lock: only the
+	// session's own tasks use it, and never with mu held.
+	contextSync *llm.RealtimeContextSync
 
 	// newClient builds the client sessions are opened with; a test replaces it.
 	newClient func(ctx context.Context, cfg Config) (sessionClient, error)
@@ -89,7 +100,6 @@ type LLMService struct {
 
 	mu sync.Mutex
 	// The session and its state. Guarded by mu.
-	convo                          *frames.LLMContext
 	client                         sessionClient
 	stream                         sessionStream
 	receiveTask                    *tasks.Task
@@ -104,7 +114,6 @@ type LLMService struct {
 	connectedTime                  time.Time
 	wantsConnection                bool
 	userTextBuffer                 string
-	completedToolCalls             map[string]bool
 	audioInputStarted              bool
 	pendingSpeculativeText         string
 }
@@ -135,14 +144,13 @@ func New(cfg Config) *LLMService {
 		audio = *cfg.AudioConfig
 	}
 	s := &LLMService{
-		cfg:                cfg,
-		live:               newSettings(cfg),
-		audio:              audio,
-		tools:              cfg.Tools,
-		adapter:            &Adapter{},
-		newClient:          newBedrockClient,
-		triggerAudio:       readyAudio(),
-		completedToolCalls: map[string]bool{},
+		cfg:          cfg,
+		live:         newSettings(cfg),
+		audio:        audio,
+		tools:        cfg.Tools,
+		adapter:      &Adapter{},
+		newClient:    newBedrockClient,
+		triggerAudio: readyAudio(),
 	}
 	params := DefaultSessionContinuationParams()
 	if cfg.SessionContinuation != nil {
@@ -161,6 +169,18 @@ func New(cfg Config) *LLMService {
 	// conversation arriving, which is what the option says.
 	s.Base = llm.New("NovaSonic", s, llm.WithContinuousGeneration(), llm.WithRealtimeTracing())
 	s.SetModel(cfg.Model)
+	// Nova Sonic answers a tool result by itself, and answers appended text when
+	// the text is sent as interactive, so there is no response to request and
+	// OnRequestResponse is left unhandled.
+	s.contextSync = llm.NewRealtimeContextSync(llm.RealtimeContextSyncConfig{
+		ServiceName:                        s.Name(),
+		FunctionCallResultsTriggerResponse: true,
+		CannotAddRoles:                     []frames.Role{frames.RoleAssistant},
+		OnSeedSession:                      s.finishConnectingIfContextAvailable,
+		OnAppendMessages:                   s.appendMessages,
+		OnSendFunctionCallResult:           s.sendFunctionCallResult,
+		OnCancelFunctionCall:               s.cancelFunctionCall,
+	})
 	return s
 }
 
@@ -181,7 +201,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(false)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	return f
 }
 
@@ -226,24 +246,21 @@ func (s *LLMService) teardown(ctx context.Context) {
 // opened and seeded with the conversation.
 func (s *LLMService) ResetConversation(ctx context.Context) {
 	slog.DebugContext(ctx, "resetting the conversation", "service", s.Name())
-	s.mu.Lock()
-	convo := s.convo
-	responding := s.assistantResponding
-	if convo != nil && responding {
-		s.assistantResponding = false
-	}
-	s.mu.Unlock()
-	if convo == nil {
+	if s.contextSync.RecordedContext() == nil {
 		slog.WarnContext(ctx, "the conversation was reset before an initial conversation was received; "+
 			"nothing to reset", "service", s.Name())
 		return
 	}
+	s.mu.Lock()
+	responding := s.assistantResponding
+	s.assistantResponding = false
+	s.mu.Unlock()
 	if responding {
 		s.reportAssistantResponseEnded(ctx)
 	}
 	s.disconnect(ctx)
+	// The conversation is known, so connecting sets the new session up from it.
 	s.startConnecting(ctx)
-	s.handleContext(ctx, convo)
 }
 
 // startConnecting opens a session and starts it; it is set up once the first
@@ -296,17 +313,14 @@ func (s *LLMService) connect(ctx context.Context) error {
 // instruction, the history, the audio block, and the last user message as the
 // one to answer. Then it starts receiving.
 func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
+	convo := s.contextSync.CurrentContext()
 	s.mu.Lock()
-	convo, ready := s.convo, s.readyToSendContext
+	ready := s.readyToSendContext
 	s.mu.Unlock()
 	if convo == nil || !ready {
 		return
 	}
 	slog.InfoContext(ctx, "finishing connecting (setting up the session)", "service", s.Name())
-
-	// The results already in the conversation were produced before this
-	// session existed: they are recorded as known rather than sent.
-	s.processCompletedFunctionCalls(ctx, false)
 
 	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 		SystemInstruction: s.live.SystemInstruction.Or(""),
@@ -342,6 +356,7 @@ func (s *LLMService) finishConnectingIfContextAvailable(ctx context.Context) {
 	if lastUser != nil {
 		s.sendTextEvent(ctx, lastUser.Text, lastUser.Role, true)
 	}
+	s.contextSync.ConversationSetUp()
 
 	s.mu.Lock()
 	stream := s.stream
@@ -386,7 +401,6 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	}
 	s.mu.Lock()
 	s.client = nil
-	s.convo = nil
 	stream := s.stream
 	s.mu.Unlock()
 	if stream != nil {
@@ -419,10 +433,10 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	s.disconnecting = false
 	s.connectedTime = time.Time{}
 	s.userTextBuffer = ""
-	s.completedToolCalls = map[string]bool{}
 	s.audioInputStarted = false
 	s.pendingSpeculativeText = ""
 	s.mu.Unlock()
+	s.contextSync.SessionEnded()
 
 	s.sc.stopMonitor()
 	s.sc.cleanupNextSession()
@@ -432,17 +446,18 @@ func (s *LLMService) disconnect(ctx context.Context) {
 
 // --- frames ---
 
-// ProcessFrame takes the conversation, the user's audio and appended messages,
-// and ends the session with the pipeline. Every frame travels on.
+// ProcessFrame takes the changes to the conversation and the user's audio, and
+// ends the session with the pipeline. Every frame travels on.
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	// A conversation that arrives while the service is disconnecting is left
+	// alone.
+	if _, ok := f.(*frames.LLMContextFrame); !ok || !s.isDisconnecting() {
+		s.contextSync.HandleFrame(ctx, f, dir)
+	}
 	switch fr := f.(type) {
-	case *frames.LLMContextFrame:
-		if fr.Context != nil {
-			s.handleContext(ctx, fr.Context)
-		}
 	case frames.InputAudioFrame:
 		if dir == processor.Downstream {
 			data := fr.AudioData()
@@ -450,46 +465,28 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 				return err
 			}
 		}
-	case *frames.LLMMessagesAppendFrame:
-		s.handleMessagesAppend(ctx, fr)
 	case *frames.EndFrame, *frames.CancelFrame:
 		s.teardown(ctx)
 	}
 	return s.PushFrame(ctx, f, dir)
 }
 
-// PushFrame pushes a frame, sending function call results to the session on
-// the way.
-//
-// Results are broadcast by the base; the downstream copy is observed here and
-// sent as it is produced, so a tool that reports progress reaches the model
-// while it is still working.
-func (s *LLMService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if r, ok := f.(*frames.FunctionCallResultFrame); ok && dir == processor.Downstream {
-		s.handleFunctionCallResult(ctx, r)
-	}
-	return s.Base.PushFrame(ctx, f, dir)
+// isDisconnecting reports whether the session is being ended.
+func (s *LLMService) isDisconnecting() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.disconnecting
 }
 
-// handleContext takes the conversation the pipeline reported. The first one
-// lets the session be set up; a later one carries the results of the tool calls
-// the model asked for.
-func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext) {
-	s.mu.Lock()
-	if s.disconnecting {
-		s.mu.Unlock()
-		return
-	}
-	first := s.convo == nil
-	if first {
-		s.convo = convo
-	}
-	s.mu.Unlock()
-	if first {
-		s.finishConnectingIfContextAvailable(ctx)
-		return
-	}
-	s.processCompletedFunctionCalls(ctx, true)
+// PushFrame pushes a frame, sending function call results and cancellations to
+// the session on the way.
+//
+// Both are broadcast by the base; the downstream copy is observed here and sent
+// as it is produced, so a tool that reports progress reaches the model while it
+// is still working.
+func (s *LLMService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	s.contextSync.HandlePushedFrame(ctx, f, dir)
+	return s.Base.PushFrame(ctx, f, dir)
 }
 
 // handleInputAudio sends the user's audio, at rate, to the session at the input
@@ -551,128 +548,63 @@ func (s *LLMService) resetInputResampler() {
 	}
 }
 
-// handleMessagesAppend puts appended messages into the session as text, for
-// the model to take in: interactive when the append asks to run, which the
-// model answers as it would the user speaking, and plain text otherwise, which
-// it takes in without answering.
+// appendMessages puts messages into the session as the user's text, as the
+// context sync asks.
 //
-// If the session is not set up yet, the messages are not sent. The assistant
-// aggregator adds them to the conversation, and the session is set up from that
-// conversation, so the model gets them then.
+// Nova Sonic takes no system text once a session has started, and its model does
+// not use assistant text sent then. So a system or developer message goes in as
+// the user's text, and the context sync hands this service no assistant message.
 //
-// The messages are taken from this frame, not read from the conversation. The
-// user aggregator's realtimeHandleMessagesAppend explains why.
-func (s *LLMService) handleMessagesAppend(ctx context.Context, f *frames.LLMMessagesAppendFrame) {
+// The text is interactive when the append asks to run, which the model answers as
+// it would the user speaking, and plain otherwise, which it takes in without
+// answering.
+//
+// Before the session is set up, nothing is sent: the setup sends the context
+// sync's current context, which holds the messages.
+func (s *LLMService) appendMessages(ctx context.Context, messages []*frames.Message, runLLM bool) {
 	s.mu.Lock()
 	started := s.audioInputStarted
 	s.mu.Unlock()
 	if !started {
 		return
 	}
-	for _, m := range f.Messages {
+	for _, m := range messages {
 		if text := m.StandardText(); text != "" {
-			s.sendTextEvent(ctx, text, roleUser, f.RunLLM)
+			s.sendTextEvent(ctx, text, roleUser, runLLM)
 		}
 	}
 }
 
-// handleFunctionCallResult sends one result to the session as it is produced.
+// sendFunctionCallResult sends one result to the session, as the context sync
+// asks.
 //
 // A final result goes through the tool-result channel, which Nova Sonic always
 // folds into what it says next. An intermediate one goes in as text beside the
 // call: interactive when the model should say something about it, plain text
 // for it to take in otherwise.
-func (s *LLMService) handleFunctionCallResult(ctx context.Context, f *frames.FunctionCallResultFrame) {
-	result := f.Result
-	if isEmptyResult(result) {
-		result = frames.ToolResultCompleted
-	}
-	if f.Properties.Final() {
-		s.sendToolResult(ctx, f.ToolCallID, result)
-		s.mu.Lock()
-		s.completedToolCalls[f.ToolCallID] = true
-		s.mu.Unlock()
+func (s *LLMService) sendFunctionCallResult(ctx context.Context, toolCallID, result string, final, runLLM bool) {
+	if final {
+		s.sendToolResult(ctx, toolCallID, result)
 		return
 	}
-	run := true
-	switch {
-	case f.Properties != nil && f.Properties.RunLLM != nil:
-		run = *f.Properties.RunLLM
-	case f.RunLLM != nil:
-		run = *f.RunLLM
-	}
-	s.sendTextEvent(ctx, frames.NewAsyncToolIntermediateMessage(f.ToolCallID, result).Text, roleUser, run)
+	s.sendTextEvent(ctx, frames.NewAsyncToolIntermediateMessage(toolCallID, result).Text, roleUser, runLLM)
 }
 
-// isEmptyResult reports whether a result carries nothing: no text, or JSON for
-// an empty value.
-func isEmptyResult(result string) bool {
-	switch result {
-	case "", "null", "{}", "[]", `""`, "false", "0":
-		return true
-	}
-	return false
-}
+// canceledToolResult answers a canceled call. Nova Sonic rejects a tool result
+// that is not JSON, and its model says nothing about one that is a JSON string.
+const canceledToolResult = `{"status": "` + frames.ToolResultCanceled + `"}`
 
-// processCompletedFunctionCalls finds the tool results the model has not been
-// given yet and, when send is set, hands each to the session.
+// cancelFunctionCall answers a call canceled by its timeout with a canceled
+// result, as the context sync asks.
 //
-// The results are read out of the conversation rather than taken from the
-// handler directly, because that is where a call's result lands however it was
-// produced.
-func (s *LLMService) processCompletedFunctionCalls(ctx context.Context, send bool) {
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	if convo == nil {
+// A call canceled any other way is left without a result. Nova Sonic folds every
+// tool result into what it says next, so a result for a call that an interruption
+// canceled would have the model start speaking after the interruption, unprompted.
+func (s *LLMService) cancelFunctionCall(ctx context.Context, toolCallID string, runLLM bool) {
+	if !runLLM {
 		return
 	}
-	for _, m := range convo.Messages() {
-		if m.IsLLMSpecific() {
-			continue
-		}
-		if async, ok := frames.ParseAsyncToolMessage(m); ok {
-			// The started marker opens a call the model already waits on, and an
-			// intermediate result was sent as text when it was produced; only
-			// the final result settles the call.
-			if async.Kind != frames.AsyncToolFinal || s.completed(async.ToolCallID) {
-				continue
-			}
-			if send {
-				s.sendToolResult(ctx, async.ToolCallID, async.Result)
-			}
-			s.complete(async.ToolCallID)
-			continue
-		}
-		for _, r := range m.ToolResults {
-			// A call still running, or canceled, has a placeholder standing in for
-			// its result, which is not an answer.
-			if r.Content == frames.ToolResultInProgress || r.Content == frames.ToolResultCanceled {
-				continue
-			}
-			if r.ID == "" || s.completed(r.ID) {
-				continue
-			}
-			if send {
-				s.sendToolResult(ctx, r.ID, r.Content)
-			}
-			s.complete(r.ID)
-		}
-	}
-}
-
-// completed reports whether a call's result has been settled.
-func (s *LLMService) completed(toolCallID string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.completedToolCalls[toolCallID]
-}
-
-// complete records a call's result as settled.
-func (s *LLMService) complete(toolCallID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.completedToolCalls[toolCallID] = true
+	s.sendToolResult(ctx, toolCallID, canceledToolResult)
 }
 
 // --- sending on the current session ---
@@ -766,9 +698,7 @@ func (s *LLMService) reportSendError(ctx context.Context, err error) {
 // setupParams is the system instruction and the tools the next session is set
 // up with.
 func (s *LLMService) setupParams(ctx context.Context) (string, []map[string]any) {
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
+	convo := s.contextSync.CurrentContext()
 	if convo == nil {
 		return "", nil
 	}
@@ -1023,8 +953,9 @@ func (e *unhandledFunctionError) Error() string {
 // handleToolUse runs the call the model asked for. The model calling a tool
 // closes the user's turn.
 func (s *LLMService) handleToolUse(ctx context.Context, raw json.RawMessage) error {
+	convo := s.contextSync.RecordedContext()
 	s.mu.Lock()
-	receiving, convo := s.content != nil, s.convo
+	receiving := s.content != nil
 	s.mu.Unlock()
 	if !receiving || convo == nil {
 		return nil
@@ -1218,10 +1149,7 @@ func (s *LLMService) reportTTSText(ctx context.Context) {
 
 // reportAssistantResponseEnded closes the response and its speech.
 func (s *LLMService) reportAssistantResponseEnded(ctx context.Context) {
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	if convo == nil {
+	if s.contextSync.RecordedContext() == nil {
 		return
 	}
 	slog.DebugContext(ctx, "assistant response ended", "service", s.Name())
@@ -1235,11 +1163,11 @@ func (s *LLMService) reportAssistantResponseEnded(ctx context.Context) {
 // large chunks far apart, so they are held here until the turn ends rather than
 // left to the user aggregator, which would split them across messages.
 func (s *LLMService) reportUserTranscriptionTextAdded(text string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.convo == nil {
+	if s.contextSync.RecordedContext() == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.userTextBuffer != "" {
 		s.userTextBuffer += " " + text
 	} else {
@@ -1252,9 +1180,12 @@ func (s *LLMService) reportUserTranscriptionTextAdded(text string) {
 // response trigger, they are wrapped in the user's turn starting and stopping,
 // so the user aggregator does not take them for an interruption.
 func (s *LLMService) reportUserTranscriptionEnded(ctx context.Context) {
+	if s.contextSync.RecordedContext() == nil {
+		return
+	}
 	s.mu.Lock()
 	text := s.userTextBuffer
-	if s.convo == nil || text == "" {
+	if text == "" {
 		// Nothing was transcribed, as when the first turn was text the bot
 		// answered.
 		s.mu.Unlock()

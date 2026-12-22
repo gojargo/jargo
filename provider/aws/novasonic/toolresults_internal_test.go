@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 )
 
@@ -15,15 +16,25 @@ import (
 
 const weather = `{"temperature":75}`
 
-// toolResults counts the tool results sent.
-func (f *fakeStream) toolResults() int {
-	n := 0
+// sentToolResult is one tool result the service sent: the call it answers and
+// its content.
+type sentToolResult struct{ callID, content string }
+
+// toolResults are the tool results sent, in order.
+func (f *fakeStream) toolResults() []sentToolResult {
+	var out []sentToolResult
+	callIDs := map[any]string{}
 	for _, e := range f.events() {
-		if e.name == "toolResult" {
-			n++
+		switch {
+		case e.name == "contentStart" && e.body["type"] == contentTypeTool:
+			cfg, _ := e.body["toolResultInputConfiguration"].(map[string]any)
+			callIDs[e.body["contentName"]], _ = cfg["toolUseId"].(string)
+		case e.name == "toolResult":
+			content, _ := e.body[keyContent].(string)
+			out = append(out, sentToolResult{callID: callIDs[e.body["contentName"]], content: content})
 		}
 	}
-	return n
+	return out
 }
 
 // liveStream is a harness whose session is set up, with the stream it runs on.
@@ -47,7 +58,7 @@ func TestAnIntermediateResultGoesInAsInteractiveText(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, st := liveStream(t)
 		before := len(st.texts())
-		h.s.handleFunctionCallResult(context.Background(), novaResult(false, true))
+		h.push(t, novaResult(false, true))
 
 		texts := textsAfterSetup(st, before)
 		if len(texts) != 1 || !texts[0].interactive {
@@ -57,8 +68,8 @@ func TestAnIntermediateResultGoesInAsInteractiveText(t *testing.T) {
 		if !ok || p.Kind != frames.AsyncToolIntermediate {
 			t.Errorf("text = %q, want the intermediate result envelope", texts[0].text)
 		}
-		if n := st.toolResults(); n != 0 {
-			t.Errorf("tool results sent = %d, want none", n)
+		if got := st.toolResults(); len(got) != 0 {
+			t.Errorf("tool results = %+v, want none", got)
 		}
 	})
 }
@@ -67,7 +78,7 @@ func TestASilentResultGoesInWithoutAskingForAReply(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, st := liveStream(t)
 		before := len(st.texts())
-		h.s.handleFunctionCallResult(context.Background(), novaResult(false, false))
+		h.push(t, novaResult(false, false))
 		if texts := textsAfterSetup(st, before); len(texts) != 1 || texts[0].interactive {
 			t.Fatalf("texts = %+v, want one not interactive", texts)
 		}
@@ -76,17 +87,58 @@ func TestASilentResultGoesInWithoutAskingForAReply(t *testing.T) {
 
 func TestAFinalResultSettlesTheCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h, st := liveStream(t)
+		h := newHarness(t, Config{})
+		convo := frames.NewLLMContext("")
+		h.seed(t, convo)
+		st := h.client.stream(t, 0)
 		before := len(st.texts())
-		h.s.handleFunctionCallResult(context.Background(), novaResult(true, true))
+		h.push(t, novaResult(true, true))
 		if texts := textsAfterSetup(st, before); len(texts) != 0 {
 			t.Errorf("texts = %+v, want none", texts)
 		}
-		if n := st.toolResults(); n != 1 {
-			t.Errorf("tool results sent = %d, want one", n)
+		want := sentToolResult{callID: "call_1", content: weather}
+		if got := st.toolResults(); len(got) != 1 || got[0] != want {
+			t.Fatalf("tool results = %+v, want %+v", got, want)
 		}
-		if !h.s.completed("call_1") {
-			t.Error("the call is not settled")
+
+		// Settled: the result, once the aggregator records it, is not sent again.
+		convo.AddToolResult(frames.ToolResult{ID: "call_1", Content: weather})
+		h.process(t, frames.NewLLMContextFrame(convo), processor.Upstream)
+		if got := st.toolResults(); len(got) != 1 {
+			t.Errorf("tool results = %+v, want the one", got)
+		}
+	})
+}
+
+func TestACallCanceledByItsTimeoutIsAnsweredAsCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		canceled := frames.NewFunctionCallCancelFrame("call_1", "delegate")
+		canceled.RunLLM = true
+		h.push(t, canceled)
+
+		// Nova Sonic takes a tool result as JSON.
+		//nolint:misspell // the literal the session is sent
+		want := sentToolResult{callID: "call_1", content: `{"status": "CANCELLED"}`}
+		if got := st.toolResults(); len(got) != 1 || got[0] != want {
+			t.Errorf("tool results = %+v, want %+v", got, want)
+		}
+	})
+}
+
+// Nova Sonic folds every tool result into what it says next, so one sent here
+// would have the model start speaking after the interruption.
+func TestACallCanceledByAnInterruptionIsLeftWithoutAResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, st := liveStream(t)
+		before := len(st.texts())
+		h.push(t, frames.NewFunctionCallCancelFrame("call_1", "delegate"))
+
+		if got := st.toolResults(); len(got) != 0 {
+			t.Errorf("tool results = %+v, want none", got)
+		}
+		if got := textsAfterSetup(st, before); len(got) != 0 {
+			t.Errorf("texts = %+v, want none", got)
 		}
 	})
 }
@@ -99,8 +151,8 @@ func TestAnAppendedMessageGoesInAsTextInteractiveAsAsked(t *testing.T) {
 		run.RunLLM = true
 		quiet := frames.NewLLMMessagesAppendFrame(
 			[]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend (working): read_file()"}})
-		h.s.handleMessagesAppend(context.Background(), run)
-		h.s.handleMessagesAppend(context.Background(), quiet)
+		h.process(t, run, processor.Downstream)
+		h.process(t, quiet, processor.Downstream)
 
 		want := []sentText{
 			{role: "USER", text: "Backend: On it.", interactive: true},
@@ -124,7 +176,7 @@ func TestNothingIsAppendedBeforeTheSessionIsSetUp(t *testing.T) {
 
 		run := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
 		run.RunLLM = true
-		h.s.handleMessagesAppend(context.Background(), run)
+		h.process(t, run, processor.Downstream)
 
 		if got := textsAfterSetup(st, before); len(got) != 0 {
 			t.Errorf("texts = %+v, want none", got)

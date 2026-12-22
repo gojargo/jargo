@@ -223,8 +223,8 @@ type options struct {
 	// toolChangeMessages announces a change of toolset to the model as a
 	// developer message.
 	toolChangeMessages bool
-	// realtime forces the speech-to-speech mode on or off; nil decides it from
-	// what the services say about themselves.
+	// realtime forces the speech-to-speech mode on or off; nil follows what the
+	// LLM service says about itself.
 	realtime *bool
 }
 
@@ -320,22 +320,29 @@ func WithToolChangeMessages() Option {
 	return func(o *options) { o.toolChangeMessages = true }
 }
 
-// WithRealtimeServiceMode forces on or off the mode a pipeline driven by a
-// speech-to-speech service runs in.
+// WithRealtimeServiceMode configures the pair for a realtime (speech-to-speech)
+// LLM service, or keeps it from being configured for one.
 //
-// It is normally decided from the pipeline itself: a realtime LLM service says
-// so when it describes itself at start, and the mode turns on then. Pass this to
-// overrule that, on for a service that does not announce itself and off to keep
-// the cascaded behavior with one that does.
+// Enabling it has two separate effects:
 //
-// The mode changes three things. The turn strategies lose their transcript
-// dependence, since the service is answering the audio and a transcript only
-// delays the turn. The user's message is written to the conversation when the
-// assistant starts responding rather than when the turn ends, because a
-// realtime service delivers the user's transcript late, sometimes only after it
-// has begun answering. And an LLMMessagesAppendFrame goes on to the service,
-// which takes its messages into its session, and to the assistant aggregator,
-// which adds them to the context and decides when the model answers them.
+//   - The pair allows for the user's transcript arriving late, as it does from a
+//     service that hears the user's audio itself. The user's message is written
+//     to the conversation when the assistant starts responding rather than when
+//     the turn ends, and the turn strategies stop waiting for transcripts.
+//   - The pair sends context edits directly to the service, whose provider keeps
+//     its own copy of the conversation. An LLMMessagesAppendFrame,
+//     LLMMessagesUpdateFrame or LLMMessagesTransformFrame goes on to the
+//     service, which takes its change into its session, before going to the
+//     assistant aggregator, which records it in the context and decides when the
+//     model answers it. The pair also sends the service the context when the
+//     service announces itself (LLMContextRealtimeAttachFrame), so that the
+//     service can work out an edit that reaches it before its first
+//     LLMContextFrame.
+//
+// Without this option, the pair follows the LLM service's metadata: a realtime
+// service turns both effects on, an audio-input service turns on the first
+// alone, and a cascade LLM neither. True turns both on, and false turns both
+// off, whatever the service says.
 func WithRealtimeServiceMode(on bool) Option {
 	return func(o *options) { o.realtime = &on }
 }
@@ -430,6 +437,9 @@ type UserAggregator struct {
 	// transcription service may deliver either kind and joining them all the
 	// same way either doubles the spaces or runs the words together.
 	aggregation []text.Part
+	// aggregationItemIDs is the ids of the realtime LLM service's provider items
+	// that the aggregated text is from, in the order the text arrived.
+	aggregationItemIDs []string
 	// turnStartedAt is when the open turn began, as ISO 8601, and is what every
 	// report of the turn is stamped with.
 	turnStartedAt string
@@ -440,11 +450,27 @@ type UserAggregator struct {
 	// userID is who the transcription service said was speaking, carried on what
 	// the turn reports.
 	userID string
-	// realtime is whether the pipeline is driven by a speech-to-speech service,
-	// nil until something says so. See WithRealtimeServiceMode.
+	// realtime is what WithRealtimeServiceMode asked for, nil when it was not
+	// given.
 	realtime *bool
-	// realtimeHandled records that a realtime service has already announced
-	// itself, so the mode turns on and is logged exactly once.
+	// kind is the kind of the LLM service. Three things it implies each decide a
+	// behavior of their own here:
+	//
+	//   - AnswersUserTurnsOnItsOwn: the service hears the user's audio itself and
+	//     starts its answer from it, so the end of a user turn does not run the
+	//     LLM, and an empty transcript does not mean the model missed the speech.
+	//   - UserTranscriptCanArriveAfterTurnEnd: the user's message is written when
+	//     the assistant response starts, and turn strategies do not wait for a
+	//     transcript.
+	//   - KeepsOwnConversationHistory: the service's provider keeps its own copy
+	//     of the conversation, so a context edit goes on to the service.
+	//
+	// WithRealtimeServiceMode sets it outright: a realtime service for true, a
+	// cascade LLM for false. Otherwise it starts as a cascade LLM and follows the
+	// LLM service's metadata (see handleLLMServiceMetadata).
+	kind frames.LLMServiceKind
+	// realtimeHandled records that an LLM service that hears the user's audio has
+	// already announced itself, so that it is logged exactly once.
 	realtimeHandled bool
 	// ttfsP99 is the transcript latency the last transcription service published,
 	// which is how long a late transcript is waited for before the user's message
@@ -478,6 +504,15 @@ type UserAggregator struct {
 	turnPerception []expressive.PerceptionSignal
 }
 
+// configuredKind is the kind of LLM service WithRealtimeServiceMode stands for: a
+// realtime service when it is on, and a cascade LLM when it is off or not given.
+func configuredKind(realtime *bool) frames.LLMServiceKind {
+	if realtime != nil && *realtime {
+		return frames.LLMServiceKindRealtime
+	}
+	return frames.LLMServiceKindCascade
+}
+
 func newUser(
 	ctx *frames.LLMContext, cfg *turns.Config, mute []turns.MuteStrategy, vadCfg *VADConfig,
 	toolChangeMessages bool, realtime *bool,
@@ -494,6 +529,7 @@ func newUser(
 		muteStrategies:     mute,
 		strategiesParams:   cfg.StrategiesParams,
 		realtime:           realtime,
+		kind:               configuredKind(realtime),
 	}
 	strategies := cfg.Strategies
 	if len(cfg.Strategies.Start) > 0 || len(cfg.Strategies.Stop) > 0 {
@@ -512,12 +548,14 @@ func newUser(
 	// Only when the mode was asked for outright. Left to be decided from the
 	// services, the mutation waits for the one that announces itself, which is
 	// also where it is applied on top of any strategies a service recommends.
-	if realtime != nil && *realtime {
+	if u.kind.UserTranscriptCanArriveAfterTurnEnd() {
 		// The mode applies to the default chains as much as to configured ones,
 		// so the defaults are filled in first: left empty, they would be filled
 		// in later with the transcription start the mode drops.
 		strategies.FillDefaults()
 		u.mutateForRealtime(&strategies)
+	}
+	if u.kind.AnswersUserTurnsOnItsOwn() {
 		u.disableEmptyUserTurnRecovery()
 	}
 	// VAD controller. Without an analyzer of the application's, a default one is
@@ -754,7 +792,7 @@ func (u *UserAggregator) handleLifecycle(
 // handling there, and is returned for the processor to report: the controllers
 // are not stopped, and a CancelFrame is not forwarded.
 func (u *UserAggregator) commitOnSessionEnd(ctx context.Context) error {
-	if u.realtimeMode() {
+	if u.llmKind().UserTranscriptCanArriveAfterTurnEnd() {
 		return u.realtimeHandoffNow(ctx)
 	}
 	return u.reportTurnStopped(ctx, nil, true, false, u.turn.Process)
@@ -892,7 +930,9 @@ func (u *UserAggregator) handleFrame(ctx context.Context, f frames.Frame, dir pr
 
 	default:
 		if md, ok := f.(frames.ServiceMetadata); ok {
-			u.handleServiceMetadata(md)
+			if err := u.handleServiceMetadata(ctx, md); err != nil {
+				return err
+			}
 		}
 		return u.PushFrame(ctx, f, dir)
 	}
@@ -912,12 +952,12 @@ func (u *UserAggregator) resolvesProposedStops() bool {
 // handleServiceMetadata acts on a service describing itself as the pipeline
 // starts. Any service may recommend turn strategies, whatever kind of service it
 // is, so that is applied first, and the frame travels on either way.
-func (u *UserAggregator) handleServiceMetadata(md frames.ServiceMetadata) {
+func (u *UserAggregator) handleServiceMetadata(ctx context.Context, md frames.ServiceMetadata) error {
 	u.handleServiceUserTurnStrategies(md.Service(), md.RecommendedUserTurnStrategies())
 
 	switch fr := md.(type) {
 	case *frames.LLMServiceMetadataFrame:
-		u.handleLLMServiceMetadata(fr)
+		return u.handleLLMServiceMetadata(ctx, fr)
 	case *frames.STTMetadataFrame:
 		// How long a late transcript is waited for before the user's message is
 		// written in realtime mode. A realtime service publishes it for the
@@ -926,50 +966,72 @@ func (u *UserAggregator) handleServiceMetadata(md frames.ServiceMetadata) {
 		u.ttfsP99 = &fr.TTFSP99Latency
 		u.mu.Unlock()
 	}
+	return nil
 }
 
-// handleLLMServiceMetadata turns the speech-to-speech mode on for a service that
-// says it is one, and strips the transcript dependence from the strategies in
-// force.
+// handleLLMServiceMetadata configures this half for the LLM service describing
+// itself.
 //
-// The mode is decided once, but the strategies are mutated on every broadcast: a
-// switcher making another service the active one re-applies the recommendation,
-// and the mutation has to be re-applied on top of it. Updating the strategies is
-// idempotent, so re-applying costs nothing.
-func (u *UserAggregator) handleLLMServiceMetadata(fr *frames.LLMServiceMetadataFrame) {
-	if !fr.IsRealtimeService {
-		return
+// A cascade LLM needs no configuration. For a realtime or an audio-input
+// service, the service's kind is recorded unless WithRealtimeServiceMode set one.
+// When the user's transcript can arrive after the turn's end, the transcript
+// dependence is stripped from the strategies in force, those the service just
+// recommended included.
+//
+// The strategies are mutated on every broadcast: a switcher making another
+// service the active one re-applies the recommendation, and the mutation has to
+// be re-applied on top of it. Updating the strategies is idempotent, so
+// re-applying costs nothing. Only the log is written once.
+//
+// A service that keeps its own conversation history is sent the context, on
+// every broadcast, so that a service a switcher switches to gets it too.
+func (u *UserAggregator) handleLLMServiceMetadata(
+	ctx context.Context, fr *frames.LLMServiceMetadataFrame,
+) error {
+	if fr.Kind == frames.LLMServiceKindCascade {
+		return nil
 	}
 
 	u.mu.Lock()
-	if !u.realtimeHandled {
-		u.realtimeHandled = true
-		if u.realtime == nil {
-			on := true
-			u.realtime = &on
-			slog.Debug("a realtime service announced itself, so the pipeline runs in "+
-				"speech-to-speech mode", "processor", u.Name(), "service", fr.Service())
-		}
+	auto := u.realtime == nil
+	if auto {
+		u.kind = fr.Kind
 	}
-	on := u.realtime != nil && *u.realtime
+	kind := u.kind
+	first := !u.realtimeHandled
+	u.realtimeHandled = true
 	u.mu.Unlock()
 
-	// Turned off deliberately, which is the application's call to make.
-	if !on {
-		return
+	if kind.KeepsOwnConversationHistory() {
+		if err := u.PushFrame(ctx,
+			frames.NewLLMContextRealtimeAttachFrame(u.context), processor.Downstream); err != nil {
+			return err
+		}
+	}
+	if first && auto {
+		slog.DebugContext(ctx, "configured for an LLM service that hears the user's audio",
+			"processor", u.Name(), "service", fr.Service(), "kind", fr.Kind.String())
 	}
 
-	u.disableEmptyUserTurnRecovery()
+	// Turned off deliberately, the kind stays a cascade LLM's, which is the
+	// application's call to make.
+	if kind.AnswersUserTurnsOnItsOwn() {
+		u.disableEmptyUserTurnRecovery()
+	}
+	if !kind.UserTranscriptCanArriveAfterTurnEnd() {
+		return nil
+	}
 
 	strategies := u.turn.Strategies()
 	if !u.mutateForRealtime(&strategies) {
-		return
+		return nil
 	}
 	if err := u.turn.UpdateStrategies(strategies); err != nil {
-		slog.Error("could not apply the speech-to-speech turn strategies",
+		slog.ErrorContext(ctx, "could not apply the speech-to-speech turn strategies",
 			"processor", u.Name(), "err", err)
 	}
 	u.updateDefaultVAD()
+	return nil
 }
 
 // mutateForRealtime strips the transcript dependence from the chains and reports
@@ -1008,12 +1070,11 @@ func (u *UserAggregator) disableEmptyUserTurnRecovery() {
 		"hears the user's audio directly", "processor", u.Name())
 }
 
-// realtimeMode reports whether the pipeline is driven by a speech-to-speech
-// service.
-func (u *UserAggregator) realtimeMode() bool {
+// llmKind is the kind of the LLM service.
+func (u *UserAggregator) llmKind() frames.LLMServiceKind {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	return u.realtime != nil && *u.realtime
+	return u.kind
 }
 
 // handleServiceUserTurnStrategies applies the turn strategies a service
@@ -1090,19 +1151,19 @@ func (u *UserAggregator) warnOnDiscardedInterruptionSetting(
 // would never learn that the tools it may call had changed, so that one frame
 // travels on. The message changes are consumed: the aggregators share the
 // context, so a frame that reached one of them has already been applied, and
-// forwarding it would let the other apply it a second time. The one exception
-// is an append in realtime mode, which goes on to the service instead of being
-// applied here (see realtimeHandleMessagesAppend).
+// forwarding it would let the other apply it a second time. The exception is a
+// service that keeps its own conversation history: the change goes on to it
+// instead of being applied here (see realtimeHandleContextEdit).
 func (u *UserAggregator) handleContextUpdate(
 	ctx context.Context, f frames.Frame, dir processor.Direction,
 ) error {
+	if isContextEdit(f) && u.llmKind().KeepsOwnConversationHistory() {
+		return u.realtimeHandleContextEdit(ctx, f)
+	}
 	runLLM := false
 
 	switch fr := f.(type) {
 	case *frames.LLMMessagesAppendFrame:
-		if u.realtimeMode() {
-			return u.realtimeHandleMessagesAppend(ctx, fr)
-		}
 		// The turn-completion re-prompt appends a message to the context before a
 		// follow-up LLMRunFrame; a conversation flow appends the node's objective
 		// on entry.
@@ -1113,7 +1174,7 @@ func (u *UserAggregator) handleContextUpdate(
 		// Wholesale replacement of the conversation (restoring a saved session,
 		// resetting the conversation).
 		pendingBefore := pendingToolCallIDs(u.context)
-		u.context.SetMessages(fr.Messages)
+		fr.ApplyTo(u.context)
 		if err := cancelFunctionCallsRemoved(ctx, u, u.context, pendingBefore, processor.Downstream); err != nil {
 			return err
 		}
@@ -1194,34 +1255,39 @@ func cancelFunctionCallsRemoved(
 	return p.PushFrame(ctx, cancel, dir)
 }
 
-// realtimeHandleMessagesAppend passes appended messages on, so the realtime
-// service can take them in straight away.
+// isContextEdit reports whether f changes the messages of the conversation.
+func isContextEdit(f frames.Frame) bool {
+	switch f.(type) {
+	case *frames.LLMMessagesAppendFrame, *frames.LLMMessagesUpdateFrame, *frames.LLMMessagesTransformFrame:
+		return true
+	}
+	return false
+}
+
+// realtimeHandleContextEdit passes a context edit on, so the realtime service
+// can take it in straight away.
 //
-// In a cascade pipeline, the user aggregator handles an appended message: it
-// adds it to the context and triggers an LLM run. In a realtime pipeline, it
-// passes the append on. The realtime service takes the messages into its
-// session straight away, and the assistant aggregator adds them to the context
-// and decides when the model should answer them, waiting for the bot and the
-// user to stop talking. (The paths differ because a cascade LLM only reads new
-// messages when it runs, while a realtime service takes them in without
-// answering, so they are already in its session for whatever it answers next.)
+// In a cascade pipeline, the user aggregator handles an append, an update or a
+// transform of the messages: it changes the context and triggers an LLM run. In a
+// realtime pipeline, it passes the frame on. The realtime service takes the
+// change into its session straight away, and the assistant aggregator records it
+// in the context and decides when the model should answer it, waiting for the bot
+// and the user to stop talking. (The paths differ because a cascade LLM only
+// reads the context when it runs, while a realtime service takes a change in
+// without answering, so it is already in its session for whatever it answers
+// next.)
 //
-// Why the service takes the messages from the frame, not from the context:
+// An audio-input service reads the context each time it runs, as a cascade LLM
+// does, so its context edits take the cascade path.
 //
-//   - Timing. A realtime service does not wait for a context frame before it
-//     answers the user. It answers as soon as the user stops talking, using only
-//     what is already in its session. The assistant aggregator may send the
-//     context much later (after the bot finishes speaking, for example), or not
-//     at all (when the append does not ask the model to answer). Messages that
-//     only arrived with the context could miss the model's next answer.
-//   - Telling messages apart. The user's own speech also ends up in the
-//     context, sometimes late. The service has already heard that speech, so it
-//     must not send it again, but in the context it looks just like an appended
-//     message.
-func (u *UserAggregator) realtimeHandleMessagesAppend(
-	ctx context.Context, fr *frames.LLMMessagesAppendFrame,
-) error {
-	return u.PushFrame(ctx, fr, processor.Downstream)
+// llm.RealtimeContextSync explains why the service takes the change from the
+// frame, not from the context.
+func (u *UserAggregator) realtimeHandleContextEdit(ctx context.Context, f frames.Frame) error {
+	// The frame has to reach the assistant aggregator, or the context never gets
+	// the change. On its way it can wait behind the bot's speech, where an
+	// interruption would drop it.
+	f.Base().SetInterruptible(false)
+	return u.PushFrame(ctx, f, processor.Downstream)
 }
 
 // appendMessages adds messages to the context as they were written. The role
@@ -1257,7 +1323,8 @@ func (u *UserAggregator) handleTranscription(fr *frames.TranscriptionFrame) erro
 	u.userID = fr.UserID
 	u.mu.Unlock()
 
-	u.aggregate(text.Part{Text: fr.Text, IncludesInterPartSpaces: fr.IncludesInterFrameSpaces})
+	u.aggregate(text.Part{Text: fr.Text, IncludesInterPartSpaces: fr.IncludesInterFrameSpaces},
+		fr.LLMProviderItemID)
 
 	// A transcript only adds to the aggregation. What is aggregated is committed
 	// when the turn controller says the turn is over, or when a stop strategy
@@ -1309,13 +1376,40 @@ func withPerception(said string, perception []expressive.PerceptionSignal) strin
 // utterance as several final transcripts, so this is speech arriving as
 // expected, not a fault. Taking the lock puts the transcript either side of the
 // pair rather than inside it.
-func (u *UserAggregator) aggregate(part text.Part) {
+//
+// itemID is the realtime LLM service's provider item the transcript is from,
+// empty when there is none.
+func (u *UserAggregator) aggregate(part text.Part, itemID string) {
 	fold := func() {
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		u.aggregation = append(u.aggregation, part)
+		u.aggregationItemIDs = noteProviderItem(u.aggregationItemIDs, itemID)
 	}
 	u.turn.Locked(fold)
+}
+
+// noteProviderItem adds the provider item a realtime LLM service says an
+// aggregated text is from to the ones noted already, once.
+func noteProviderItem(itemIDs []string, itemID string) []string {
+	if itemID == "" || slices.Contains(itemIDs, itemID) {
+		return itemIDs
+	}
+	return append(itemIDs, itemID)
+}
+
+// pushRealtimeMessageWritten tells the realtime LLM service which provider items
+// a message was written from. p is the aggregator that wrote it, message the
+// message just added to the context, itemIDs the ids of the items its text is
+// from, and dir the direction the service is in. With no items, as in a cascade
+// pipeline, it pushes nothing.
+func pushRealtimeMessageWritten(
+	ctx context.Context, p processor.Processor, message *frames.Message, itemIDs []string, dir processor.Direction,
+) error {
+	if len(itemIDs) == 0 {
+		return nil
+	}
+	return p.PushFrame(ctx, frames.NewLLMContextRealtimeMessageWrittenFrame(message, itemIDs), dir)
 }
 
 // maybeRun commits the aggregated user message and triggers the LLM on it.
@@ -1345,8 +1439,8 @@ func (u *UserAggregator) maybeRun(ctx context.Context, feed func(frames.Frame) e
 // that interrupted the bot.
 func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(frames.Frame) error) (string, error) {
 	u.mu.Lock()
-	parts := u.aggregation
-	u.aggregation = nil
+	parts, itemIDs := u.aggregation, u.aggregationItemIDs
+	u.aggregation, u.aggregationItemIDs = nil, nil
 	startedAt, userID := u.turnStartedAt, u.userID
 	perception := u.perception
 	if len(parts) > 0 {
@@ -1369,7 +1463,10 @@ func (u *UserAggregator) commitTurn(ctx context.Context, runLLM bool, feed func(
 		}
 		return "", nil
 	}
-	u.context.AddUserMessage(withPerception(said, perception))
+	message := u.context.AddMessage(frames.Message{Role: frames.RoleUser, Text: withPerception(said, perception)})
+	if err := pushRealtimeMessageWritten(ctx, u, message, itemIDs, processor.Downstream); err != nil {
+		return said, err
+	}
 	if err := u.BroadcastFrame(ctx, func() frames.Frame {
 		turn := frames.NewLLMContextUserTurnFrame(said, startedAt)
 		turn.Perception = perception
@@ -1470,10 +1567,12 @@ type AssistantAggregator struct {
 	// half sees can be stopped when the user half is the one resolving it, and
 	// so the user's message can be written as this half starts answering.
 	pairedUser *UserAggregator
-	// realtime is whether the pipeline is driven by a speech-to-speech service,
-	// nil until something says so. The user half owns the strategies; this half
-	// needs the flag only to know when to hand the user's message over.
+	// realtime is what WithRealtimeServiceMode asked for, nil when it was not
+	// given, and kind the kind of the LLM service, as in the user half. This half
+	// needs the kind to know when to hand the user's message over, and to warn
+	// about a context edit that carries no patch.
 	realtime *bool
+	kind     frames.LLMServiceKind
 	// summarizer compresses the conversation once it has grown long. It is
 	// always present, so an on-demand LLMSummarizeContextFrame is always
 	// honored; the automatic thresholds are what WithSummarization enables.
@@ -1490,6 +1589,9 @@ type AssistantAggregator struct {
 	// two kinds space themselves differently, so each piece carries the answer
 	// and the join respects it.
 	aggregation []text.Part
+	// aggregationItemIDs is the ids of the realtime LLM service's provider items
+	// that the aggregated text is from, in the order the text arrived.
+	aggregationItemIDs []string
 	// aggregationSpeaker is the speaker of the text aggregated last, for a TTS
 	// service that voices several speakers.
 	aggregationSpeaker *frames.TranscriptionSpeaker
@@ -1567,6 +1669,7 @@ func newAssistant(
 		announcedGroupIDs:  make(map[string]string),
 		imageResults:       make(map[string]*frames.UserImageRawFrame),
 		realtime:           realtime,
+		kind:               configuredKind(realtime),
 	}
 	a.cancelsAwaitingInProgress = make(map[string]*frames.FunctionCallCancelFrame)
 	// The summarizer exists whether or not the thresholds are enabled, so a
@@ -1691,7 +1794,7 @@ func (a *AssistantAggregator) ProcessFrame(ctx context.Context, f frames.Frame, 
 func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch fr := f.(type) {
 	case *frames.LLMServiceMetadataFrame:
-		a.noteRealtimeService(fr)
+		a.noteLLMServiceKind(fr)
 	case frames.AnyLLMFullResponseStartFrame:
 		// A new response is the run an owed or deferred push was waiting for: it
 		// reads the conversation as it stands, so nothing is owed after it.
@@ -1963,7 +2066,7 @@ func (a *AssistantAggregator) handleMarkerResponse(fr *frames.LLMMarkerResponseF
 		return
 	}
 	a.mu.Lock()
-	a.aggregation = nil
+	a.aggregation, a.aggregationItemIDs = nil, nil
 	a.aggregationSpeaker = nil
 	a.mu.Unlock()
 }
@@ -2068,8 +2171,11 @@ func (a *AssistantAggregator) handleContextUpdate(ctx context.Context, f frames.
 // to twice: the user half applies an append and consumes it, or, in realtime
 // mode, passes it on without applying it.
 func (a *AssistantAggregator) handleMessagesAppend(ctx context.Context, fr *frames.LLMMessagesAppendFrame) error {
-	for _, m := range fr.Messages {
-		a.context.AddMessage(m)
+	if fr.RealtimePatch != nil {
+		a.context.ApplyRealtimePatch(fr.RealtimePatch)
+	} else {
+		a.warnIfNoPatchFromRealtimeService(ctx, fr)
+		a.context.AddMessages(fr.Messages)
 	}
 	return a.pushContextWhenItsTurn(ctx, fr.RunLLM)
 }
@@ -2100,7 +2206,12 @@ func (a *AssistantAggregator) pushContextWhenItsTurn(ctx context.Context, runLLM
 // and runs the model on it when asked.
 func (a *AssistantAggregator) handleMessagesUpdate(ctx context.Context, fr *frames.LLMMessagesUpdateFrame) error {
 	pendingBefore := pendingToolCallIDs(a.context)
-	a.context.SetMessages(fr.Messages)
+	if fr.RealtimePatch != nil {
+		a.context.ApplyRealtimePatch(fr.RealtimePatch)
+	} else {
+		a.warnIfNoPatchFromRealtimeService(ctx, fr)
+		fr.ApplyTo(a.context)
+	}
 	if err := cancelFunctionCallsRemoved(ctx, a, a.context, pendingBefore, processor.Upstream); err != nil {
 		return err
 	}
@@ -2113,11 +2224,36 @@ func (a *AssistantAggregator) handleMessagesTransform(
 	ctx context.Context, fr *frames.LLMMessagesTransformFrame,
 ) error {
 	pendingBefore := pendingToolCallIDs(a.context)
-	a.transformMessages(ctx, fr.Transform)
+	if fr.RealtimePatch != nil {
+		a.context.ApplyRealtimePatch(fr.RealtimePatch)
+	} else {
+		a.warnIfNoPatchFromRealtimeService(ctx, fr)
+		a.transformMessages(ctx, fr.Transform)
+	}
 	if err := cancelFunctionCallsRemoved(ctx, a, a.context, pendingBefore, processor.Upstream); err != nil {
 		return err
 	}
 	return a.pushContextWhenItsTurn(ctx, fr.RunLLM)
+}
+
+// warnIfNoPatchFromRealtimeService warns about a context edit that carries no
+// patch from the realtime LLM service.
+//
+// A realtime LLM service that handles context edits with llm.RealtimeContextSync
+// puts a patch on every edit it handles, having made the change in its
+// provider's conversation. An edit that arrives here with no patch either got
+// here another way, such as from a processor placed after the service, or passed
+// through a service that does not use llm.RealtimeContextSync. Either way this
+// aggregator has no record of a change at the provider.
+func (a *AssistantAggregator) warnIfNoPatchFromRealtimeService(ctx context.Context, f frames.Frame) {
+	if !a.llmKind().KeepsOwnConversationHistory() {
+		return
+	}
+	slog.WarnContext(ctx, "a context edit changes the context only, as far as the assistant aggregator can "+
+		"tell: it carries no patch from the realtime LLM service. Either it did not pass through the service, "+
+		"so the provider's conversation is unchanged and the model still has the earlier messages, or the "+
+		"service does not handle context edits with llm.RealtimeContextSync",
+		"processor", a.Name(), "frame", f.Name())
 }
 
 // transformMessages applies the application's function to the conversation.
@@ -2169,6 +2305,7 @@ func (a *AssistantAggregator) handleText(fr *frames.TextFrame, original string, 
 	}
 	a.aggregation = append(a.aggregation,
 		text.Part{Text: original, IncludesInterPartSpaces: fr.IncludesInterFrameSpaces})
+	a.aggregationItemIDs = noteProviderItem(a.aggregationItemIDs, fr.LLMProviderItemID)
 	a.mu.Unlock()
 }
 
@@ -2557,9 +2694,9 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 // or holds it: while more results or edits are queued, so that they share one
 // run, and while the bot is speaking.
 //
-// A cascaded LLM reads the new result out of the context frame; a realtime
-// service reads it out of the context the same way, since neither is handed the
-// result frame itself. The push is what carries the result to the model in both.
+// The context frame goes upstream and asks the LLM to run: a cascade LLM runs
+// inference on the context, which now holds the result or the edit, and a
+// realtime LLM service asks its provider for a response.
 func (a *AssistantAggregator) maybePushContext(ctx context.Context) error {
 	if a.HasQueuedFrame(makesContextPush) {
 		// More results or edits are already on their way. Leaving the push to
@@ -2816,9 +2953,9 @@ func (a *AssistantAggregator) commit(ctx context.Context, interrupted bool) erro
 // The timestamp frame that follows marks when the message was written, for
 // anything building a transcript alongside the conversation.
 func (a *AssistantAggregator) pushAggregation(ctx context.Context) (string, error) {
-	said := a.addAggregationToContext()
-	if said == "" {
-		return "", nil
+	said, err := a.addAggregationToContext(ctx)
+	if err != nil || said == "" {
+		return said, err
 	}
 
 	// A run a tool result deferred or owes is kept for whatever releases it.
@@ -2830,16 +2967,18 @@ func (a *AssistantAggregator) pushAggregation(ctx context.Context) (string, erro
 }
 
 // addAggregationToContext writes what the turn has said so far to the
-// conversation and empties the aggregation, pushing no frames. It returns what
+// conversation and empties the aggregation. It returns what
 // was written, which is empty when nothing was said.
 //
 // On its own it serves a write in the middle of an open turn (an image from the
 // user arriving mid-reply, say): the frames announcing the conversation belong
-// to the turn's real end, not to this write.
-func (a *AssistantAggregator) addAggregationToContext() string {
+// to the turn's real end, not to this write, so it pushes none of them. A
+// realtime LLM service is still told which of its provider's items the message
+// was written from.
+func (a *AssistantAggregator) addAggregationToContext(ctx context.Context) (string, error) {
 	a.mu.Lock()
-	parts := a.aggregation
-	a.aggregation = nil
+	parts, itemIDs := a.aggregation, a.aggregationItemIDs
+	a.aggregation, a.aggregationItemIDs = nil, nil
 	if len(parts) > 0 {
 		a.aggregationSpeaker = nil
 	}
@@ -2853,10 +2992,10 @@ func (a *AssistantAggregator) addAggregationToContext() string {
 		said = formatter.StripExpressionTags(said)
 	}
 	if said == "" {
-		return ""
+		return "", nil
 	}
-	a.context.AddAssistantMessage(said)
-	return said
+	message := a.context.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: said})
+	return said, pushRealtimeMessageWritten(ctx, a, message, itemIDs, processor.Upstream)
 }
 
 // handleImageOrFileFrame writes an image into the conversation, the user's or
@@ -2885,7 +3024,9 @@ func (a *AssistantAggregator) handleUserFileFrame(ctx context.Context, fr *frame
 	if !fr.AppendToContext {
 		return nil
 	}
-	a.addAggregationToContext()
+	if _, err := a.addAggregationToContext(ctx); err != nil {
+		return err
+	}
 	slog.DebugContext(ctx, "appending a user file to the conversation",
 		"processor", a.Name(), "format", fr.Format)
 	a.context.AddFileFrameMessage(fr.Type, fr.Format, fr.File, fr.Text, fr.Filename, frames.RoleUser)
@@ -2913,7 +3054,6 @@ func (a *AssistantAggregator) handleUserImageFrame(ctx context.Context, fr *fram
 		a.mu.Unlock()
 	}
 
-	appended := false
 	if forCall {
 		if req.ResultCallback != nil {
 			if err := req.ResultCallback(ctx, "", nil); err != nil {
@@ -2921,14 +3061,15 @@ func (a *AssistantAggregator) handleUserImageFrame(ctx context.Context, fr *fram
 					"processor", a.Name(), "tool_call_id", req.ToolCallID, "err", err)
 			}
 		}
-	} else {
-		// What the bot has said so far goes in first, so the image lands after
-		// it. The turn stays open, and its frames go out at its real end.
-		a.addAggregationToContext()
-		appended = a.maybeAppendImageToContext(ctx, fr)
+		return nil
 	}
 
-	if appended && (fr.RunLLM == nil || *fr.RunLLM) {
+	// What the bot has said so far goes in first, so the image lands after it.
+	// The turn stays open, and its frames go out at its real end.
+	if _, err := a.addAggregationToContext(ctx); err != nil {
+		return err
+	}
+	if a.maybeAppendImageToContext(ctx, fr) && (fr.RunLLM == nil || *fr.RunLLM) {
 		return a.pushContextFrame(ctx, processor.Upstream)
 	}
 	return nil
@@ -3046,7 +3187,7 @@ func (a *AssistantAggregator) handleAssistantTurnInterrupted(ctx context.Context
 // kept: a response starting, an upstream push or an interruption settles it.
 func (a *AssistantAggregator) reset() {
 	a.mu.Lock()
-	a.aggregation = nil
+	a.aggregation, a.aggregationItemIDs = nil, nil
 	a.aggregationSpeaker = nil
 	a.resetThought()
 	a.mu.Unlock()
@@ -3189,7 +3330,7 @@ func (u *UserAggregator) onTurnStarted(
 func (u *UserAggregator) onInferenceTriggered(
 	ctx context.Context, strategy turns.StopStrategy, speculation *turns.UserTurnSpeculation,
 ) {
-	if speculation != nil && !u.realtimeMode() {
+	if speculation != nil && !u.llmKind().AnswersUserTurnsOnItsOwn() {
 		// The turn is still open, so nothing is committed: the inference runs
 		// against a provisional conversation and the aggregation keeps
 		// accumulating for whenever the turn does end.
@@ -3199,7 +3340,7 @@ func (u *UserAggregator) onInferenceTriggered(
 		u.Events().Call(ctx, EventUserTurnInferenceTriggered, u, strategy)
 		return
 	}
-	if u.realtimeMode() {
+	if u.llmKind().AnswersUserTurnsOnItsOwn() {
 		// Nothing is committed here. The service is generating from the audio
 		// rather than from the conversation, and the user's transcript arrives
 		// late; the assistant starting to answer is what writes it.
@@ -3312,7 +3453,7 @@ func (u *UserAggregator) onResetAggregation(context.Context, turns.StartStrategy
 // aggregated into it.
 func (u *UserAggregator) Reset() {
 	u.mu.Lock()
-	u.aggregation = nil
+	u.aggregation, u.aggregationItemIDs = nil, nil
 	u.perception = nil
 	u.mu.Unlock()
 }
@@ -3352,7 +3493,7 @@ func (u *UserAggregator) onTurnStopped(
 	}
 	u.idle.Process(frames.NewUserStoppedSpeakingFrame())
 
-	if u.realtimeMode() {
+	if u.llmKind().UserTranscriptCanArriveAfterTurnEnd() {
 		// The turn ending is not what finalizes the user's message here: the
 		// assistant starting to answer is, and the message is written then. The
 		// turn is still reported, with nothing to carry; a listener that wants
@@ -3503,18 +3644,17 @@ func (u *UserAggregator) maybeRecoverEmptyUserTurn(
 
 var _ turns.Emitter = (*UserAggregator)(nil)
 
-// noteRealtimeService records that the service describing itself is a realtime
-// one. The broadcast reaches both halves; this one needs the flag only for the
-// handoff, since the user half owns the strategies.
-func (a *AssistantAggregator) noteRealtimeService(fr *frames.LLMServiceMetadataFrame) {
-	if !fr.IsRealtimeService {
+// noteLLMServiceKind records the kind of the LLM service describing itself,
+// unless WithRealtimeServiceMode set one. The broadcast reaches both halves; the
+// user half owns the strategies. A cascade LLM needs no configuration.
+func (a *AssistantAggregator) noteLLMServiceKind(fr *frames.LLMServiceMetadataFrame) {
+	if fr.Kind == frames.LLMServiceKindCascade {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.realtime == nil {
-		on := true
-		a.realtime = &on
+		a.kind = fr.Kind
 	}
 }
 
@@ -3522,7 +3662,7 @@ func (a *AssistantAggregator) noteRealtimeService(fr *frames.LLMServiceMetadataF
 // speech-to-speech mode happens as the answer starts rather than at the end of
 // the user's turn.
 func (a *AssistantAggregator) armUserMessageHandoff() {
-	if !a.realtimeMode() || a.pairedUser == nil {
+	if !a.llmKind().UserTranscriptCanArriveAfterTurnEnd() || a.pairedUser == nil {
 		return
 	}
 	a.pairedUser.realtimeHandoff()
@@ -3548,18 +3688,17 @@ func (a *AssistantAggregator) writeUserMessageBeforeClosing(ctx context.Context,
 	if _, ok := f.(frames.AnyLLMFullResponseEndFrame); !ok {
 		return nil
 	}
-	if !a.realtimeMode() || a.pairedUser == nil {
+	if !a.llmKind().UserTranscriptCanArriveAfterTurnEnd() || a.pairedUser == nil {
 		return nil
 	}
 	return a.pairedUser.realtimeHandoffNow(ctx)
 }
 
-// realtimeMode reports whether the pipeline is driven by a speech-to-speech
-// service.
-func (a *AssistantAggregator) realtimeMode() bool {
+// llmKind is the kind of the LLM service.
+func (a *AssistantAggregator) llmKind() frames.LLMServiceKind {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.realtime != nil && *a.realtime
+	return a.kind
 }
 
 // realtimeHandoff arms the write of the user's message, which in

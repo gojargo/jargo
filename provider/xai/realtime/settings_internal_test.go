@@ -62,11 +62,18 @@ func silentServer(t *testing.T) string {
 // the pipeline rates given, its events captured rather than sent.
 func offlineService(t *testing.T, cfg Config, inRate, outRate int) (*LLMService, *sentEvents) {
 	t.Helper()
+	return offlineServiceWith(t, cfg, processor.Setup{
+		Clock: clock.NewSystem(), AudioInSampleRate: inRate, AudioOutSampleRate: outRate,
+	})
+}
+
+// offlineServiceWith is offlineService, set up with setup.
+func offlineServiceWith(t *testing.T, cfg Config, setup processor.Setup) (*LLMService, *sentEvents) {
+	t.Helper()
 	cfg.APIKey = "test-key"
 	cfg.BaseURL = silentServer(t)
 	s := New(cfg)
 	ctx := context.Background()
-	setup := processor.Setup{Clock: clock.NewSystem(), AudioInSampleRate: inRate, AudioOutSampleRate: outRate}
 	if err := s.Setup(ctx, setup); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -79,6 +86,12 @@ func offlineService(t *testing.T, cfg Config, inRate, outRate int) (*LLMService,
 		return nil
 	}
 	return s, sent
+}
+
+// attachContext gives the service the conversation its session is part of, without
+// starting the session.
+func attachContext(s *LLMService, convo *frames.LLMContext) {
+	s.contextSync.HandleFrame(context.Background(), frames.NewLLMContextFrame(convo), processor.Downstream)
 }
 
 // sendAndCapture runs a session update and returns the session it sent.
@@ -313,7 +326,7 @@ func TestSendSessionUpdatePreservesServiceTools(t *testing.T) {
 func TestBuiltInToolsJoinTheServiceTools(t *testing.T) {
 	s, sent := offlineService(t, Config{SessionProperties: &SessionProperties{Tools: sampleTools()}}, 24000, 24000)
 	s.adapter.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
-	s.convo = frames.NewLLMContext("")
+	attachContext(s, frames.NewLLMContext(""))
 	got := toolNames(t, sendAndCapture(t, s, sent))
 	if len(got) != 2 || got[0] != "sample" || got[1] != "delegate" {
 		t.Errorf("tools = %v, want the configured one and the built-in", got)
@@ -323,7 +336,7 @@ func TestBuiltInToolsJoinTheServiceTools(t *testing.T) {
 func TestBuiltInToolsAreSentWhenTheServiceHasNone(t *testing.T) {
 	s, sent := offlineService(t, Config{}, 24000, 24000)
 	s.adapter.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
-	s.convo = frames.NewLLMContext("")
+	attachContext(s, frames.NewLLMContext(""))
 	if got := toolNames(t, sendAndCapture(t, s, sent)); len(got) != 1 || got[0] != "delegate" {
 		t.Errorf("tools = %v, want the built-in alone", got)
 	}
@@ -348,7 +361,7 @@ func TestProviderServiceToolsPassThrough(t *testing.T) {
 		ProviderTools: []any{WebSearchTool{}, XSearchTool{}},
 	}}, 24000, 24000)
 	s.adapter.SetBuiltin(adapter.Builtin{Tool: frames.Tool{Name: "delegate"}})
-	s.convo = frames.NewLLMContext("")
+	attachContext(s, frames.NewLLMContext(""))
 	if got := toolNames(t, sendAndCapture(t, s, sent)); len(got) != 2 || got[0] != "web_search" ||
 		got[1] != "x_search" {
 		t.Errorf("tools = %v, want the configured ones as they are", got)
@@ -364,8 +377,9 @@ func TestTheConversationsToolsWin(t *testing.T) {
 	s, sent := offlineService(t, Config{SessionProperties: &SessionProperties{
 		ProviderTools: []any{WebSearchTool{}},
 	}}, 24000, 24000)
-	s.convo = frames.NewLLMContext("")
-	s.convo.SetTools([]frames.Tool{{Name: "from_context"}})
+	convo := frames.NewLLMContext("")
+	convo.SetTools([]frames.Tool{{Name: "from_context"}})
+	attachContext(s, convo)
 	if got := toolNames(t, sendAndCapture(t, s, sent)); len(got) != 1 || got[0] != "from_context" {
 		t.Errorf("tools = %v, want the conversation's", got)
 	}

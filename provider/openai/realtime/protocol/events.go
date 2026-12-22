@@ -48,10 +48,10 @@ type ConversationItem struct {
 	Content []ItemContent `json:"content,omitempty"`
 	// CallID, Name and Arguments describe a function call; CallID and Output
 	// its output.
-	CallID    string `json:"call_id,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Arguments string `json:"arguments,omitempty"`
-	Output    string `json:"output,omitempty"`
+	CallID    string  `json:"call_id,omitempty"`
+	Name      string  `json:"name,omitempty"`
+	Arguments string  `json:"arguments,omitempty"`
+	Output    *string `json:"output,omitempty"`
 }
 
 // NewConversationItem builds an item of the given type with a fresh id.

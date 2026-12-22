@@ -410,12 +410,22 @@ func (m Message) clone() Message {
 	return m
 }
 
-// cloneMessages returns a deep copy of msgs, one that no later in-place update
-// can reach.
-func cloneMessages(msgs []Message) []Message {
+// clonePointers returns a deep copy of the messages behind pointers, one that no
+// later in-place update can reach.
+func clonePointers(msgs []*Message) []Message {
 	out := make([]Message, len(msgs))
 	for i, m := range msgs {
 		out[i] = m.clone()
+	}
+	return out
+}
+
+// CopyMessages copies messages, each behind a pointer of its own, for an
+// [LLMContextRealtimePatch] to refer to. The copies are deep ones.
+func CopyMessages(msgs []Message) []*Message {
+	out := make([]*Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = new(m.clone())
 	}
 	return out
 }
@@ -425,12 +435,18 @@ func cloneMessages(msgs []Message) []Message {
 // append to a shared context as the conversation proceeds, and the LLM service
 // reads it to generate each response. It is safe for concurrent use.
 type LLMContext struct {
-	mu         sync.Mutex
-	system     string
-	recall     string // transient retrieved context (e.g. long-term memories) for the next generation
-	messages   []Message
+	mu     sync.Mutex
+	system string
+	recall string // transient retrieved context (e.g. long-term memories) for the next generation
+	// messages holds each message behind a pointer that stays the same for as
+	// long as the message is in the conversation. The pointer tells a message
+	// from an equal one, which a realtime patch and a realtime service rely on.
+	messages   []*Message
 	tools      ToolsSchema
 	toolChoice ToolChoice
+	// appliedRealtimePatches is the ids of the patches ApplyRealtimePatch has
+	// applied.
+	appliedRealtimePatches map[uint64]struct{}
 }
 
 // NewLLMContext builds a context with the given system prompt.
@@ -571,10 +587,50 @@ func (c *LLMContext) SetToolChoice(choice ToolChoice) {
 // which append. The system prompt, tools and rolling summary are left alone. On
 // a running pipeline push an [LLMMessagesUpdateFrame] so the replacement is
 // ordered against the conversation rather than racing an in-flight generation.
+//
+// A message equal to one the conversation held, in the same order, is that same
+// message: it keeps its pointer (see MessagePointers). SetMessagePointers says
+// which message is which where equal ones could be confused.
 func (c *LLMContext) SetMessages(messages []Message) {
 	c.mu.Lock()
-	c.messages = cloneMessages(messages)
+	defer c.mu.Unlock()
+	replaced := CopyMessages(messages)
+	for _, kept := range pairKeptMessages(c.messages, replaced) {
+		replaced[kept.newIndex] = c.messages[kept.index]
+	}
+	c.messages = replaced
+}
+
+// SetMessagePointers replaces the conversation messages with the ones behind the
+// pointers given, which the conversation then holds. It is SetMessages for code
+// that builds the new list from MessagePointers.
+func (c *LLMContext) SetMessagePointers(messages []*Message) {
+	c.mu.Lock()
+	c.messages = slices.Clone(messages)
 	c.mu.Unlock()
+}
+
+// ApplyRealtimePatch makes a realtime patch's change to the messages, and
+// records that the context applied it. A realtime patch is a change a realtime
+// LLM service has already handled. See [LLMContextRealtimePatch].
+func (c *LLMContext) ApplyRealtimePatch(patch *LLMContextRealtimePatch) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.messages = patch.Apply(c.messages)
+	if c.appliedRealtimePatches == nil {
+		c.appliedRealtimePatches = make(map[uint64]struct{})
+	}
+	c.appliedRealtimePatches[patch.identifier()] = struct{}{}
+}
+
+// HasAppliedRealtimePatch reports whether ApplyRealtimePatch has applied the
+// patch to this context. A realtime service reads it to tell how far the context
+// has caught up with the changes the service has already handled.
+func (c *LLMContext) HasAppliedRealtimePatch(patch *LLMContextRealtimePatch) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.appliedRealtimePatches[patch.identifier()]
+	return ok
 }
 
 // TransformMessages replaces the conversation with what transform makes of it.
@@ -591,14 +647,14 @@ func (c *LLMContext) TransformMessages(transform func([]Message) []Message) {
 // AddUserMessage appends a user message.
 func (c *LLMContext) AddUserMessage(text string) {
 	c.mu.Lock()
-	c.messages = append(c.messages, Message{Role: RoleUser, Text: text})
+	c.messages = append(c.messages, &Message{Role: RoleUser, Text: text})
 	c.mu.Unlock()
 }
 
 // AddAssistantMessage appends an assistant message.
 func (c *LLMContext) AddAssistantMessage(text string) {
 	c.mu.Lock()
-	c.messages = append(c.messages, Message{Role: RoleAssistant, Text: text})
+	c.messages = append(c.messages, &Message{Role: RoleAssistant, Text: text})
 	c.mu.Unlock()
 }
 
@@ -681,7 +737,7 @@ func (c *LLMContext) ReplaceLastAssistantText(text string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if n := len(c.messages); n > 0 {
-		m := &c.messages[n-1]
+		m := c.messages[n-1]
 		if m.Role == RoleAssistant && len(m.ToolCalls) == 0 && len(m.ToolResults) == 0 {
 			m.Text = text
 			return true
@@ -692,17 +748,21 @@ func (c *LLMContext) ReplaceLastAssistantText(text string) bool {
 
 // AddMessage appends a message as it stands. The assistant aggregator uses it
 // for the developer messages an asynchronous tool call reports its progress
-// through (see AsyncToolMessage).
-func (c *LLMContext) AddMessage(m Message) {
+// through (see AsyncToolMessage). It returns the message as the conversation
+// holds it, which MessagePointers lists too.
+func (c *LLMContext) AddMessage(m Message) *Message {
 	c.mu.Lock()
-	c.messages = append(c.messages, m)
-	c.mu.Unlock()
+	defer c.mu.Unlock()
+	c.messages = append(c.messages, &m)
+	return &m
 }
 
 // AddMessages appends messages as they stand, in order.
 func (c *LLMContext) AddMessages(messages []Message) {
 	c.mu.Lock()
-	c.messages = append(c.messages, messages...)
+	for _, m := range messages {
+		c.messages = append(c.messages, &m)
+	}
 	c.mu.Unlock()
 }
 
@@ -713,7 +773,7 @@ func (c *LLMContext) AddMessages(messages []Message) {
 // only once a turn has finished.
 func (c *LLMContext) AddAssistantToolCall(call ToolCall) {
 	c.mu.Lock()
-	c.messages = append(c.messages, Message{Role: RoleAssistant, ToolCalls: []ToolCall{call}})
+	c.messages = append(c.messages, &Message{Role: RoleAssistant, ToolCalls: []ToolCall{call}})
 	c.mu.Unlock()
 }
 
@@ -722,7 +782,7 @@ func (c *LLMContext) AddAssistantToolCall(call ToolCall) {
 // in place by UpdateToolResult once the call reports.
 func (c *LLMContext) AddToolResult(r ToolResult) {
 	c.mu.Lock()
-	c.messages = append(c.messages, Message{Role: RoleUser, ToolResults: []ToolResult{r}})
+	c.messages = append(c.messages, &Message{Role: RoleUser, ToolResults: []ToolResult{r}})
 	c.mu.Unlock()
 }
 
@@ -751,9 +811,34 @@ func (c *LLMContext) UpdateToolResult(toolCallID, content string) bool {
 // being written under it. See [MessagesOptions] for what opts change.
 func (c *LLMContext) Messages(opts ...MessagesOptions) []Message {
 	c.mu.Lock()
-	msgs := cloneMessages(c.messages)
+	msgs := clonePointers(c.messages)
 	c.mu.Unlock()
 	return applyMessagesOptions(msgs, opts)
+}
+
+// MessagePointers returns the conversation messages themselves, in order, for
+// code that has to tell one from an equal one: a realtime LLM service matching
+// its provider's items to messages, or an [LLMContextRealtimePatch]. A message
+// keeps its pointer for as long as it is in the conversation. Treat what the
+// pointers lead to as read-only, and read it from the session's own tasks: a
+// tool result is still filled in in place. Use Messages for anything else.
+func (c *LLMContext) MessagePointers() []*Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.messages)
+}
+
+// WithMessagePointers returns a new context with this one's system prompt, tools
+// and tool choice, holding messages behind the pointers given rather than copies.
+// A realtime LLM service uses it to read the conversation ahead of the changes
+// this context has yet to record.
+func (c *LLMContext) WithMessagePointers(messages []*Message) *LLMContext {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return &LLMContext{
+		system: c.system, recall: c.recall, tools: c.tools.clone(), toolChoice: c.toolChoice,
+		messages: slices.Clone(messages),
+	}
 }
 
 // MessagesOptions changes how Messages and MessagesFor return the messages.
@@ -903,7 +988,7 @@ func truncateCollection(v reflect.Value, maxLength int) reflect.Value {
 // in silence. See [MessagesOptions] for what opts change.
 func (c *LLMContext) MessagesFor(llm string, opts ...MessagesOptions) []Message {
 	c.mu.Lock()
-	msgs := cloneMessages(c.messages)
+	msgs := clonePointers(c.messages)
 	c.mu.Unlock()
 
 	out := make([]Message, 0, len(msgs))
@@ -942,6 +1027,66 @@ func NewLLMContextFrame(ctx *LLMContext) *LLMContextFrame {
 	return &LLMContextFrame{
 		BaseFrame: NewBaseFrame("LLMContextFrame"),
 		Context:   ctx,
+	}
+}
+
+// LLMContextRealtimeAttachFrame attaches the context to a realtime LLM service,
+// leaving its session as it is.
+//
+// A realtime LLM service starts its session when its first [LLMContextFrame]
+// arrives: it sets up its provider's conversation from the context and asks for
+// a response. A context edit, such as an [LLMMessagesUpdateFrame], can reach the
+// service before then, and the service needs the context to work out what the
+// edit changes. This frame gives the service the context ahead of time and
+// starts nothing.
+//
+// The user aggregator pushes this frame each time a realtime LLM service
+// announces itself with an [LLMServiceMetadataFrame]. It is a system frame.
+type LLMContextRealtimeAttachFrame struct {
+	BaseSystemFrame
+	// Context is the conversation.
+	Context *LLMContext
+}
+
+// NewLLMContextRealtimeAttachFrame builds an LLMContextRealtimeAttachFrame.
+func NewLLMContextRealtimeAttachFrame(ctx *LLMContext) *LLMContextRealtimeAttachFrame {
+	return &LLMContextRealtimeAttachFrame{
+		BaseSystemFrame: NewBaseSystemFrame("LLMContextRealtimeAttachFrame"),
+		Context:         ctx,
+	}
+}
+
+// LLMContextRealtimeMessageWrittenFrame reports a message written to the
+// context from what a realtime LLM service heard or said.
+//
+// A realtime LLM service's provider keeps the conversation as a list of items,
+// each with an id. The aggregators write what the user and the bot said to the
+// context later, from the transcripts and the text the service pushes. This
+// frame tells the service which of its provider's items a message was written
+// from, so the service can find them when an [LLMMessagesUpdateFrame] or an
+// [LLMMessagesTransformFrame] removes the message or inserts after it.
+//
+// An aggregator pushes this frame towards the service each time it writes a
+// message from text that carries a TextFrame.LLMProviderItemID. It is a system
+// frame.
+type LLMContextRealtimeMessageWrittenFrame struct {
+	BaseSystemFrame
+	// Message is the message, behind the same pointer as in the context.
+	Message *Message
+	// ProviderItemIDs is the ids of the provider's items the message was written
+	// from, in the order their text arrived.
+	ProviderItemIDs []string
+}
+
+// NewLLMContextRealtimeMessageWrittenFrame builds an
+// LLMContextRealtimeMessageWrittenFrame.
+func NewLLMContextRealtimeMessageWrittenFrame(
+	message *Message, providerItemIDs []string,
+) *LLMContextRealtimeMessageWrittenFrame {
+	return &LLMContextRealtimeMessageWrittenFrame{
+		BaseSystemFrame: NewBaseSystemFrame("LLMContextRealtimeMessageWrittenFrame"),
+		Message:         message,
+		ProviderItemIDs: providerItemIDs,
 	}
 }
 
@@ -1016,14 +1161,54 @@ type LLMMessagesUpdateFrame struct {
 	Messages []Message
 	// RunLLM reports whether the LLM should run on the updated context.
 	RunLLM bool
+	// RealtimePatch is the frame's change as a realtime LLM service handled it,
+	// which the assistant aggregator applies to the context. The service sets it
+	// as the frame passes through. Nil for a frame no realtime service handled.
+	RealtimePatch *LLMContextRealtimePatch
+
+	// pointers is the messages of a frame that names the conversation's own. Nil
+	// for one that gives them by value alone.
+	pointers []*Message
 }
 
-// NewLLMMessagesUpdateFrame builds an LLMMessagesUpdateFrame.
+// NewLLMMessagesUpdateFrame builds an LLMMessagesUpdateFrame. A message equal to
+// one the conversation holds stands for it. Where the conversation holds equal
+// messages and it matters which of them stays, use
+// [NewLLMMessagesUpdateFrameFromPointers].
 func NewLLMMessagesUpdateFrame(messages []Message) *LLMMessagesUpdateFrame {
 	return &LLMMessagesUpdateFrame{
 		BaseDataFrame: NewBaseDataFrame("LLMMessagesUpdateFrame"),
 		Messages:      messages,
 	}
+}
+
+// NewLLMMessagesUpdateFrameFromPointers builds an LLMMessagesUpdateFrame from
+// messages behind pointers: the ones [LLMContext.MessagePointers] returned, to
+// keep those very messages, and any new ones. Messages is filled in with copies,
+// for a processor that reads the frame; changing it changes nothing.
+func NewLLMMessagesUpdateFrameFromPointers(messages []*Message) *LLMMessagesUpdateFrame {
+	f := NewLLMMessagesUpdateFrame(clonePointers(messages))
+	f.pointers = append([]*Message{}, messages...)
+	return f
+}
+
+// MessagePointers returns the messages that replace the conversation's, each
+// behind a pointer: the conversation's own where the frame was built from them,
+// and copies otherwise.
+func (f *LLMMessagesUpdateFrame) MessagePointers() []*Message {
+	if f.pointers != nil {
+		return slices.Clone(f.pointers)
+	}
+	return CopyMessages(f.Messages)
+}
+
+// ApplyTo replaces the messages of a context with the frame's.
+func (f *LLMMessagesUpdateFrame) ApplyTo(c *LLMContext) {
+	if f.pointers != nil {
+		c.SetMessagePointers(f.pointers)
+		return
+	}
+	c.SetMessages(f.Messages)
 }
 
 // LLMMessagesTransformFrame rewrites the conversation messages in the shared
@@ -1043,6 +1228,10 @@ type LLMMessagesTransformFrame struct {
 	Transform func([]Message) []Message
 	// RunLLM reports whether the LLM should run on the rewritten context.
 	RunLLM bool
+	// RealtimePatch is the frame's change as a realtime LLM service handled it,
+	// which the assistant aggregator applies to the context. The service sets it
+	// as the frame passes through. Nil for a frame no realtime service handled.
+	RealtimePatch *LLMContextRealtimePatch
 }
 
 // NewLLMMessagesTransformFrame builds an LLMMessagesTransformFrame.

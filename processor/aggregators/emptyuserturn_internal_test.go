@@ -23,8 +23,10 @@ func TestEmptyTurnRecoveryIsOffWhenARealtimeServiceAnnouncesItself(t *testing.T)
 	synctest.Test(t, func(t *testing.T) {
 		pair := New(frames.NewLLMContext(""))
 		f := frames.NewLLMServiceMetadataFrame("FakeRealtimeLLM")
-		f.IsRealtimeService = true
-		pair.User().handleLLMServiceMetadata(f)
+		f.Kind = frames.LLMServiceKindRealtime
+		if err := pair.User().handleLLMServiceMetadata(t.Context(), f); err != nil {
+			t.Fatal(err)
+		}
 		if pair.User().emptyUserTurn != nil {
 			t.Fatal("empty user turn recovery is on after a realtime service announced itself")
 		}
@@ -34,7 +36,10 @@ func TestEmptyTurnRecoveryIsOffWhenARealtimeServiceAnnouncesItself(t *testing.T)
 func TestEmptyTurnRecoveryIsKeptForANonRealtimeService(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		pair := New(frames.NewLLMContext(""))
-		pair.User().handleLLMServiceMetadata(frames.NewLLMServiceMetadataFrame("FakeLLM"))
+		f := frames.NewLLMServiceMetadataFrame("FakeLLM")
+		if err := pair.User().handleLLMServiceMetadata(t.Context(), f); err != nil {
+			t.Fatal(err)
+		}
 		if pair.User().emptyUserTurn == nil {
 			t.Fatal("empty user turn recovery is off for a service that is not realtime")
 		}

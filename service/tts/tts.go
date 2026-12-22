@@ -307,6 +307,9 @@ type Base struct {
 	// single tokens when streaming them, and only spoken tokens are regrouped
 	// into sentences afterwards, by the sequencer.
 	skippedAggregator ttstext.Aggregator
+	// aggregatingItemID is the provider item of the LLM text last given to
+	// aggregate, which the frame built for each aggregation carries on.
+	aggregatingItemID string
 	// sequencer keeps the frames of a synthesis in the order the text was
 	// spoken, so the conversation records it that way.
 	sequencer *align.AggregatedFrameSequencer
@@ -942,6 +945,7 @@ func (b *Base) handleSkipped(ctx context.Context, f frames.Frame, dir processor.
 
 // handleSkippedLLMText queues each sentence of model text that is not spoken.
 func (b *Base) handleSkippedLLMText(ctx context.Context, f *frames.LLMTextFrame, dir processor.Direction) error {
+	b.aggregatingItemID = f.LLMProviderItemID
 	for _, agg := range b.skippedAggregator.Aggregate(f.Text) {
 		if err := b.queueSkippedLLMText(ctx, agg, dir); err != nil {
 			return err
@@ -1417,6 +1421,7 @@ func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame) {
 	// The model has started answering, which is when the wait for the first
 	// sentence starts. A transcription is a distinct type and does not land here.
 	b.StartTextAggregationMetrics()
+	b.aggregatingItemID = tf.LLMProviderItemID
 	for _, agg := range b.aggregator.Aggregate(tf.Text) {
 		if agg.Type != frames.TextTypeToken {
 			// Stop the aggregation metric on the first sentence only.
@@ -1431,6 +1436,7 @@ func (b *Base) handleText(ctx context.Context, tf *frames.TextFrame) {
 func (b *Base) aggregatedTextFrame(agg ttstext.Aggregation) *frames.AggregatedTextFrame {
 	f := frames.NewAggregatedTextFrame(agg.Text, agg.Type)
 	f.RawText = agg.Original()
+	f.LLMProviderItemID = b.aggregatingItemID
 	return f
 }
 
@@ -1521,6 +1527,7 @@ func (b *Base) pushFrame(ctx context.Context, f frames.Frame, dir processor.Dire
 		b.websocket.trackPush(f)
 	}
 	b.applyContextInterruptible(f)
+	b.applyContextProviderItem(f)
 	if stopped, ok := f.(*frames.TTSStoppedFrame); ok {
 		b.reportUnreportedExpression(ctx, stopped, dir)
 		interruptible := frames.Interruptible(stopped)
@@ -1731,7 +1738,7 @@ func (b *Base) speakText(
 	switch {
 	case prepared != "":
 		// A TTSSpeakFrame sets up its context before its text gets here.
-		tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+		tc := b.startTTSContextFrom(src, contextID)
 		if formatted {
 			b.spokenExpression(contextID).Add(src.RawText, spans)
 		}
@@ -1752,7 +1759,7 @@ func (b *Base) speakText(
 	case formatted && strings.TrimSpace(src.RawText) != "":
 		// A unit with nothing to say, such as a tag alone, still reaches the
 		// context as the LLM wrote it, in order with the text around it.
-		tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+		tc := b.startTTSContextFrom(src, contextID)
 		b.registerSpokenText(ctx, src, "", contextID)
 		b.pushSpokenText(ctx, src, "", contextID, tc.appendToContext)
 	}
@@ -1806,7 +1813,7 @@ func (b *Base) startAudioContext(contextID string) {
 // gathers this call's text into a pending sentence and only opens a slot once a
 // sentence boundary is found.
 func (b *Base) registerSpokenText(ctx context.Context, src *frames.AggregatedTextFrame, text, contextID string) {
-	tc := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+	tc := b.startTTSContextFrom(src, contextID)
 	b.pushSequencerFrames(ctx, b.sequencer.RegisterSpoken(
 		src, contextID, text, tc.appendToContext, !b.pushTextFrames, false, b.TextAggregationLanguage()),
 		contextID)

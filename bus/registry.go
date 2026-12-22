@@ -116,6 +116,8 @@ func init() {
 	Types.Register("LLMContextAssistantTimestampFrame", &frames.LLMContextAssistantTimestampFrame{})
 	Types.Register("LLMContextAssistantTurnFrame", &frames.LLMContextAssistantTurnFrame{})
 	Types.Register("LLMContextFrame", &frames.LLMContextFrame{})
+	Types.Register("LLMContextRealtimeAttachFrame", &frames.LLMContextRealtimeAttachFrame{})
+	Types.Register("LLMContextRealtimeMessageWrittenFrame", &frames.LLMContextRealtimeMessageWrittenFrame{})
 	Types.Register("LLMContextSummaryRequestFrame", &frames.LLMContextSummaryRequestFrame{})
 	Types.Register("LLMContextSummaryResultFrame", &frames.LLMContextSummaryResultFrame{})
 	Types.Register("LLMContextUserTurnFrame", &frames.LLMContextUserTurnFrame{})

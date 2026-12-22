@@ -74,8 +74,7 @@ type Summarizer struct {
 	// messages added since it can be counted. It is matched against the
 	// conversation rather than trusted, so replacing the messages, resetting the
 	// conversation say, resets the count with them.
-	summary    frames.Message
-	hasSummary bool
+	summary *frames.Message
 	// inProgress is set from the moment a summary is asked for until its result
 	// arrives, so only one summarization is ever in flight.
 	inProgress bool
@@ -334,7 +333,7 @@ func (s *Summarizer) validateSummaryContext(lastSummarizedIndex int) bool {
 // anywhere else is a mid-conversation injection, and belongs to whichever side
 // of a cut it falls on. Both the counting and the rebuild ask this, so the
 // window stays consistent with what a compression actually preserves.
-func leadingSystemCount(messages []frames.Message) int {
+func leadingSystemCount(messages []*frames.Message) int {
 	if len(messages) > 0 && !messages[0].IsLLMSpecific() && messages[0].Role == frames.RoleSystem {
 		return 1
 	}
@@ -350,19 +349,12 @@ func leadingSystemCount(messages []frames.Message) int {
 // the conversation as it stands now, so replacing the messages resets the count
 // with them.
 func (s *Summarizer) unsummarizedCount() int {
-	messages := s.context.Messages()
+	messages := s.context.MessagePointers()
 	excluded := leadingSystemCount(messages)
-	if s.hasSummary && len(messages) > excluded && sameMessage(messages[excluded], s.summary) {
+	if s.summary != nil && len(messages) > excluded && messages[excluded] == s.summary {
 		excluded++
 	}
 	return len(messages) - excluded
-}
-
-// sameMessage reports whether a conversation message is the one a compression
-// wrote. A message has no identity to compare, so it is matched by what it
-// holds.
-func sameMessage(a, b frames.Message) bool {
-	return !a.IsLLMSpecific() && a.Role == b.Role && a.Text == b.Text
 }
 
 // applySummary rewrites the conversation as the preserved system message, the
@@ -372,20 +364,20 @@ func sameMessage(a, b frames.Message) bool {
 // assistant, not something the assistant said.
 func (s *Summarizer) applySummary(ctx context.Context, summary string, lastSummarizedIndex int) {
 	cfg := s.autoConfig.SummaryConfig
-	messages := s.context.Messages()
+	messages := s.context.MessagePointers()
 
 	// Only a system message at the head of the list is the preamble. One
 	// anywhere else is a mid-conversation injection, and belongs to whichever
 	// side of the cut it fell on.
 	systemPreserved := leadingSystemCount(messages)
-	rebuilt := make([]frames.Message, 0, len(messages))
+	rebuilt := make([]*frames.Message, 0, len(messages))
 	if systemPreserved == 1 {
 		rebuilt = append(rebuilt, messages[0])
 	}
 
 	recent := messages[lastSummarizedIndex+1:]
 
-	summaryMessage := frames.Message{
+	summaryMessage := &frames.Message{
 		Role: frames.RoleUser,
 		Text: strings.ReplaceAll(cfg.SummaryMessageTemplate, "{summary}", summary),
 	}
@@ -393,10 +385,10 @@ func (s *Summarizer) applySummary(ctx context.Context, summary string, lastSumma
 	rebuilt = append(rebuilt, recent...)
 
 	originalCount := len(messages)
-	s.context.SetMessages(rebuilt)
+	s.context.SetMessagePointers(rebuilt)
 
 	s.mu.Lock()
-	s.summary, s.hasSummary = summaryMessage, true
+	s.summary = summaryMessage
 	s.mu.Unlock()
 
 	summarized := lastSummarizedIndex + 1 - systemPreserved

@@ -126,9 +126,8 @@ func TestConfiguredInstructionsWinOverTheConversations(t *testing.T) {
 }
 
 // TestFirstConversationIsAnsweredWhateverItHolds checks the model is asked to
-// answer the first conversation however it ends: a history ending on the
-// assistant is packed into one message telling the model to say it is ready to
-// go on, and an empty one is answered too.
+// answer the first conversation however it ends: one ending on the assistant is
+// answered, and so is an empty one.
 func TestFirstConversationIsAnsweredWhateverItHolds(t *testing.T) {
 	for name, tc := range map[string]struct {
 		convo func() *frames.LLMContext
@@ -139,7 +138,7 @@ func TestFirstConversationIsAnsweredWhateverItHolds(t *testing.T) {
 			c.AddUserMessage("Hello")
 			c.AddAssistantMessage("Hi, what can I get you?")
 			return c
-		}, 1},
+		}, 2},
 		"empty": {func() *frames.LLMContext { return frames.NewLLMContext("") }, 0},
 	} {
 		t.Run(name, func(t *testing.T) {

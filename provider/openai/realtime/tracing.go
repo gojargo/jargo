@@ -24,10 +24,7 @@ func (s *LLMService) traceSetup(ctx context.Context, setup func(context.Context)
 	ctx, span := s.StartSpan(ctx, "llm_setup")
 	defer span.End()
 	attrs := tracing.OpenAIRealtimeAttributes{Service: s.TypeName(), Model: s.model(), Operation: "llm_setup"}
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	if convo != nil {
+	if convo := s.contextSync.CurrentContext(); convo != nil {
 		if schema := convo.ToolsSchema(); !schema.Empty() {
 			tools := adapter.FromStandardTools(&s.adapter, schema)
 			attrs.Tools = toolNamesOf(tools)

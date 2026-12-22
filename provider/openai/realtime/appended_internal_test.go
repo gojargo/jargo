@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/provider/openai/realtime/protocol"
 )
 
@@ -15,7 +16,7 @@ import (
 func appendOne(t *testing.T, s *LLMService, srv *recordingSession, role frames.Role) map[string]any {
 	t.Helper()
 	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: role, Text: "Hello!"}})
-	s.handleMessagesAppend(t.Context(), f)
+	process(t, s, f, processor.Downstream)
 	settle()
 	items := srv.items()
 	if len(items) != 1 {
@@ -57,6 +58,21 @@ func TestAnAppendedUserMessageGoesInAsInputText(t *testing.T) {
 	}
 }
 
+func TestAnAppendedSystemOrDeveloperMessageGetsTheServicesItemRole(t *testing.T) {
+	for _, role := range []frames.Role{frames.RoleSystem, frames.RoleDeveloper} {
+		t.Run(string(role), func(t *testing.T) {
+			srv := newRecordingSession(t)
+			s := startedService(t, srv)
+
+			item := appendOne(t, s, srv, role)
+
+			if item["role"] != systemMessageItemRole || contentType(item) != "input_text" {
+				t.Errorf("item = %v, want a %s input_text message", item, systemMessageItemRole)
+			}
+		})
+	}
+}
+
 func TestAnAppendedAssistantMessageDoesNotStartAResponse(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
@@ -64,7 +80,11 @@ func TestAnAppendedAssistantMessageDoesNotStartAResponse(t *testing.T) {
 	id, _ := item["id"].(string)
 
 	// The API reports every item it adds, this one included.
-	s.handleItemAdded(t.Context(), &protocol.ConversationItem{ID: id, Type: protocol.ItemMessage, Role: roleAssistant})
+	onLoop(s, func() {
+		s.handleItemAdded(t.Context(), &protocol.ConversationItem{
+			ID: id, Type: protocol.ItemMessage, Role: roleAssistant,
+		})
+	})
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

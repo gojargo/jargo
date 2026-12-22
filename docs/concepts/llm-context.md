@@ -155,6 +155,7 @@ a predictable point in the conversation rather than mid-turn.
 |---|---|
 | `LLMMessagesAppendFrame` | Append messages. |
 | `LLMMessagesUpdateFrame` | Replace all messages. A tool call in progress whose tool message the new list leaves out is canceled. |
+| `LLMMessagesTransformFrame` | Rewrite the messages with a function. A tool call is canceled as for an update. |
 | `LLMSetToolsFrame` | Change the advertised tools. |
 | `LLMSetToolChoiceFrame` | Change whether the model may or must call a tool (`ToolChoiceAuto`, `ToolChoiceNone`, `ToolChoiceRequired`), or name the one it must call (`ToolChoiceFunction`). |
 | `LLMRunFrame` | Run the current context now, without new user input. |
@@ -164,6 +165,33 @@ a predictable point in the conversation rather than mid-turn.
 ```go
 task.QueueFrame(frames.NewLLMRunFrame())   // greet on connect
 ```
+
+### With a speech-to-speech service
+
+A speech-to-speech provider keeps its own copy of the conversation, which starts
+from the `LLMContext`. An append, an update or a transform changes both: the
+service passes the change to its provider as the frame goes through, and the
+assistant aggregator then applies the same change to the context.
+
+A provider may not be able to make every change. The service makes an edit in
+full or not at all: when it cannot, it logs a warning and the context alone
+changes, until the provider's conversation is next set up from it.
+
+| Service | Append | Remove | Insert in the middle | Role of an added message |
+|---|---|---|---|---|
+| OpenAI and Azure Realtime | Yes | Yes | Yes | Kept. A developer message becomes a system one. |
+| Rime | Yes | Yes | Yes | Kept. A developer message becomes a system one. |
+| xAI Realtime | Yes | Only the last messages | Yes, but not ahead of every other message | Kept. A system or developer message becomes the user's. |
+| Gemini Live, on Vertex AI too | Yes | No | No | Kept. A system or developer message becomes the user's. |
+| Nova Sonic | Only when the append sets `RunLLM` | No | No | A system or developer message becomes the user's. An assistant message cannot be added. |
+| Meta Muse Realtime | System and developer messages only | No | No | A developer instruction. A user or assistant message cannot be added. |
+
+A service makes only the edits that pass through it as frames. A message written
+straight into the `LLMContext` does not reach the provider, and neither does a
+frame pushed by a processor placed after the service. Only a message's text is
+sent.
+
+To write such a service, see `llm.RealtimeContextSync`.
 
 ## Tool calls
 

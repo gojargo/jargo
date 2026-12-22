@@ -345,10 +345,10 @@ type predictiveFrontend interface {
 }
 
 // ErrPredictiveDelegationNeedsTextFrontend is reported when predictive
-// delegation is given a speech-to-speech frontend.
-var ErrPredictiveDelegationNeedsTextFrontend = errors.New("predictive delegation needs a text frontend: " +
-	"a speech-to-speech frontend replies to the user's audio before the turn's transcript reaches its " +
-	"context, so there is no turn to classify in time")
+// delegation is given a frontend that hears the user's audio itself.
+var ErrPredictiveDelegationNeedsTextFrontend = errors.New("predictive delegation needs a frontend that takes " +
+	"the user's turn as text: one that hears the user's audio itself replies before the turn's transcript " +
+	"reaches its context, so there is no turn to classify in time")
 
 // ErrPredictiveDelegationNeedsNoArguments is reported when predictive
 // delegation is given a request strategy whose delegate call needs arguments.

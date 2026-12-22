@@ -39,13 +39,10 @@ func (s *LLMService) baseAttrs(operation string) tracing.GeminiLiveAttributes {
 func (s *LLMService) traceSetup(ctx context.Context, setup func(context.Context)) {
 	ctx, span := s.StartSpan(ctx, "llm_setup")
 	defer span.End()
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
 	attrs := s.baseAttrs("llm_setup")
 	attrs.Settings = s.traceSettings()
 	attrs.Tools, attrs.ToolsSerialized = setupTools(s.cfg.Tools.Standard)
-	attrs.Extra = instructionAttrs(s.TracedSystemInstruction(convo))
+	attrs.Extra = instructionAttrs(s.TracedSystemInstruction(s.contextSync.RecordedContext()))
 	tracing.SetGeminiLiveAttributes(span, attrs)
 	setup(ctx)
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/tasks"
+	"github.com/google/uuid"
 )
 
 // errNotGenerator is returned by the generation entry point this service does
@@ -30,8 +32,14 @@ var errNotGenerator = errors.New("rime realtime: the model generates continuousl
 // operation is one piece of work for the session, done in the order it was
 // asked for.
 type operation struct {
-	// messages are appended to the history.
-	messages []frames.Message
+	// appendItems are written at the end of the history.
+	appendItems []historyItem
+	// insertItem is written after the item insertAfter names, which is
+	// historyRoot for the start of the history.
+	insertItem  *historyItem
+	insertAfter string
+	// deleteItem is the id of a history item to remove.
+	deleteItem string
 	// tools is the conversation's toolset, when the operation carries one.
 	tools *frames.ToolsSchema
 	// toolChoice is the tool selection, when the operation carries one.
@@ -44,19 +52,29 @@ type operation struct {
 	tool       *tool
 	toolOutput string
 	toolFinal  bool
-	// toolMessage is the async-tool message that settles the call after
-	// progress was written.
-	toolMessage string
-	// answerable says the write is content a reply can answer: appended
-	// messages or a tool update.
+	// toolMessage is the async-tool message written beside the call: progress
+	// while the call is open, or the message that settles it after progress
+	// was written.
+	toolMessage *historyItem
+	// answerable says the operation is content a reply can answer: appended
+	// messages, a tool update, or the end of a context update or transform,
+	// whose removals and insertions are operations queued ahead of it.
 	answerable bool
 	// answersContent says the reply answers earlier content, and is skipped if
 	// none was written since the last reply.
 	answersContent bool
 }
 
+// historyRoot is Prism's name for the start of the history.
+const historyRoot = "root"
+
 // LLMService is the Rime Prism speech-to-speech processor: one Prism conversation
 // driven by the standard conversation aggregators and transports.
+//
+// The model answers from Prism's own history, so the service applies an
+// LLMMessagesAppendFrame, an LLMMessagesUpdateFrame or an
+// LLMMessagesTransformFrame there as well as to the conversation. See the
+// package documentation.
 type LLMService struct {
 	*llm.Base
 	cfg     Config
@@ -102,21 +120,30 @@ type LLMService struct {
 	pendingAudioBytes int
 	audioPending      atomic.Int64
 
+	// contextSync carries appended messages, tool results, and the removals and
+	// insertions of an update or a transform to Prism as their frames pass, and
+	// says when the assistant aggregator wants a reply. It asks the service to
+	// act through its handlers, which take mu themselves, so it is never called
+	// with mu held.
+	contextSync *llm.RealtimeContextSync
+
 	// mu guards everything below.
 	mu           sync.Mutex
 	conversation *conversation
 	playback     *discardPlayback
 	toolChoice   frames.ToolChoice
-	// replyOwed says something was written that the assistant aggregator will
-	// ask a reply for.
-	replyOwed         bool
+	// owedAudioResponse says whether the reply the assistant aggregator asks
+	// for next is spoken.
 	owedAudioResponse bool
-	writesUnwritten   int
-	contentWritten    bool
+	// contentQueued counts the answerable operations still waiting in the
+	// queue.
+	contentQueued int
+	// contentSinceReply says answerable content has gone through the queue
+	// since the last reply was asked for.
+	contentSinceReply bool
 	// owedCalls are the calls whose final results were written since the last
 	// reply.
 	owedCalls        []*tool
-	earlyAppends     [][]frames.Message
 	interruptEpoch   int
 	replyEpoch       int
 	responseSeen     tasks.Event
@@ -126,16 +153,12 @@ type LLMService struct {
 	failure          error
 	session          *session
 	opening          bool
-	convo            *frames.LLMContext
 	// prismInstructions and prismTools are what Prism last accepted.
 	prismInstructions  *string
 	prismTools         []toolDefinition
 	history            *ledger
 	transcripts        map[string]string
 	replyAudioResponse bool
-	// replyReports says the reply asked for reports a late tool result, and
-	// survives interruptions.
-	replyReports bool
 	// playing are the audio outputs in the order the transport plays them; the
 	// first is playing.
 	playing []*output
@@ -182,6 +205,16 @@ func New(cfg Config) *LLMService {
 	s.serviceTools, _ = live.Tools.Value()
 	s.lifeCtx, s.cancel = context.WithCancel(context.Background())
 	s.Base = llm.New("RimeRealtime", s, llm.WithContinuousGeneration())
+	s.contextSync = llm.NewRealtimeContextSync(llm.RealtimeContextSyncConfig{
+		ServiceName:              s.Name(),
+		OnSeedSession:            s.seedSession,
+		OnAppendMessages:         s.appendMessages,
+		OnSendFunctionCallResult: s.sendFunctionCallResult,
+		OnCancelFunctionCall:     s.cancelFunctionCall,
+		OnRequestResponse:        s.requestResponse,
+		OnDeleteProviderItem:     s.deleteProviderItem,
+		OnInsertMessage:          s.insertMessage,
+	})
 	s.SetModel(modelPrism)
 	s.Events().Register(EventSessionUpdated, false)
 	s.Events().Register(EventRimeEvent, false)
@@ -239,7 +272,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 // Prism proposes.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	return f
 }
@@ -304,7 +337,7 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
-	if err := s.handleFrame(f, dir); err != nil {
+	if err := s.handleFrame(ctx, f, dir); err != nil {
 		s.operationError(err)
 	}
 	switch fr := f.(type) {
@@ -326,16 +359,21 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 }
 
 // handleFrame does the session's side of a frame.
-func (s *LLMService) handleFrame(f frames.Frame, dir processor.Direction) error {
+func (s *LLMService) handleFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
+	switch fr := f.(type) {
+	case *frames.LLMContextFrame:
+		return s.handleContext(ctx, fr, dir)
+	case *frames.LLMMessagesUpdateFrame:
+		s.handleMessagesEdit(ctx, fr, fr.RealtimePatch, dir)
+		return nil
+	case *frames.LLMMessagesTransformFrame:
+		s.handleMessagesEdit(ctx, fr, fr.RealtimePatch, dir)
+		return nil
+	}
+	s.contextSync.HandleFrame(ctx, f, dir)
 	switch fr := f.(type) {
 	case *frames.StartFrame:
 		s.start()
-	case *frames.LLMContextFrame:
-		if fr.Context != nil {
-			return s.handleContext(fr.Context, dir)
-		}
-	case *frames.LLMMessagesAppendFrame:
-		s.handleMessagesAppend(fr)
 	case *frames.LLMSetToolChoiceFrame:
 		choice := fr.ToolChoice
 		s.enqueue(operation{toolChoice: &choice})
@@ -365,25 +403,6 @@ func toolsDelta(tools frames.ToolsSchema) *frames.LLMUpdateSettingsFrame {
 // then.
 func (s *LLMService) DeferSettingsUpdate(_ context.Context, f *frames.LLMUpdateSettingsFrame) {
 	s.enqueue(operation{delta: f})
-}
-
-func (s *LLMService) handleMessagesAppend(f *frames.LLMMessagesAppendFrame) {
-	s.mu.Lock()
-	if s.convo == nil {
-		// The assistant aggregator adds these to the conversation, which may
-		// happen after the opening conversation frame is read.
-		s.earlyAppends = append(s.earlyAppends, slices.Clone(f.Messages))
-		s.mu.Unlock()
-		return
-	}
-	// Counted before the write is queued, which the control loop may do at
-	// once.
-	s.writesUnwritten++
-	s.replyOwed = true
-	// The output settings apply to the reply as of the append.
-	s.owedAudioResponse = !s.skipTTS
-	s.mu.Unlock()
-	s.enqueue(operation{messages: slices.Clone(f.Messages), answerable: true})
 }
 
 func (s *LLMService) handleInputAudio(audio frames.AudioRawData) {
@@ -420,10 +439,6 @@ func (s *LLMService) handleBotStoppedSpeaking() {
 func (s *LLMService) handleInterruption() {
 	s.mu.Lock()
 	s.interruptEpoch++
-	// The assistant aggregator drops a held reply request on interruption.
-	s.replyOwed = false
-	s.contentWritten = false
-	s.settleOwedCallsLocked()
 	var playing *output
 	if len(s.playing) > 0 {
 		playing = s.playing[0]
@@ -433,52 +448,29 @@ func (s *LLMService) handleInterruption() {
 	s.spawnRequest(func(ctx context.Context) error { return s.interrupt(ctx, playing) })
 }
 
-// bindContext ties the service to the one conversation it runs, and opens the
-// Prism conversation the first time.
-func (s *LLMService) bindContext(convo *frames.LLMContext) (bool, error) {
+// openOnce opens the Prism conversation the first time.
+func (s *LLMService) openOnce() {
 	s.mu.Lock()
-	if s.convo != nil && s.convo != convo {
-		s.mu.Unlock()
-		return false, settingsError("A Prism conversation requires one shared LLMContext")
-	}
-	initial := s.convo == nil
-	s.convo = convo
 	open := !s.opening
 	s.opening = true
 	s.mu.Unlock()
 	if open {
 		s.spawn("open", s.open)
 	}
-	return initial, nil
-}
-
-// missingAppends are the early appends the conversation does not hold yet.
-func missingAppends(present []frames.Message, early [][]frames.Message) []frames.Message {
-	remaining := slices.Clone(present)
-	var missing []frames.Message
-	for _, batch := range early {
-		for _, message := range batch {
-			index := slices.IndexFunc(remaining, func(m frames.Message) bool {
-				return reflect.DeepEqual(m, message)
-			})
-			if index < 0 {
-				missing = append(missing, message)
-				continue
-			}
-			remaining = slices.Delete(remaining, index, index+1)
-		}
-	}
-	return missing
 }
 
 // handleContext takes a conversation frame. The first one opens the Prism
 // conversation; a later one traveling upstream is the assistant aggregator
 // asking for a reply.
-func (s *LLMService) handleContext(convo *frames.LLMContext, dir processor.Direction) error {
-	initial, err := s.bindContext(convo)
-	if err != nil {
-		return err
+func (s *LLMService) handleContext(ctx context.Context, f *frames.LLMContextFrame, dir processor.Direction) error {
+	convo := f.Context
+	if convo == nil {
+		return nil
 	}
+	if recorded := s.contextSync.RecordedContext(); recorded != nil && recorded != convo {
+		return settingsError("A Prism conversation requires one shared LLMContext")
+	}
+	s.openOnce()
 	tools, choice := convo.ToolsSchema(), convo.ToolChoice()
 	op := operation{tools: &tools}
 	// A conversation that gave no choice leaves the session's selection as it
@@ -486,33 +478,171 @@ func (s *LLMService) handleContext(convo *frames.LLMContext, dir processor.Direc
 	if !choice.IsZero() {
 		op.toolChoice = &choice
 	}
-	s.mu.Lock()
-	if initial {
-		// The opening conversation becomes the history, followed by the earlier
-		// appends the assistant aggregator has not added yet.
-		messages := convo.Messages()
+	// The conversation's tools reach Prism ahead of whatever the frame starts.
+	s.enqueue(op)
+	s.contextSync.HandleFrame(ctx, f, dir)
+	return nil
+}
+
+// seedSession opens the conversation with the context's messages, which become
+// Prism's history, and has Prism reply to them.
+func (s *LLMService) seedSession(context.Context) {
+	convo := s.contextSync.CurrentContext()
+	messages := convo.MessagePointers()
+	s.adapter.warnIfHistoryOpensWithSystemMessage(convo.System(), messages)
+	if items, ok := s.historyItemsOf(messages); ok {
 		if system := convo.System(); system != "" {
-			op.messages = append(op.messages, frames.Message{Role: frames.RoleSystem, Text: system})
+			items = slices.Insert(items, 0, historyItem{kind: itemMessage, role: string(frames.RoleSystem), text: system})
 		}
-		op.messages = append(op.messages, messages...)
-		op.messages = append(op.messages, missingAppends(messages, s.earlyAppends)...)
-		s.earlyAppends = nil
-		op.runLLM = true
-		op.audioResponse = !s.skipTTS
-	} else {
-		// Appended messages and tool results are already in Prism. A
-		// conversation frame traveling upstream comes from the assistant
-		// aggregator, asking for a reply to them.
-		op.runLLM = dir == processor.Upstream && s.replyOwed
-		op.audioResponse = s.owedAudioResponse
-		if op.runLLM {
-			s.replyOwed = false
-		}
-		op.answersContent = op.runLLM
+		s.mu.Lock()
+		audioResponse := !s.skipTTS
+		s.mu.Unlock()
+		s.enqueue(operation{appendItems: items, runLLM: true, audioResponse: audioResponse})
 	}
+	s.contextSync.ConversationSetUp()
+}
+
+// newItemID is a new identity for a history item, at most the 32 characters
+// Prism takes.
+func newItemID() string { return strings.ReplaceAll(uuid.NewString(), "-", "") }
+
+// historyItemsOf converts messages to history items and tells the context sync
+// which are which.
+//
+// Each item gets its id here, so the context sync knows the item from the
+// moment its write is queued. A message's text is one item and each function
+// call it makes is another. A function call's result has no record of its own:
+// Prism removes it with its call.
+//
+// It reports false when Prism's history cannot hold the messages, which is
+// reported as a rejected history update.
+func (s *LLMService) historyItemsOf(messages []*frames.Message) ([]historyItem, bool) {
+	converted, err := messageHistoryItems(messages)
+	if err != nil {
+		s.operationError(&HistoryUpdateError{Status: historyRejected, Err: err})
+		return nil, false
+	}
+	items := make([]historyItem, 0, len(converted))
+	for _, c := range converted {
+		item := c.item
+		switch item.kind {
+		case itemMessage:
+			item.id = newItemID()
+			s.contextSync.RecordProviderItem(item.id, c.message)
+		case itemFunctionCall:
+			item.id = newItemID()
+			s.contextSync.RecordFunctionCallProviderItem(item.id, item.callID)
+		}
+		items = append(items, item)
+	}
+	return items, true
+}
+
+// requestResponse asks Prism for the reply the context sync asks for.
+func (s *LLMService) requestResponse(context.Context) {
+	s.mu.Lock()
+	audioResponse := s.owedAudioResponse
+	s.mu.Unlock()
+	s.enqueue(operation{runLLM: true, audioResponse: audioResponse, answersContent: true})
+}
+
+// appendMessages adds messages to Prism's history.
+//
+// Before the opening conversation arrives, nothing is written: the opening
+// writes the context sync's current context, which holds the messages.
+func (s *LLMService) appendMessages(_ context.Context, messages []*frames.Message, _ bool) {
+	if s.contextSync.RecordedContext() == nil {
+		return
+	}
+	if items, ok := s.historyItemsOf(messages); ok {
+		s.enqueueContent(operation{appendItems: items})
+	}
+}
+
+// enqueueContent queues content a reply can answer. The output settings apply
+// to the reply as of now.
+func (s *LLMService) enqueueContent(op operation) {
+	op.answerable = true
+	s.mu.Lock()
+	// Counted before the write is queued, which the control loop may do at
+	// once.
+	s.contentQueued++
+	s.owedAudioResponse = !s.skipTTS
 	s.mu.Unlock()
 	s.enqueue(op)
-	return nil
+}
+
+// handleMessagesEdit has the context sync make an update's or a transform's
+// changes in Prism's history.
+//
+// The context sync asks for each removal and insertion through its handlers,
+// which queue them. The edit is content a reply can answer, so it is queued as
+// such behind them, and a reply it asks for takes its turn behind the
+// operations queued ahead of it.
+func (s *LLMService) handleMessagesEdit(
+	ctx context.Context, f frames.Frame, patch *frames.LLMContextRealtimePatch, dir processor.Direction,
+) {
+	if patch != nil {
+		// Handled on an earlier pass through the service.
+		return
+	}
+	s.contextSync.HandleFrame(ctx, f, dir)
+	if s.contextSync.RecordedContext() == nil {
+		// The opening writes the context sync's current context, which holds
+		// the edit, and Prism replies to it.
+		return
+	}
+	s.enqueueContent(operation{})
+}
+
+// deleteProviderItem queues an item's removal from Prism's history.
+func (s *LLMService) deleteProviderItem(_ context.Context, itemID string) {
+	s.enqueue(operation{deleteItem: itemID})
+}
+
+// insertMessage queues a message for a place inside Prism's history.
+//
+// The message's text becomes one item, after the item named or first in the
+// history, and each function call it makes becomes another, after that. A
+// function call's result names no place: Prism keeps a result directly after
+// its call, and removes it with its call. A message with no text and no
+// function call gets no item.
+func (s *LLMService) insertMessage(_ context.Context, m *frames.Message, previousItemID string) {
+	if m.IsLLMSpecific() {
+		return
+	}
+	if len(m.ToolResults) > 0 {
+		for _, result := range m.ToolResults {
+			s.enqueue(operation{appendItems: []historyItem{
+				{kind: itemFunctionOut, callID: result.ID, output: result.Content},
+			}})
+		}
+		return
+	}
+	var items []historyItem
+	if text := m.StandardText(); text != "" {
+		role := m.Role
+		if role != frames.RoleUser && role != frames.RoleAssistant {
+			role = frames.RoleSystem
+		}
+		item := historyItem{kind: itemMessage, id: newItemID(), role: string(role), text: text}
+		s.contextSync.RecordProviderItem(item.id, m)
+		items = append(items, item)
+	}
+	for _, call := range m.ToolCalls {
+		item := functionCallItem(call)
+		item.id = newItemID()
+		s.contextSync.RecordFunctionCallProviderItem(item.id, call.ID)
+		items = append(items, item)
+	}
+	insertAfter := previousItemID
+	if insertAfter == "" {
+		insertAfter = historyRoot
+	}
+	for _, item := range items {
+		s.enqueue(operation{insertItem: &item, insertAfter: insertAfter})
+		insertAfter = item.id
+	}
 }
 
 // sdkTools is the tools the settings advertise as the session takes them, with
@@ -681,46 +811,43 @@ func (s *LLMService) controlLoop(ctx context.Context) {
 
 // runOperation does one operation, once the conversation has opened.
 func (s *LLMService) runOperation(ctx context.Context, op operation) {
-	unwritten := op.answerable
-	written := func() {
-		if unwritten {
-			unwritten = false
+	queued := op.answerable
+	dequeued := func() {
+		if queued {
+			queued = false
 			s.mu.Lock()
-			s.writesUnwritten--
+			s.contentQueued--
 			s.mu.Unlock()
 		}
 	}
-	defer written()
+	defer dequeued()
 	if !s.ready.Wait(ctx, tasks.Current()) {
 		return
 	}
 	if !s.usable() {
 		return
 	}
-	if err := s.operate(op, written); err != nil {
+	if err := s.operate(op, dequeued); err != nil {
 		s.operationError(err)
 	}
 }
 
-// operate carries an operation out: the tool selection, the write, the
-// settings and the reply, in that order.
-func (s *LLMService) operate(op operation, written func()) error {
+// operate carries an operation out: the tool selection, the change to the
+// history, the settings and the reply, in that order. It calls dequeued once
+// the operation's own content is written.
+func (s *LLMService) operate(op operation, dequeued func()) error {
 	if op.toolChoice != nil {
 		if err := s.selectTools(*op.toolChoice); err != nil {
 			return err
 		}
 	}
-	if len(op.messages) > 0 || op.tool != nil {
-		err := s.write(op)
-		written()
-		if err != nil {
-			return err
-		}
-		if op.answerable {
-			s.mu.Lock()
-			s.contentWritten = true
-			s.mu.Unlock()
-		}
+	if err := s.write(op, dequeued); err != nil {
+		return err
+	}
+	if op.answerable {
+		s.mu.Lock()
+		s.contentSinceReply = true
+		s.mu.Unlock()
 	}
 	if op.tools != nil && !op.tools.Empty() {
 		held, _ := s.snapshot().Tools.Value()
@@ -757,21 +884,52 @@ func (s *LLMService) selectTools(choice frames.ToolChoice) error {
 	return nil
 }
 
-// write writes an operation's content to the history.
-func (s *LLMService) write(op operation) error {
+// write makes an operation's changes to the history: the removal, the
+// insertion, then the content it appends, after which it calls dequeued.
+func (s *LLMService) write(op operation, dequeued func()) error {
+	if op.deleteItem != "" {
+		history, err := s.ledger()
+		if err != nil {
+			return err
+		}
+		if err := history.delete(s.lifeCtx, op.deleteItem); err != nil {
+			return err
+		}
+	}
+	if op.insertItem != nil {
+		history, err := s.ledger()
+		if err != nil {
+			return err
+		}
+		if err := history.insert(s.lifeCtx, *op.insertItem, op.insertAfter); err != nil {
+			return err
+		}
+	}
+	if op.tool == nil && len(op.appendItems) == 0 {
+		return nil
+	}
+	defer dequeued()
 	if op.tool != nil {
 		return s.writeToolUpdate(op.tool, op.toolOutput, op.toolFinal, op.toolMessage)
 	}
-	return s.appendHistory(func() ([]historyItem, error) { return historyItems(op.messages) })
+	return s.appendHistory(op.appendItems...)
+}
+
+// ledger is the history of the open conversation.
+func (s *LLMService) ledger() (*ledger, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.history == nil {
+		return nil, &failureError{message: "Prism history is not initialized"}
+	}
+	return s.history, nil
 }
 
 // appendHistory writes items to the end of the history.
-func (s *LLMService) appendHistory(items func() ([]historyItem, error)) error {
-	s.mu.Lock()
-	history := s.history
-	s.mu.Unlock()
-	if history == nil {
-		return &failureError{message: "Prism history is not initialized"}
+func (s *LLMService) appendHistory(items ...historyItem) error {
+	history, err := s.ledger()
+	if err != nil {
+		return err
 	}
 	return history.append(s.lifeCtx, items)
 }
@@ -780,14 +938,14 @@ func (s *LLMService) appendHistory(items func() ([]historyItem, error)) error {
 // and none was written since the last reply.
 func (s *LLMService) startReply(op operation) {
 	s.mu.Lock()
-	if op.answersContent && !s.contentWritten {
+	if op.answersContent && !s.contentSinceReply {
 		s.mu.Unlock()
 		return
 	}
 	var parent *ResponseRef
 	var call *ToolCallRef
 	if op.answersContent {
-		s.contentWritten = false
+		s.contentSinceReply = false
 		var covered bool
 		parent, call, covered = s.toolReplyTargetLocked()
 		if covered {
@@ -817,7 +975,9 @@ func (s *LLMService) toolReplyTargetLocked() (parent *ResponseRef, call *ToolCal
 		value.operations++
 	}
 	s.settleOwedCallsLocked()
-	if !ok || value.stopped {
+	if !ok || value.stopped || calls[len(calls)-1].superseded {
+		// The call's round is closed, and Prism mentions its result only when a
+		// reply names the call.
 		return nil, &latest, false
 	}
 	sameRound := !slices.ContainsFunc(calls, func(t *tool) bool {
@@ -903,7 +1063,7 @@ func (s *LLMService) reply(
 			s.conversation.release(value)
 		}
 	}()
-	return s.lockedReply(ctx, audioResponse, call, instruction, disableTools, parent, false)
+	return s.lockedReply(ctx, audioResponse, call, instruction, disableTools, parent)
 }
 
 // interrupted reports whether the user interrupted since epoch.
@@ -914,10 +1074,10 @@ func (s *LLMService) interrupted(epoch int) bool {
 }
 
 // lockedReply asks for one reply at a time. A reply the user interrupted
-// before it was asked for is dropped, unless it reports a late tool result.
+// before it was asked for is dropped.
 func (s *LLMService) lockedReply(
 	ctx context.Context, audioResponse bool, call *ToolCallRef, instruction *string, disableTools bool,
-	parent *ResponseRef, report bool,
+	parent *ResponseRef,
 ) error {
 	s.mu.Lock()
 	epoch := s.interruptEpoch
@@ -926,17 +1086,17 @@ func (s *LLMService) lockedReply(
 		return err
 	}
 	defer s.replyLock.release()
-	if s.interrupted(epoch) && !report {
+	if s.interrupted(epoch) {
 		return nil
 	}
 	if err := s.settlePlayback(ctx); err != nil {
 		return err
 	}
-	if s.interrupted(epoch) && !report {
+	if s.interrupted(epoch) {
 		return nil
 	}
 	s.mu.Lock()
-	s.replyEpoch, s.replyReports, s.replyAudioResponse = epoch, report, audioResponse
+	s.replyEpoch, s.replyAudioResponse = epoch, audioResponse
 	s.mu.Unlock()
 	s.StartTTFBMetrics(time.Time{})
 	if !disableTools {
@@ -1191,11 +1351,10 @@ func (s *LLMService) syncTools(toolsChanged bool) {
 	schema, _ := s.snapshot().Tools.Value()
 	s.mu.Lock()
 	s.serviceTools = schema
-	convo := s.convo
 	s.mu.Unlock()
 	// The base syncs the handlers to the conversation's tools on every
 	// conversation frame, so the conversation changes with the handlers.
-	if convo != nil && toolsChanged {
+	if convo := s.contextSync.RecordedContext(); convo != nil && toolsChanged {
 		convo.SetToolsSchema(schema)
 	}
 	s.SyncToolHandlers(s.lifeCtx, schema)
@@ -1435,6 +1594,9 @@ func (s *LLMService) handleEvent(sess *session, event *Event) error {
 	case SpeechStarted:
 		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStartedSpeakingFrame() })
 	case SpeechStopped:
+		// What the user said. An update that arrives before an aggregator
+		// writes the turn to the conversation deletes this item too.
+		s.contextSync.RecordUserSpeechProviderItem(payload.ItemID)
 		s.StartTTFBMetrics(time.Time{})
 		return s.BroadcastFrame(s.lifeCtx, func() frames.Frame { return frames.NewProposedUserStoppedSpeakingFrame() })
 	case TranscriptDelta:
@@ -1502,9 +1664,13 @@ func (s *LLMService) handleTranscript(itemID, text string, full *string, final b
 	timestamp := frames.NowTimestamp()
 	return s.BroadcastFrame(s.lifeCtx, func() frames.Frame {
 		if final {
-			return frames.NewTranscriptionFrame(text, "", timestamp)
+			transcription := frames.NewTranscriptionFrame(text, "", timestamp)
+			transcription.LLMProviderItemID = itemID
+			return transcription
 		}
-		return frames.NewInterimTranscriptionFrame(text, "", timestamp)
+		transcription := frames.NewInterimTranscriptionFrame(text, "", timestamp)
+		transcription.LLMProviderItemID = itemID
+		return transcription
 	})
 }
 
@@ -1518,6 +1684,11 @@ func (s *LLMService) supersedeOpenCallsLocked(responseID string) {
 	}
 }
 
+// answersContentLocked reports whether a reply that starts now answers all the
+// content there is. One that starts while answerable content is still queued may
+// not take it in, so that content stays unanswered.
+func (s *LLMService) answersContentLocked() bool { return s.contentQueued == 0 }
+
 // startResponseLocked takes a reply that started into the conversation.
 func (s *LLMService) startResponseLocked(sess *session, payload ResponseStarted) (*response, error) {
 	value, err := s.conversation.start(sess, payload)
@@ -1525,10 +1696,8 @@ func (s *LLMService) startResponseLocked(sess *session, payload ResponseStarted)
 		return nil, err
 	}
 	s.supersedeOpenCallsLocked(payload.Response.ResponseID)
-	// A reply that starts while content is being written may not take it in,
-	// so the reply stays owed.
-	if s.writesUnwritten == 0 {
-		s.replyOwed, s.contentWritten = false, false
+	if s.answersContentLocked() {
+		s.contentSinceReply = false
 		s.settleOwedCallsLocked()
 	}
 	if s.requestPending && (payload.Cause == causeProactive || payload.Cause == causeTools) {
@@ -1545,7 +1714,7 @@ func (s *LLMService) startResponseLocked(sess *session, payload ResponseStarted)
 	}
 	if payload.Cause == causeProactive {
 		value.audioResponse = s.replyAudioResponse
-		value.stopped = !s.replyReports && s.replyEpoch != s.interruptEpoch
+		value.stopped = s.replyEpoch != s.interruptEpoch
 	}
 	if payload.Parent != nil {
 		parent, ok := s.conversation.responses[payload.Parent.ResponseID]
@@ -1569,7 +1738,11 @@ func (s *LLMService) handleResponseStarted(sess *session, payload ResponseStarte
 		return err
 	}
 	stopped, ref, inputIDs := value.stopped, value.ref, value.inputIDs
+	answersContent := s.answersContentLocked()
 	s.mu.Unlock()
+	if answersContent {
+		s.contextSync.ResponseStarted()
+	}
 
 	started := frames.NewLLMFullResponseStartFrame()
 	info, _ := sess.sessionInfo()
@@ -1664,11 +1837,14 @@ func (s *LLMService) handleOutput(payload EventPayload) error {
 		}
 		text := frames.NewLLMTextFrame(p.Delta)
 		text.AppendToContext = false
+		text.LLMProviderItemID = p.Output.ItemID
 		s.push(text)
 	case TextDone:
 		out.text = p.Text
 		s.mu.Unlock()
-		s.push(frames.NewTTSTextFrame(p.Text, frames.TextTypeSentence))
+		spoken := frames.NewTTSTextFrame(p.Text, frames.TextTypeSentence)
+		spoken.LLMProviderItemID = p.Output.ItemID
+		s.push(spoken)
 	case AudioDelta:
 		s.handleAudioLocked(value, out, p)
 	default:
@@ -1738,10 +1914,11 @@ func (s *LLMService) handleToolCall(payload ToolCall) error {
 	}
 	s.conversation.calls[callID] = &tool{event: payload}
 	value.calls[callID] = true
-	convo := s.convo
 	s.mu.Unlock()
+	s.contextSync.RecordFunctionCallProviderItem(payload.ItemID, callID)
 	call := frames.FunctionCallFromLLM{
-		FunctionName: payload.Name, ToolCallID: callID, Arguments: []byte(payload.raw), Context: convo,
+		FunctionName: payload.Name, ToolCallID: callID, Arguments: []byte(payload.raw),
+		Context: s.contextSync.RecordedContext(),
 	}
 	return s.RunFunctionCalls(s.lifeCtx, []frames.FunctionCallFromLLM{call})
 }
@@ -1932,125 +2109,115 @@ func (s *LLMService) settlePlayback(ctx context.Context) error {
 // The frames travel on to the assistant aggregator, which records them in the
 // conversation and decides when Prism should reply.
 func (s *LLMService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if dir == processor.Downstream {
-		switch fr := f.(type) {
-		case *frames.FunctionCallResultFrame:
-			s.handleFunctionCallOutcome(fr.ToolCallID, fr, nil)
-		case *frames.FunctionCallCancelFrame:
-			s.handleFunctionCallOutcome(fr.ToolCallID, nil, fr)
-		}
+	if !s.keepsFromContextSync(f) {
+		s.contextSync.HandlePushedFrame(ctx, f, dir)
 	}
 	return s.Base.PushFrame(ctx, f, dir)
 }
 
-// handleFunctionCallOutcome queues the write of a tool's result, or of its
-// cancellation.
-func (s *LLMService) handleFunctionCallOutcome(
-	callID string, result *frames.FunctionCallResultFrame, canceled *frames.FunctionCallCancelFrame,
-) {
-	s.mu.Lock()
-	t, ok := s.conversation.calls[callID]
-	if !ok || t.final {
-		s.mu.Unlock()
-		return
-	}
-	final := canceled != nil || result.Properties.Final()
-	t.final = final
-	s.mu.Unlock()
-	report := final && s.reportsLateResult(t, result)
-	s.mu.Lock()
-	t.report = report
-	op := operation{
-		tool:       t,
-		toolOutput: toolOutput(callID, result, final),
-		toolFinal:  final,
-		answerable: !report,
-	}
-	if t.progress {
-		op.toolMessage = settlingMessage(callID, result)
-	}
-	t.progress = t.progress || !final
-	s.mu.Unlock()
-	if !report {
-		// Counted before the write is queued, which the control loop may do
-		// at once.
-		s.mu.Lock()
-		s.writesUnwritten++
-		s.replyOwed = true
-		s.owedAudioResponse = !s.skipTTS
-		if value, ok := s.conversation.responses[t.event.Call.ResponseID]; ok {
-			s.owedAudioResponse = value.audioResponse
-		}
-		s.mu.Unlock()
-	}
-	s.enqueue(op)
-}
-
-// resultText is a tool's result as it is written, the completion marker when
-// the tool produced none.
-func resultText(result *frames.FunctionCallResultFrame) string {
-	if result.Result == "" {
-		return frames.ToolResultCompleted
-	}
-	return result.Result
-}
-
-// toolOutput is what is written for a tool's outcome: the result, the
-// cancellation marker, or the progress message for an intermediate result.
-func toolOutput(callID string, result *frames.FunctionCallResultFrame, final bool) string {
-	if result == nil {
-		return frames.ToolResultCanceled
-	}
-	if final {
-		return resultText(result)
-	}
-	return frames.NewAsyncToolIntermediateMessage(callID, resultText(result)).Text
-}
-
-// settlingMessage is the async-tool message that states a call's outcome again
-// after its progress.
-func settlingMessage(callID string, result *frames.FunctionCallResultFrame) string {
-	if result == nil {
-		return frames.NewAsyncToolCanceledMessage(callID).Text
-	}
-	return frames.NewAsyncToolFinalMessage(callID, resultText(result)).Text
-}
-
-// reportsLateResult reports whether an asynchronous call's final result needs
-// a reply of its own.
-//
-// A round closes when a later reply starts or Prism's deadline for the result
-// passes. Prism keeps a result that arrives after that in its history but
-// mentions it only when asked, and the assistant aggregator drops the reply it
-// holds for the result when the user interrupts.
-func (s *LLMService) reportsLateResult(t *tool, result *frames.FunctionCallResultFrame) bool {
-	if result == nil || result.Result == "" {
-		return false
-	}
-	runLLM := result.RunLLM
-	if result.Properties != nil && result.Properties.RunLLM != nil {
-		runLLM = result.Properties.RunLLM
-	}
-	if (runLLM != nil && !*runLLM) || !s.FunctionIsAsync(t.event.Name) {
+// keepsFromContextSync reports whether a function call's frame stays out of
+// Prism's history: Prism hears of a result or a cancellation only for a call it
+// still has open.
+func (s *LLMService) keepsFromContextSync(f frames.Frame) bool {
+	var callID string
+	switch fr := f.(type) {
+	case *frames.FunctionCallResultFrame:
+		callID = fr.ToolCallID
+	case *frames.FunctionCallCancelFrame:
+		callID = fr.ToolCallID
+	default:
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	value, ok := s.conversation.responses[t.event.Call.ResponseID]
-	return t.superseded || !ok || value.stopped
+	t, ok := s.conversation.calls[callID]
+	return !ok || t.final
+}
+
+// callOf is the call Prism made under an id, nil when there is none.
+func (s *LLMService) callOf(callID string) *tool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conversation.calls[callID]
+}
+
+// sendFunctionCallResult queues one result of a call for Prism. A final result
+// settles the call. An intermediate result goes into the history beside the
+// call, which stays open.
+func (s *LLMService) sendFunctionCallResult(_ context.Context, callID, result string, final, _ bool) {
+	t := s.callOf(callID)
+	if t == nil {
+		return
+	}
+	if final {
+		s.enqueueToolResult(t, result)
+		return
+	}
+	message := s.functionCallHistoryMessage(t, frames.NewAsyncToolIntermediateMessage(callID, result))
+	s.enqueueToolUpdate(t, "", message, false)
+	s.mu.Lock()
+	t.progress = true
+	s.mu.Unlock()
+}
+
+// cancelFunctionCall queues the cancellation marker as a canceled call's
+// result.
+func (s *LLMService) cancelFunctionCall(_ context.Context, callID string, _ bool) {
+	if t := s.callOf(callID); t != nil {
+		s.enqueueToolResult(t, frames.ToolResultCanceled)
+	}
+}
+
+// enqueueToolResult queues a call's final result, or the cancellation marker for
+// a canceled call.
+func (s *LLMService) enqueueToolResult(t *tool, result string) {
+	s.mu.Lock()
+	progress := t.progress
+	s.mu.Unlock()
+	var message *historyItem
+	if progress {
+		// Prism files the result beside its call, ahead of the progress written
+		// since, so the result is stated again after that progress.
+		callID := t.event.Call.CallID
+		settling := frames.NewAsyncToolFinalMessage(callID, result)
+		if result == frames.ToolResultCanceled {
+			settling = frames.NewAsyncToolCanceledMessage(callID)
+		}
+		message = s.functionCallHistoryMessage(t, settling)
+	}
+	s.enqueueToolUpdate(t, result, message, true)
+}
+
+// functionCallHistoryMessage makes the history item for an async-tool message
+// about a call. The context sync is told the item belongs to the call, so it
+// goes when the call's messages are removed from the conversation.
+func (s *LLMService) functionCallHistoryMessage(t *tool, m frames.Message) *historyItem {
+	id := newItemID()
+	s.contextSync.RecordFunctionCallProviderItem(id, t.event.Call.CallID)
+	return &historyItem{kind: itemMessage, id: id, role: string(frames.RoleSystem), text: m.StandardText()}
+}
+
+// enqueueToolUpdate queues the write of a tool's progress or its final result.
+func (s *LLMService) enqueueToolUpdate(t *tool, output string, message *historyItem, final bool) {
+	s.mu.Lock()
+	t.final = final
+	// Counted before the write is queued, which the control loop may do at
+	// once.
+	s.contentQueued++
+	s.owedAudioResponse = !s.skipTTS
+	if value, ok := s.conversation.responses[t.event.Call.ResponseID]; ok {
+		s.owedAudioResponse = value.audioResponse
+	}
+	s.mu.Unlock()
+	s.enqueue(operation{tool: t, toolOutput: output, toolFinal: final, toolMessage: message, answerable: true})
 }
 
 // writeToolUpdate writes a tool's progress or its final result.
-func (s *LLMService) writeToolUpdate(t *tool, output string, final bool, message string) error {
-	developer := func(text string) func() ([]historyItem, error) {
-		return func() ([]historyItem, error) {
-			return []historyItem{{kind: itemMessage, role: string(frames.RoleSystem), text: text}}, nil
-		}
-	}
+func (s *LLMService) writeToolUpdate(t *tool, output string, final bool, message *historyItem) error {
 	if !final {
 		// Prism keeps one result per call, so progress goes in beside the open
 		// call.
-		return s.appendHistory(developer(output))
+		return s.appendHistory(*message)
 	}
 	if err := s.submitToolResult(t, output); err != nil {
 		// An unsettled call leaves the conversation in an unknown state.
@@ -2066,22 +2233,16 @@ func (s *LLMService) writeToolUpdate(t *tool, output string, final bool, message
 		value.operations++
 	}
 	s.mu.Unlock()
-	if message != "" {
+	if message != nil {
 		// Prism files the result beside its call, ahead of the progress written
 		// since, so the result is stated again after that progress.
-		if err := s.appendHistory(developer(message)); err != nil {
+		if err := s.appendHistory(*message); err != nil {
 			s.operationError(err)
 		}
 	}
 	s.mu.Lock()
-	report := t.report
-	if !report {
-		s.owedCalls = append(s.owedCalls, t)
-	}
+	s.owedCalls = append(s.owedCalls, t)
 	s.mu.Unlock()
-	if report {
-		s.spawnRequest(func(ctx context.Context) error { return s.reportLateResult(ctx, t) })
-	}
 	return nil
 }
 
@@ -2099,49 +2260,6 @@ func (s *LLMService) submitToolResult(t *tool, output string) error {
 	}
 	defer history.lock.release()
 	return sess.submitToolResult(t.event.Call, output)
-}
-
-// retryableReport reports whether a report that failed is worth asking for
-// once more: the user's speech, or a reply that stays busy, can push it aside.
-func retryableReport(err error) bool {
-	if _, ok := errors.AsType[*AdmissionTimeoutError](err); ok {
-		return true
-	}
-	refusal, ok := errors.AsType[*FaultError](err)
-	return ok && refusal.Fault.Scope != scopeSession
-}
-
-// reportLateResult asks for a reply that reports the result of a call whose
-// round had closed. It waits for Prism to be idle again once.
-func (s *LLMService) reportLateResult(ctx context.Context, t *tool) error {
-	call := t.event.Call
-	s.mu.Lock()
-	value, ok := s.conversation.responses[call.ResponseID]
-	audioResponse := !s.skipTTS
-	if ok {
-		audioResponse = value.audioResponse
-	}
-	s.mu.Unlock()
-	defer func() {
-		if ok {
-			s.mu.Lock()
-			value.operations--
-			s.conversation.release(value)
-			s.mu.Unlock()
-		}
-	}()
-	var err error
-	for attempt := range 2 {
-		s.mu.Lock()
-		disableTools := s.toolChoice == frames.ToolChoiceNone
-		s.mu.Unlock()
-		err = s.lockedReply(ctx, audioResponse, &call, nil, disableTools, nil, true)
-		if err == nil || attempt > 0 || !retryableReport(err) {
-			return err
-		}
-		slog.DebugContext(ctx, "requesting the tool result report again", "service", s.Name(), "err", err)
-	}
-	return err
 }
 
 // operationError reports a failed operation. One the conversation survives is

@@ -91,6 +91,11 @@ type workerHost interface {
 
 // Service is Meta's Muse Realtime Voice speech-to-speech service.
 //
+// The model answers from the server's own conversation, so the service applies an
+// LLMMessagesAppendFrame, an LLMMessagesUpdateFrame or an
+// LLMMessagesTransformFrame there as well as to the conversation. See the
+// package documentation for what the server takes.
+//
 // Its state belongs to the session's loop: frames, its tasks and the event
 // handlers it raises all run there, one at a time.
 type Service struct {
@@ -103,7 +108,10 @@ type Service struct {
 	audioPaused atomic.Bool
 	resampler   *resample.Resampler
 	resampleIn  int
-	convo       *frames.LLMContext
+	// contextSync carries appended messages and function call results to the
+	// session as their frames pass, and says when the assistant aggregator
+	// wants a reply. It asks the service to act through its handlers.
+	contextSync *llm.RealtimeContextSync
 
 	conn        Conn
 	receiveTask *tasks.Task
@@ -142,12 +150,9 @@ type Service struct {
 	// it.
 	replyOnTranscript bool
 	// responseOwed says a reply was asked for while one was running.
-	responseOwed bool
-	// messagesAwaitingResponse says appended messages no reply has taken in
-	// yet.
-	messagesAwaitingResponse bool
-	responseStartPushed      bool
-	ttsStarted               bool
+	responseOwed        bool
+	responseStartPushed bool
+	ttsStarted          bool
 	// interruptedResponseIDs are the replies an interruption canceled, whose
 	// audio still arriving is dropped.
 	interruptedResponseIDs map[string]bool
@@ -232,6 +237,19 @@ func New(cfg Config) (*Service, error) {
 	// the machinery that runs what the backend calls, and its replies are
 	// traced from the frames it pushes.
 	s.Base = llm.New(serviceTypeName, s, llm.WithContinuousGeneration(), llm.WithRealtimeTracing())
+	// The delegation backend answers a function call's result by itself. The
+	// server takes developer instructions during a session, and no user or
+	// assistant text.
+	s.contextSync = llm.NewRealtimeContextSync(llm.RealtimeContextSyncConfig{
+		ServiceName:                        s.Name(),
+		FunctionCallResultsTriggerResponse: true,
+		CannotAddRoles:                     []frames.Role{frames.RoleUser, frames.RoleAssistant},
+		OnSeedSession:                      s.seedSession,
+		OnAppendMessages:                   s.appendMessages,
+		OnRequestResponse:                  s.requestResponse,
+		OnSendFunctionCallResult:           s.sendFunctionCallResult,
+		OnCancelFunctionCall:               s.cancelFunctionCall,
+	})
 	s.reportError = s.PushError
 	s.SetModel(live.Model.Or(DefaultModel))
 	s.SetSystemInstruction(live.SystemInstruction.Or(""))
@@ -274,7 +292,7 @@ func (s *Service) ServiceMetadataFrame() frames.ServiceMetadata {
 	emitsTurnFrames := !s.manual
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(emitsTurnFrames)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	if emitsTurnFrames {
 		f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	}
@@ -382,11 +400,11 @@ func (s *Service) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	s.contextSync.HandleFrame(ctx, f, dir)
 	switch fr := f.(type) {
 	case *frames.LLMContextFrame:
-		if fr.Context != nil {
-			s.handleContext(ctx, fr.Context, dir)
-		}
+		// The conversation may bring a change to the session's configuration.
+		s.updateSession(ctx)
 	case frames.InputAudioFrame:
 		if !s.audioPaused.Load() {
 			s.sendUserAudio(ctx, fr.AudioData())
@@ -395,8 +413,6 @@ func (s *Service) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 		s.interruptResponse(ctx)
 	case *frames.UserStoppedSpeakingFrame:
 		s.commitUserTurn(ctx)
-	case *frames.LLMMessagesAppendFrame:
-		s.addAppendedMessages(ctx, fr)
 	case *frames.LLMSetToolsFrame:
 		// A realtime session gets no conversation frame per turn, so the
 		// registered handlers follow the new tools here.
@@ -410,36 +426,43 @@ func (s *Service) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 // the way. Function call results and cancellations are broadcast by the base;
 // the downstream copy is observed here and sent to the server.
 func (s *Service) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if dir == processor.Downstream {
-		switch fr := f.(type) {
-		case *frames.FunctionCallResultFrame:
-			s.sendFunctionCallResult(ctx, fr)
-		case *frames.FunctionCallCancelFrame:
-			s.answerCall(ctx, fr.ToolCallID, frames.ToolResultCanceled)
-		}
+	if !s.keepsFromContextSync(ctx, f, dir) {
+		s.contextSync.HandlePushedFrame(ctx, f, dir)
 	}
 	return s.Base.PushFrame(ctx, f, dir)
 }
 
-func (s *Service) handleContext(ctx context.Context, convo *frames.LLMContext, dir processor.Direction) {
-	if s.convo == nil {
-		s.convo = convo
-		s.sessionOpensConversation = true
-		s.startSession(ctx, 0)
-		return
+// keepsFromContextSync reports whether a function call's frame stays out of its
+// delegation. An intermediate result is dropped: the server takes one result per
+// delegated call.
+func (s *Service) keepsFromContextSync(ctx context.Context, f frames.Frame, dir processor.Direction) bool {
+	result, ok := f.(*frames.FunctionCallResultFrame)
+	if !ok || dir != processor.Downstream || result.Properties.Final() {
+		return false
 	}
-	s.convo = convo
+	slog.WarnContext(ctx, "the server takes one result per delegated call; dropping the intermediate result",
+		"service", s.Name(), "function", result.FunctionName)
+	return true
+}
+
+// seedSession opens the first session from its first context.
+func (s *Service) seedSession(ctx context.Context) {
+	s.sessionOpensConversation = true
+	s.startSession(ctx, 0)
+}
+
+// requestResponse asks for the reply the context sync asks for.
+//
+// The conversation frame that asks may bring a change to the session's
+// configuration, which needs a new session before the reply.
+func (s *Service) requestResponse(ctx context.Context) {
 	s.updateSession(ctx)
-	// A conversation frame traveling upstream comes from the assistant
-	// aggregator, asking for a reply to what was appended since the last one.
-	if dir == processor.Upstream && s.messagesAwaitingResponse {
-		s.createResponse(ctx)
-	}
+	s.createResponse(ctx)
 }
 
 func (s *Service) sendUserAudio(ctx context.Context, data *frames.AudioRawData) {
 	if !s.startSession(ctx, 0) {
-		if s.convo == nil && !s.warnedAudioDropped {
+		if s.contextSync.RecordedContext() == nil && !s.warnedAudioDropped {
 			s.warnedAudioDropped = true
 			slog.DebugContext(ctx, "dropping input audio until the first conversation arrives", "service", s.Name())
 		}
@@ -570,39 +593,17 @@ func (s *Service) commitUserTurn(ctx context.Context) {
 	s.send(ctx, protocol.InputAudioBufferCommitEvent{})
 }
 
-// addAppendedMessages sends an append's system and developer messages as
-// developer instructions.
+// appendMessages sends messages to the session as developer instructions.
 //
-// The server takes no user or assistant text during a session, so those
-// messages are not sent: the aggregator records them in the conversation, and
-// the next session's preseeded history carries them. A typed user message that
-// asks for a reply gets a non-fatal error instead.
-//
-// Whether the voice model replies to the instructions is the aggregator's
-// call: an append that asks to run comes back as the conversation frame the
-// assistant aggregator pushes upstream (see handleContext). With no session
-// open, nothing is sent: the next session's history comes from the
-// conversation.
-func (s *Service) addAppendedMessages(ctx context.Context, f *frames.LLMMessagesAppendFrame) {
-	typedUserTurn := false
-	for _, m := range f.Messages {
-		if !m.IsLLMSpecific() && (m.Role == frames.RoleUser || m.Role == frames.RoleAssistant) {
-			typedUserTurn = typedUserTurn || m.Role == frames.RoleUser
-			continue
+// While a session is open, the context sync hands the service system and
+// developer messages only. With no session open, nothing is sent: the next
+// session's preseeded history comes from the context sync's current context,
+// which holds the messages.
+func (s *Service) appendMessages(ctx context.Context, messages []*frames.Message, _ bool) {
+	for _, m := range messages {
+		if text := s.itemText(ctx, m.StandardText()); text != "" {
+			s.sendItem(ctx, protocol.InstructionItem(text))
 		}
-		text := s.itemText(ctx, m.StandardText())
-		if text == "" {
-			continue
-		}
-		s.sendItem(ctx, protocol.InstructionItem(text))
-		s.messagesAwaitingResponse = true
-	}
-	if typedUserTurn && f.RunLLM {
-		// The reply would answer a turn the server never received.
-		s.messagesAwaitingResponse = false
-		msg := "Muse Realtime Voice takes the user's turns as speech, so it doesn't reply to a typed " +
-			"user message. The message stays in the context for the next session."
-		s.reportError(ctx, msg, nil, processor.WithErrorCategory(errclass.Application))
 	}
 }
 
@@ -666,18 +667,14 @@ func (s *Service) endResponse(ctx context.Context) {
 // function calls
 //
 
-func (s *Service) sendFunctionCallResult(ctx context.Context, f *frames.FunctionCallResultFrame) {
-	if f.Properties != nil && f.Properties.IsFinal != nil && !*f.Properties.IsFinal {
-		slog.WarnContext(ctx, "the server takes one result per delegated call; dropping the intermediate result",
-			"service", s.Name(), "function", f.FunctionName)
-		return
-	}
-	result := f.Result
-	if result == "" {
-		// The server takes no empty result.
-		result = frames.ToolResultCompleted
-	}
-	s.answerCall(ctx, f.ToolCallID, result)
+// sendFunctionCallResult gives the Responses backend a function call's result.
+func (s *Service) sendFunctionCallResult(ctx context.Context, callID, result string, _, _ bool) {
+	s.answerCall(ctx, callID, result)
+}
+
+// cancelFunctionCall answers a canceled call with the cancellation marker.
+func (s *Service) cancelFunctionCall(ctx context.Context, callID string, _ bool) {
+	s.answerCall(ctx, callID, frames.ToolResultCanceled)
 }
 
 // answerCall gives the Responses backend a function call's result. The
@@ -737,7 +734,9 @@ func (s *Service) stepDelegations(ctx context.Context) {
 }
 
 func (s *Service) runDelegatedCall(ctx context.Context, callID, name string, arguments json.RawMessage) {
-	call := frames.FunctionCallFromLLM{FunctionName: name, ToolCallID: callID, Arguments: arguments, Context: s.convo}
+	call := frames.FunctionCallFromLLM{
+		FunctionName: name, ToolCallID: callID, Arguments: arguments, Context: s.contextSync.RecordedContext(),
+	}
 	if err := s.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{call}); err != nil {
 		slog.ErrorContext(ctx, "running a delegated function call failed", "service", s.Name(),
 			"function", name, "err", err)

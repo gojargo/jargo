@@ -74,27 +74,6 @@ func TestAppendIsWrittenAtOnceAndRepliesOnlyWhenAsked(t *testing.T) {
 	}
 }
 
-func TestContextReplacementLeavesProviderHistory(t *testing.T) {
-	t.Parallel()
-	h := converse(t, harnessOptions{})
-	ref := h.peer.start(nil, nil)
-	h.peer.message(ref, messageOptions{text: "Old provider answer"})
-	h.peer.complete(ref)
-	until(t, "the reply in the conversation", func() bool { return len(h.convo.Messages()) > 0 })
-	h.queue(frames.NewLLMMessagesUpdateFrame([]frames.Message{{Role: frames.RoleUser, Text: "Replacement"}}))
-	until(t, "the replacement", func() bool {
-		got := h.convo.Messages()
-		return len(got) == 1 && got[0].Text == "Replacement"
-	})
-	time.Sleep(50 * time.Millisecond)
-	if len(h.peer.sent(kindItemCreate)) > 0 || len(h.peer.sent(kindItemDelete)) > 0 {
-		t.Error("the provider history was edited")
-	}
-	if n := len(h.peer.sent(kindResponseNew)); n != 1 || !h.usable() {
-		t.Errorf("%d replies requested, usable = %v", n, h.usable())
-	}
-}
-
 func TestAppendDuringReplyIsWrittenAtOnce(t *testing.T) {
 	t.Parallel()
 	h := converse(t, harnessOptions{})
@@ -269,33 +248,6 @@ func TestFailedAppendKeepsTheReplyOwedToAnEarlierOne(t *testing.T) {
 		t.Errorf("history = %v", texts)
 	}
 	if n := len(h.peer.sent(kindResponseNew)); n != 2 || !h.usable() {
-		t.Errorf("%d replies requested, usable = %v", n, h.usable())
-	}
-}
-
-func TestInterruptionDropsAHeldReply(t *testing.T) {
-	t.Parallel()
-	h := converse(t, harnessOptions{})
-	release := h.output.holdAudio(t)
-	h.speak()
-	h.queue(appendUser("Appended", true))
-	until(t, "the append written", func() bool { return slices.Equal(h.peer.createdTexts(), []string{"Appended"}) })
-	interruptions := len(captured[*frames.InterruptionFrame](h.down))
-	h.queue(frames.NewInterruptionFrame())
-	// The interruption must reach the assistant aggregator before the bot stops
-	// speaking: the bot finishing first would rightly release the held reply.
-	// Both travel the same path to it, so once the interruption is there the
-	// bot's stop can only come after.
-	until(t, "the interruption to reach the assistant aggregator", func() bool {
-		return len(captured[*frames.InterruptionFrame](h.down)) > interruptions
-	})
-	release()
-	until(t, "the requests to settle", func() bool { return h.requestsPending() == 0 })
-	replace := frames.NewLLMMessagesUpdateFrame(h.convo.Messages())
-	replace.RunLLM = true
-	h.queue(replace)
-	time.Sleep(100 * time.Millisecond)
-	if n := len(h.peer.sent(kindResponseNew)); n != 1 || !h.usable() {
 		t.Errorf("%d replies requested, usable = %v", n, h.usable())
 	}
 }

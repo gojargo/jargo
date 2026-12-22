@@ -9,18 +9,20 @@
 // starts a reply. Messages of an LLMMessagesAppendFrame are added to Prism's
 // history as they arrive, and with RunLLM set Prism replies when the assistant
 // aggregator asks for a response, unless a reply that started after the write
-// already took them in. The service only appends to Prism's history: replacing
-// or transforming the conversation's messages mid-conversation does not change
-// it, and an LLMRunFrame or a replacement asking to run after the opening
-// starts no reply. Use an LLMMessagesAppendFrame with RunLLM set to ask for
-// one. A write Prism refuses does not roll the local conversation back.
+// already took them in. An LLMMessagesUpdateFrame or an
+// LLMMessagesTransformFrame mid-conversation changes the conversation and
+// Prism's history alike. An inserted message goes in as text and an inserted
+// function call goes in with its result. With RunLLM set, Prism replies when the
+// assistant aggregator asks for a response. An LLMRunFrame after the opening
+// starts no reply. Use an LLMMessagesAppendFrame with RunLLM set to ask for one.
+// A write Prism refuses does not roll the local conversation back.
 //
 // Tool results reach Prism as they are produced. An intermediate result is a
 // history message beside the call, which stays open until its final result is
 // submitted. Prism answers results when the assistant aggregator asks for a
 // response, continuing the tool round when it is still current. Prism mentions
 // the result of an asynchronous call that arrives after its round closed only
-// when asked, so the service asks for a reply that reports it.
+// when a reply names the call, so the reply to such a result names it.
 //
 // Playback positions are estimates, and no completion receipts are sent unless
 // the audio is discarded. Speech hints do not change the output volume.

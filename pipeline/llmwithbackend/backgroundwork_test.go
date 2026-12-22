@@ -62,7 +62,7 @@ func delegateFrom(frontend *llm.Base, convo *frames.LLMContext) llm.FunctionCall
 
 func TestADelegationStartsTheBackendsWorkOncePerLull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, &fakeSession{})
+		c := bound(t, nil, frames.LLMServiceKindCascade, &fakeSession{})
 		frontend := newTextFrontend()
 		work := recordWork(frontend.Base)
 		convo := conversation(user("do it"))
@@ -96,7 +96,7 @@ func TestADelegationStartsTheBackendsWorkOncePerLull(t *testing.T) {
 
 func TestABackendErrorFinishesItsWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, &fakeSession{})
+		c := bound(t, nil, frames.LLMServiceKindCascade, &fakeSession{})
 		frontend := newTextFrontend()
 		work := recordWork(frontend.Base)
 
@@ -156,7 +156,7 @@ func (r *endingRequester) end() {
 
 func TestASessionEndingMidWorkFinishesIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), frames.LLMServiceKindCascade, nil)
 		frontend := newTextFrontend()
 		work := recordWork(frontend.Base)
 		requester := &endingRequester{}
@@ -190,7 +190,7 @@ func TestASessionEndingMidWorkFinishesIt(t *testing.T) {
 // nothing: there is no pipeline left to hear it.
 func TestASessionCanceledWithTheFrontendAnnouncesNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), false, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 3 * time.Second}), frames.LLMServiceKindCascade, nil)
 		frontend := newTextFrontend()
 		work := recordWork(frontend.Base)
 		requester := &endingRequester{}

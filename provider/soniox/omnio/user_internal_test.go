@@ -122,7 +122,7 @@ func TestMetadataRecommendsExternalTurnsWithoutInterruptionsOrTranscriptWaits(t 
 	if !ok {
 		t.Fatalf("metadata = %T", svc.ServiceMetadataFrame())
 	}
-	if f.ServiceName != svc.Name() || f.IsRealtimeService {
+	if f.ServiceName != svc.Name() || f.Kind != frames.LLMServiceKindCascade {
 		t.Fatalf("metadata = %+v", f)
 	}
 	strategies := as[turns.UserTurnStrategies](t, f.UserTurnStrategies)

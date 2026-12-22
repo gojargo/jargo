@@ -264,8 +264,22 @@ func newHarness(t *testing.T, cfg Config) *harness {
 // seed reports a conversation to the service, which sets the session up.
 func (h *harness) seed(t *testing.T, convo *frames.LLMContext) {
 	t.Helper()
-	if err := h.s.ProcessFrame(context.Background(), frames.NewLLMContextFrame(convo), processor.Downstream); err != nil {
-		t.Fatalf("context: %v", err)
+	h.process(t, frames.NewLLMContextFrame(convo), processor.Downstream)
+}
+
+// process has the service process a frame.
+func (h *harness) process(t *testing.T, f frames.Frame, dir processor.Direction) {
+	t.Helper()
+	if err := h.s.ProcessFrame(context.Background(), f, dir); err != nil {
+		t.Fatalf("processing %s: %v", f.Name(), err)
+	}
+}
+
+// push has the service push a frame downstream.
+func (h *harness) push(t *testing.T, f frames.Frame) {
+	t.Helper()
+	if err := h.s.PushFrame(context.Background(), f, processor.Downstream); err != nil {
+		t.Fatalf("pushing %s: %v", f.Name(), err)
 	}
 }
 

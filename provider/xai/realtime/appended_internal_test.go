@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 )
 
 // A speech-to-speech service adds each message of an LLMMessagesAppendFrame
@@ -14,7 +15,7 @@ import (
 func appendOne(t *testing.T, s *LLMService, srv *recordingSession, role frames.Role) map[string]any {
 	t.Helper()
 	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: role, Text: "Hello!"}})
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), f) })
+	process(t, s, f, processor.Downstream)
 	settle()
 	items := srv.items()
 	if len(items) != 1 {
@@ -53,6 +54,21 @@ func TestAnAppendedUserMessageGoesInAsInputText(t *testing.T) {
 
 	if item["role"] != "user" || contentType(item) != "input_text" {
 		t.Errorf("item = %v, want a user input_text message", item)
+	}
+}
+
+func TestAnAppendedSystemOrDeveloperMessageGetsTheServicesItemRole(t *testing.T) {
+	for _, role := range []frames.Role{frames.RoleSystem, frames.RoleDeveloper} {
+		t.Run(string(role), func(t *testing.T) {
+			srv := newRecordingSession(t)
+			s := startedService(t, srv)
+
+			item := appendOne(t, s, srv, role)
+
+			if item["role"] != systemMessageItemRole || contentType(item) != "input_text" {
+				t.Errorf("item = %v, want a %s input_text message", item, systemMessageItemRole)
+			}
+		})
 	}
 }
 

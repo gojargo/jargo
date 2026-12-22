@@ -87,8 +87,17 @@ func (r *recordingSession) responses() int { return len(r.ofType("response.creat
 func settle() { time.Sleep(100 * time.Millisecond) }
 
 // startedService runs the service against srv in a pipeline, with a
-// conversation and the call call_1 the session is waiting on.
+// conversation set up and the call call_1 the session is waiting on.
 func startedService(t *testing.T, srv *recordingSession, extensions ...llm.Extension) *LLMService {
+	t.Helper()
+	s := readyService(t, srv, extensions...)
+	srv.setUpConversation(t, s)
+	return s
+}
+
+// readyService runs the service against srv in a pipeline, with its session ready
+// and no conversation yet.
+func readyService(t *testing.T, srv *recordingSession, extensions ...llm.Extension) *LLMService {
 	t.Helper()
 	s := New(Config{APIKey: "k", BaseURL: "ws" + strings.TrimPrefix(srv.URL, "http")})
 	for _, extension := range extensions {
@@ -124,12 +133,50 @@ func startedService(t *testing.T, srv *recordingSession, extensions ...llm.Exten
 		time.Sleep(time.Millisecond)
 	}
 	s.mu.Lock()
-	s.convo = frames.NewLLMContext("")
 	s.sessionReady = true
-	s.needsConversationSetup = false
-	s.openCalls["call_1"] = true
 	s.mu.Unlock()
 	return s
+}
+
+// setUpConversation has s set the conversation up from an empty context, with the
+// response that does it finished, the call call_1 waited on, and nothing recorded.
+func (r *recordingSession) setUpConversation(t *testing.T, s *LLMService) {
+	t.Helper()
+	process(t, s, frames.NewLLMContextFrame(frames.NewLLMContext("")), processor.Downstream)
+	onLoop(s, func() { s.responseDone(t.Context()) })
+	s.mu.Lock()
+	s.openCalls["call_1"] = true
+	s.mu.Unlock()
+	for deadline := time.Now().Add(3 * time.Second); r.responses() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the conversation was never set up")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	r.mu.Lock()
+	r.received = nil
+	r.mu.Unlock()
+}
+
+// process has the service handle a frame.
+func process(t *testing.T, s *LLMService, f frames.Frame, dir processor.Direction) {
+	t.Helper()
+	onLoop(s, func() {
+		if err := s.ProcessFrame(t.Context(), f, dir); err != nil {
+			t.Errorf("process %s: %v", f.Name(), err)
+		}
+	})
+}
+
+// push has the service push a frame downstream, as the base pushes a function
+// call's outcome.
+func push(t *testing.T, s *LLMService, f frames.Frame) {
+	t.Helper()
+	onLoop(s, func() {
+		if err := s.PushFrame(t.Context(), f, processor.Downstream); err != nil {
+			t.Errorf("push %s: %v", f.Name(), err)
+		}
+	})
 }
 
 func resultFrame(final bool) *frames.FunctionCallResultFrame {
@@ -169,11 +216,10 @@ func (s *LLMService) isOpen(callID string) bool {
 	return s.openCalls[callID]
 }
 
-func (s *LLMService) pushContextUpstream(ctx context.Context) {
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	s.handleContext(ctx, convo, processor.Upstream)
+// pushContextUpstream has the assistant aggregator ask the model to answer.
+func pushContextUpstream(t *testing.T, s *LLMService) {
+	t.Helper()
+	process(t, s, frames.NewLLMContextFrame(s.contextSync.RecordedContext()), processor.Upstream)
 }
 
 func (s *LLMService) responseCreated(ctx context.Context) {
@@ -188,7 +234,7 @@ func TestAnIntermediateResultGoesInBesideTheCall(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
+	push(t, s, resultFrame(false))
 	settle()
 
 	items := srv.items()
@@ -209,7 +255,7 @@ func TestAFinalResultAnswersTheCall(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	push(t, s, resultFrame(true))
 	settle()
 
 	items := srv.items()
@@ -220,9 +266,17 @@ func TestAFinalResultAnswersTheCall(t *testing.T) {
 	if s.isOpen("call_1") {
 		t.Error("the call is still open after its final result")
 	}
+
+	// The call is closed, so a cancellation that comes late says nothing.
+	push(t, s, frames.NewFunctionCallCancelFrame("call_1", "delegate"))
+	settle()
+	if n := len(srv.items()); n != 1 {
+		t.Errorf("items = %d after a late cancellation, want the one answer", n)
+	}
 }
 
-// A new session no longer knows the id, and would reject an output for it.
+// The API is not waiting on the call, as after a reconnect, so the result has no
+// call to answer.
 func TestAResultForACallTheSessionLostGoesInAsAMessage(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
@@ -230,7 +284,7 @@ func TestAResultForACallTheSessionLostGoesInAsAMessage(t *testing.T) {
 	s.openCalls = map[string]bool{}
 	s.mu.Unlock()
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	push(t, s, resultFrame(true))
 	settle()
 
 	items := srv.items()
@@ -246,13 +300,13 @@ func TestNothingRunsTheModelUntilTheAggregatorAsks(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
+	push(t, s, resultFrame(false))
 	settle()
 	if n := srv.responses(); n != 0 {
 		t.Fatalf("responses = %d before the aggregator asked, want none", n)
 	}
 
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	pushContextUpstream(t, s)
 	settle()
 	if n := srv.responses(); n != 1 {
 		t.Fatalf("responses = %d, want one", n)
@@ -263,11 +317,8 @@ func TestAContextFrameFromDownstreamRecordsRatherThanRuns(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Downstream) })
+	push(t, s, resultFrame(false))
+	process(t, s, frames.NewLLMContextFrame(s.contextSync.RecordedContext()), processor.Downstream)
 	settle()
 
 	if n := srv.responses(); n != 0 {
@@ -280,8 +331,8 @@ func TestARunAskedForDuringAResponseWaitsForItToFinish(t *testing.T) {
 	s := startedService(t, srv)
 
 	onLoop(s, func() { s.responseCreated(t.Context()) })
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	push(t, s, resultFrame(true))
+	pushContextUpstream(t, s)
 	settle()
 	if n := srv.responses(); n != 0 {
 		t.Fatalf("responses = %d while one was running, want none", n)
@@ -298,10 +349,10 @@ func TestAResponseTakesInWhatWasDeliveredBeforeIt(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	push(t, s, resultFrame(true))
 	onLoop(s, func() { s.responseCreated(t.Context()) })
 	onLoop(s, func() { s.responseDone(t.Context()) })
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	pushContextUpstream(t, s)
 	settle()
 
 	if n := srv.responses(); n != 0 {
@@ -314,14 +365,10 @@ func TestAnInterruptionDropsARunThatWasWaiting(t *testing.T) {
 	s := startedService(t, srv)
 
 	onLoop(s, func() { s.responseCreated(t.Context()) })
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	push(t, s, resultFrame(true))
+	pushContextUpstream(t, s)
 
-	var err error
-	onLoop(s, func() { err = s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream) })
-	if err != nil {
-		t.Fatal(err)
-	}
+	process(t, s, frames.NewInterruptionFrame(), processor.Downstream)
 	onLoop(s, func() { s.responseDone(t.Context()) })
 	settle()
 
@@ -330,23 +377,23 @@ func TestAnInterruptionDropsARunThatWasWaiting(t *testing.T) {
 	}
 }
 
-func TestACanceledCallIsSettled(t *testing.T) {
+func TestACanceledCallIsAnsweredAsCanceled(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
 	cancel := frames.NewFunctionCallCancelFrame("call_1", "delegate")
-	onLoop(s, func() { s.handleFunctionCallCancel(t.Context(), cancel) })
+	push(t, s, cancel)
 	settle()
 
 	items := srv.items()
 	if len(items) != 1 || items[0]["type"] != "function_call_output" ||
 		items[0]["output"] != frames.ToolResultCanceled {
-		t.Fatalf("items = %v, want the call settled as canceled", items)
+		t.Fatalf("items = %v, want the call answered as canceled", items)
 	}
 }
 
 func appendFrame(run bool) *frames.LLMMessagesAppendFrame {
-	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleUser, Text: "Backend: On it."}})
+	f := frames.NewLLMMessagesAppendFrame([]frames.Message{{Role: frames.RoleDeveloper, Text: "Backend: On it."}})
 	f.RunLLM = run
 	return f
 }
@@ -355,7 +402,7 @@ func TestAnAppendedMessageGoesInAsAnItemAndRunsWhenTheAggregatorAsks(t *testing.
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })
+	process(t, s, appendFrame(true), processor.Downstream)
 	settle()
 
 	items := srv.items()
@@ -367,7 +414,7 @@ func TestAnAppendedMessageGoesInAsAnItemAndRunsWhenTheAggregatorAsks(t *testing.
 		t.Fatalf("responses = %d before the aggregator asked, want none", n)
 	}
 
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	pushContextUpstream(t, s)
 	settle()
 	if n := srv.responses(); n != 1 {
 		t.Fatalf("responses = %d, want one", n)
@@ -378,7 +425,7 @@ func TestAnAppendedMessageNobodyAsksAboutRunsNothing(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(false)) })
+	process(t, s, appendFrame(false), processor.Downstream)
 	settle()
 
 	if n := len(srv.items()); n != 1 {
@@ -391,12 +438,9 @@ func TestAnAppendedMessageNobodyAsksAboutRunsNothing(t *testing.T) {
 
 func TestNothingIsAppendedBeforeTheConversationIsSetUp(t *testing.T) {
 	srv := newRecordingSession(t)
-	s := startedService(t, srv)
-	s.mu.Lock()
-	s.needsConversationSetup = true
-	s.mu.Unlock()
+	s := readyService(t, srv)
 
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame(true)) })
+	process(t, s, appendFrame(true), processor.Downstream)
 	settle()
 
 	if items := srv.items(); len(items) != 0 {
@@ -404,7 +448,7 @@ func TestNothingIsAppendedBeforeTheConversationIsSetUp(t *testing.T) {
 	}
 }
 
-func TestTheContextScanNeitherErrorsNorResends(t *testing.T) {
+func TestTheResultsTheContextRecordsAreNotSentAgain(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv)
 	var errs []*frames.ErrorFrame
@@ -415,21 +459,20 @@ func TestTheContextScanNeitherErrorsNorResends(t *testing.T) {
 		mu.Unlock()
 	})
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false)) })
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true)) })
+	push(t, s, resultFrame(false))
+	push(t, s, resultFrame(true))
 	settle()
 	sent := len(srv.items())
 
 	// The same results, as the aggregator records them in the conversation.
-	s.mu.Lock()
-	s.convo.AddMessage(frames.NewAsyncToolIntermediateMessage("call_1", weather))
-	s.convo.AddMessage(frames.NewAsyncToolFinalMessage("call_1", weather))
-	s.mu.Unlock()
-	onLoop(s, func() { s.pushContextUpstream(t.Context()) })
+	convo := s.contextSync.RecordedContext()
+	convo.AddMessage(frames.NewAsyncToolIntermediateMessage("call_1", weather))
+	convo.AddMessage(frames.NewAsyncToolFinalMessage("call_1", weather))
+	pushContextUpstream(t, s)
 	settle()
 
 	if n := len(srv.items()); n != sent {
-		t.Errorf("items = %d after the scan, want the %d already sent", n, sent)
+		t.Errorf("items = %d after the context recorded them, want the %d already sent", n, sent)
 	}
 	mu.Lock()
 	defer mu.Unlock()

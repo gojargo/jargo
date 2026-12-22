@@ -307,12 +307,18 @@ func TestAFailedSessionIsRetried(t *testing.T) {
 	})
 }
 
+// contextOnlyWarnings are the warnings that an edit changed the context only.
+func contextOnlyWarnings(logs *logCapture) []logLine {
+	return logs.containing("changes the context only")
+}
+
+//nolint:paralleltest // reads what is logged
 func TestAppendedUserAndAssistantMessagesReachTheNextSession(t *testing.T) {
-	t.Parallel()
+	logs := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
 		// The server takes no user or assistant text during a session: the
-		// messages stay in the context, with no new session just for them, and
-		// the next session preseeds them.
+		// messages stay in the context, with a warning and no new session just
+		// for them, and the next session preseeds them.
 		p := newPeer(peerOptions{})
 		c := newConversation(t, newService(t, p, Config{Settings: llmSettings("", "first")}), openingContext())
 		c.send(frames.NewLLMRunFrame())
@@ -340,20 +346,23 @@ func TestAppendedUserAndAssistantMessagesReachTheNextSession(t *testing.T) {
 		]`) {
 			t.Errorf("preseeded_history = %v", jsonString(got))
 		}
+		if warnings := contextOnlyWarnings(logs); len(warnings) != 1 {
+			t.Errorf("warnings = %v, want one", warnings)
+		}
 		noErrors(t, p, c)
 	})
 }
 
-func TestATypedUserMessageThatAsksForAReplyIsANonFatalError(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // reads what is logged
+func TestATypedUserMessageChangesTheContextOnlyAndGetsNoReply(t *testing.T) {
+	logs := captureLogs(t)
 	synctest.Test(t, func(t *testing.T) {
 		p := newPeer(peerOptions{})
-		s := newService(t, p, Config{})
-		c := newConversation(t, s, openingContext())
+		c := newConversation(t, newService(t, p, Config{}), openingContext())
 		c.send(frames.NewLLMRunFrame())
 		c.wait(func() bool { return c.replies() >= 1 })
 		c.send(appendFrame(true, frames.Message{Role: frames.RoleUser, Text: "Tell me a joke."}))
-		c.wait(func() bool { return len(c.errors()) > 0 })
+		c.wait(func() bool { return c.hasMessage(frames.RoleUser, "Tell me a joke.") })
 		time.Sleep(300 * time.Millisecond)
 		if n := c.replies(); n != 1 {
 			t.Fatalf("replies = %d", n)
@@ -363,22 +372,116 @@ func TestATypedUserMessageThatAsksForAReplyIsANonFatalError(t *testing.T) {
 		c.wait(func() bool { return c.replies() >= 2 })
 		c.close()
 
-		e := c.errors()[0]
-		if !strings.Contains(e.Error, "takes the user's turns as speech") || e.Fatal {
-			t.Errorf("error = %q, fatal %v", e.Error, e.Fatal)
-		}
-		if !s.Usable() {
-			t.Error("the service is unusable")
+		warnings := contextOnlyWarnings(logs)
+		if len(warnings) != 1 || !strings.Contains(warnings[0].text, "user") {
+			t.Errorf("warnings = %v, want one about a user message", warnings)
 		}
 		// The text never reached the server, as an item or as an instruction.
 		p.with(func() {
 			if strings.Contains(jsonString(p.received), "Tell me a joke.") {
 				t.Error("the typed message reached the server")
 			}
-			if len(p.errorsSent) > 0 {
-				t.Errorf("peer errors: %v", p.errorsSent)
-			}
 		})
+		noErrors(t, p, c)
+	})
+}
+
+//nolint:paralleltest // reads what is logged
+func TestAnAppendWithAUserMessageAmongOthersSendsNoneOfThem(t *testing.T) {
+	logs := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		p := newPeer(peerOptions{})
+		c := newConversation(t, newService(t, p, Config{}), openingContext())
+		c.send(frames.NewLLMRunFrame())
+		c.wait(func() bool { return c.replies() >= 1 })
+		c.send(appendFrame(false,
+			frames.Message{Role: frames.RoleDeveloper, Text: "Mention that it's Friday."},
+			frames.Message{Role: frames.RoleUser, Text: "Tell me a joke."},
+		))
+		c.wait(func() bool { return c.hasMessage(frames.RoleUser, "Tell me a joke.") })
+		time.Sleep(200 * time.Millisecond)
+		c.close()
+
+		if warnings := contextOnlyWarnings(logs); len(warnings) != 1 {
+			t.Errorf("warnings = %v, want one", warnings)
+		}
+		if items := p.events("conversation.item.create"); len(items) != 0 {
+			t.Errorf("items = %v, want none", items)
+		}
+		noErrors(t, p, c)
+	})
+}
+
+func updateFrame(runLLM bool, messages ...frames.Message) *frames.LLMMessagesUpdateFrame {
+	f := frames.NewLLMMessagesUpdateFrame(messages)
+	f.RunLLM = runLLM
+	return f
+}
+
+func TestAnUpdateThatAddsADeveloperMessageAtTheEndGoesInAsAnInstruction(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newPeer(peerOptions{})
+		c := newConversation(t, newService(t, p, Config{}), openingContext())
+		c.send(frames.NewLLMRunFrame())
+		c.wait(func() bool { return c.replies() >= 1 })
+		// The update keeps the first reply, so it is built once the context
+		// holds it.
+		c.wait(func() bool {
+			messages := c.convo.Messages()
+			return messages[len(messages)-1].Role == frames.RoleAssistant
+		})
+		note := frames.Message{Role: frames.RoleDeveloper, Text: "Wish the user a good weekend."}
+		c.send(updateFrame(true, append(c.convo.Messages(), note)...))
+		c.wait(func() bool { return c.replies() >= 2 })
+		c.close()
+
+		items := p.events("conversation.item.create")
+		if len(items) != 1 {
+			t.Fatalf("items = %v, want one", items)
+		}
+		if role, text := dig(items[0], "item", "role"), dig(items[0], "item", "content", 0, "text"); role != "developer" ||
+			text != "Wish the user a good weekend." {
+			t.Errorf("item = %v: %v", role, text)
+		}
+		if !strings.Contains(c.botText(), "Following instructions: Wish the user a good weekend.") {
+			t.Errorf("bot text = %q", c.botText())
+		}
+		noErrors(t, p, c)
+	})
+}
+
+//nolint:paralleltest // reads what is logged
+func TestAnUpdateThatRemovesAMessageChangesTheContextOnly(t *testing.T) {
+	logs := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		p := newPeer(peerOptions{})
+		c := newConversation(t, newService(t, p, Config{}), openingContext())
+		c.send(frames.NewLLMRunFrame())
+		c.wait(greeted(c))
+		c.send(updateFrame(true, frames.Message{Role: frames.RoleDeveloper, Text: "The user was greeted."}))
+		c.wait(func() bool {
+			return len(c.convo.Messages()) == 1 && c.hasMessage(frames.RoleDeveloper, "The user was greeted.")
+		})
+		time.Sleep(300 * time.Millisecond)
+		// The server's conversation is as it was, so there is nothing new to
+		// reply to.
+		if n := c.replies(); n != 1 {
+			t.Errorf("replies = %d, want 1", n)
+		}
+		c.close()
+
+		warnings := contextOnlyWarnings(logs)
+		if len(warnings) != 1 || !strings.Contains(warnings[0].text, "remove messages") {
+			t.Errorf("warnings = %v, want one about removing messages", warnings)
+		}
+		if items := p.events("conversation.item.create"); len(items) != 0 {
+			t.Errorf("items = %v, want none", items)
+		}
+		if n := p.handshakeCount(); n != 1 {
+			t.Errorf("handshakes = %d, want 1", n)
+		}
+		noErrors(t, p, c)
 	})
 }
 

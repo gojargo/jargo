@@ -260,8 +260,8 @@ func (s *Service) BackendRoleObjection(role llm.BackendRole) string {
 // The stop strategy does not wait for a transcript: the transcript of a turn
 // always comes before its proposed end, and a turn Omnio dropped has none.
 //
-// IsRealtimeService is left off on purpose: the aggregators' realtime mode
-// defers the user-message write until the assistant responds, and that would
+// Kind is left as a cascade LLM's on purpose: for a realtime service the aggregators
+// defer the user-message write until the assistant responds, and that would
 // place tool calls ahead of the user message that caused them.
 func (s *Service) ServiceMetadataFrame() frames.ServiceMetadata {
 	no := false

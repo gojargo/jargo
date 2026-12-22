@@ -227,6 +227,7 @@ is data precisely so that it *can* be thrown away.
 | `VisionFullResponseStartFrame` / `VisionFullResponseEndFrame` | control | Bracket a vision response. They embed the LLM response frames, but a type switch on those does not match them. |
 | `LLMMessagesAppendFrame` | control | Append messages. |
 | `LLMMessagesUpdateFrame` | data | Replace all messages. |
+| `LLMMessagesTransformFrame` | data | Rewrite the messages with a function. |
 | `LLMSetToolsFrame` / `LLMSetToolChoiceFrame` | data | Change the advertised tools at runtime. |
 
 The tool and message frames are **data**, not control, even though they read like

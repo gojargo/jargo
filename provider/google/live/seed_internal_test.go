@@ -51,7 +51,7 @@ func TestTheFirstConversationSeedsTheSessionAndIsAnswered(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 
-	s.handleContext(t.Context(), greeting(), processor.Downstream)
+	takeConversation(t, s, greeting(), processor.Downstream)
 	settle()
 
 	got := srv.clientContents()
@@ -78,7 +78,7 @@ func TestASeedNotToBeAnsweredDoesNotCompleteTheTurn(t *testing.T) {
 		APIKey: "k", BaseURL: wsURL(srv), InferenceOnContextInitialization: &no,
 	}))
 
-	s.handleContext(t.Context(), greeting(), processor.Downstream)
+	takeConversation(t, s, greeting(), processor.Downstream)
 	settle()
 
 	got := srv.clientContents()
@@ -103,7 +103,7 @@ func TestA25SeedEndsOnAUserTurnAndTheFirstTurnCompletesIt(t *testing.T) {
 	convo := greeting()
 	convo.AddAssistantMessage("Hello!")
 
-	s.handleContext(t.Context(), convo, processor.Downstream)
+	takeConversation(t, s, convo, processor.Downstream)
 	settle()
 
 	got := srv.clientContents()
@@ -142,7 +142,7 @@ func TestA25FirstTurnCompletedByTextSendsNoExplicitCompletion(t *testing.T) {
 	}))
 	convo := greeting()
 	convo.AddAssistantMessage("Hello!")
-	s.handleContext(t.Context(), convo, processor.Downstream)
+	takeConversation(t, s, convo, processor.Downstream)
 	settle()
 
 	s.sendUserText(t.Context(), "What's on the menu?")
@@ -165,7 +165,7 @@ func TestAnEmptyConversationWithAnInstructionIsNotSeeded(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv), Instructions: "Greet the user."}))
 
-	s.handleContext(t.Context(), frames.NewLLMContext(""), processor.Downstream)
+	takeConversation(t, s, frames.NewLLMContext(""), processor.Downstream)
 	settle()
 
 	if got := srv.clientContents(); len(got) != 0 {
@@ -183,7 +183,7 @@ func TestAnEmptyConversationWithoutAnInstructionTakesInputAtOnce(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 
-	s.handleContext(t.Context(), frames.NewLLMContext(""), processor.Downstream)
+	takeConversation(t, s, frames.NewLLMContext(""), processor.Downstream)
 	settle()
 
 	if n := len(srv.clientContents()); n != 0 {
@@ -202,13 +202,13 @@ func TestAConversationBeforeTheSessionIsReadyIsSeededWhenItIs(t *testing.T) {
 	runningLive(t, s)
 	s.ready.Store(false)
 
-	s.handleContext(t.Context(), greeting(), processor.Downstream)
+	takeConversation(t, s, greeting(), processor.Downstream)
 	settle()
 	if n := len(srv.clientContents()); n != 0 {
 		t.Fatalf("sent %d client contents before the session was ready, want none", n)
 	}
 
-	s.handleSessionReady(t.Context())
+	onLoop(s, func() { s.handleSessionReady(t.Context()) })
 	settle()
 	if got := srv.clientContents(); len(got) != 1 || got[0][keyTurnComplete] != true {
 		t.Fatalf("client content = %v, want the seed once ready", got)
@@ -225,7 +225,7 @@ func TestAConversationThatReopensTheSessionIsSeededOnce(t *testing.T) {
 	convo := greeting()
 	convo.SetTools([]frames.Tool{sampleTool("from_context")})
 
-	s.handleContext(t.Context(), convo, processor.Downstream)
+	takeConversation(t, s, convo, processor.Downstream)
 	waitSetups(t, srv, 2)
 	time.Sleep(200 * time.Millisecond)
 
@@ -240,10 +240,10 @@ func TestAReopenedSessionIsSeededAgain(t *testing.T) {
 	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
-	s.handleContext(t.Context(), greeting(), processor.Downstream)
+	takeConversation(t, s, greeting(), processor.Downstream)
 	settle()
 
-	s.handleSessionReady(t.Context())
+	onLoop(s, func() { s.handleSessionReady(t.Context()) })
 	settle()
 
 	got := srv.clientContents()
@@ -265,7 +265,7 @@ func TestAudioWaitsForTheSessionToBeSeeded(t *testing.T) {
 		t.Fatalf("sent %d realtime inputs before the session was seeded, want none", n)
 	}
 
-	s.handleContext(t.Context(), frames.NewLLMContext(""), processor.Downstream)
+	takeConversation(t, s, frames.NewLLMContext(""), processor.Downstream)
 	s.sendAudio(t.Context(), []byte{1, 2, 3, 4}, 16000, 1)
 	settle()
 	if n := len(srv.withKey("realtimeInput")); n != 1 {

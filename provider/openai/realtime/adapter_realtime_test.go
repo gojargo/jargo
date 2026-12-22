@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -102,26 +103,24 @@ func TestSystemMessageExtractedAsInstruction(t *testing.T) {
 	}
 }
 
-func TestDeveloperMessageBecomesUser(t *testing.T) {
+// A developer message opening the conversation is an item, not the instruction.
+func TestDeveloperMessageBecomesASystemItem(t *testing.T) {
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Extra context."})
 	convo.AddUserMessage("Hello")
 	p := params(t, convo, "")
-	// Developer converted to user, then packed with the other user message.
-	if p.SystemInstruction != "" || len(p.Messages) != 1 {
-		t.Errorf("params = %+v, want no instruction and one packed item", p)
+	if p.SystemInstruction != "" || len(p.Messages) != 2 ||
+		p.Messages[0].Role != "system" || p.Messages[1].Role != "user" {
+		t.Errorf("params = %+v, want no instruction, a system item and a user item", p)
 	}
 }
 
-func TestSubsequentDeveloperMessageBecomesUser(t *testing.T) {
+func TestSubsequentDeveloperMessageBecomesASystemItem(t *testing.T) {
 	convo := frames.NewLLMContext("You are helpful.")
 	convo.AddMessage(frames.Message{Role: frames.RoleDeveloper, Text: "Extra context."})
 	p := params(t, convo, "")
-	if p.SystemInstruction != "You are helpful." || len(p.Messages) != 1 {
-		t.Fatalf("params = %+v, want the instruction and one item", p)
-	}
-	if p.Messages[0].Role != "user" {
-		t.Errorf("role = %q, want the developer message as the user's", p.Messages[0].Role)
+	if p.SystemInstruction != "You are helpful." || len(p.Messages) != 1 || p.Messages[0].Role != "system" {
+		t.Errorf("params = %+v, want the instruction and one system item", p)
 	}
 }
 
@@ -179,15 +178,96 @@ func TestSystemInstructionOnly(t *testing.T) {
 	}
 }
 
-// A history packed into one text item keeps non-ASCII text readable.
-func TestPackedHistoryIsNotEscaped(t *testing.T) {
+// An adapter sets a conversation up with an item for each message.
+
+func TestEachMessageGetsAnItemInTheRoleTheAdapterGivesIt(t *testing.T) {
 	convo := frames.NewLLMContext("")
-	convo.AddUserMessage("मेरा ऑर्डर कहाँ है?")
-	convo.AddAssistantMessage("आपका ऑर्डर कल पहुँचेगा।")
+	convo.AddMessages([]frames.Message{
+		{Role: frames.RoleUser, Text: "Hello"},
+		{Role: frames.RoleAssistant, Text: "Hi there."},
+		{Role: frames.RoleSystem, Text: "The caller is a Platinum member."},
+		{Role: frames.RoleDeveloper, Text: "Keep it short."},
+	})
 	p := params(t, convo, "")
-	text := p.Messages[0].Content[0].Text
-	if !strings.Contains(text, "मेरा ऑर्डर कहाँ है?") || !strings.Contains(text, "आपका ऑर्डर कल पहुँचेगा।") {
-		t.Errorf("packed text = %q, want the history readable", text)
+	want := [][4]string{
+		{"message", "user", "input_text", "Hello"},
+		{"message", "assistant", "output_text", "Hi there."},
+		{"message", "system", "input_text", "The caller is a Platinum member."},
+		{"message", "system", "input_text", "Keep it short."},
+	}
+	var got [][4]string
+	for _, item := range p.Messages {
+		got = append(got, [4]string{item.Type, item.Role, item.Content[0].Type, item.Content[0].Text})
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("items = %v, want %v", got, want)
+	}
+	wantItemMessages(t, p, convo.MessagePointers()...)
+}
+
+// wantItemMessages checks the items were made from messages, behind the pointers
+// the conversation holds them by.
+func wantItemMessages(t *testing.T, p Params, messages ...*frames.Message) {
+	t.Helper()
+	if !slices.Equal(p.ItemMessages, messages) {
+		t.Errorf("item messages = %v, want the conversation's own %v", p.ItemMessages, messages)
+	}
+}
+
+func TestAFunctionCallAndItsResultGetAnItemEach(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddUserMessage("Weather?")
+	convo.AddAssistantToolCall(frames.ToolCall{
+		ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{"city": "Lisbon"}`),
+	})
+	convo.AddToolResult(frames.ToolResult{ID: "call_1", Name: "get_weather", Content: "sunny"})
+	p := params(t, convo, "")
+	if len(p.Messages) != 3 {
+		t.Fatalf("items = %+v, want three", p.Messages)
+	}
+	call, output := p.Messages[1], p.Messages[2]
+	if call.Type != "function_call" || call.CallID != "call_1" || call.Name != "get_weather" ||
+		call.Arguments != `{"city": "Lisbon"}` {
+		t.Errorf("call = %+v", call)
+	}
+	if output.Type != "function_call_output" || output.CallID != "call_1" || output.Output == nil ||
+		*output.Output != "sunny" {
+		t.Errorf("output = %+v", output)
+	}
+	wantItemMessages(t, p, convo.MessagePointers()...)
+}
+
+func TestAFunctionCallWithNoResultYetGetsNoOutputItem(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddAssistantToolCall(frames.ToolCall{ID: "call_1", Name: "get_weather", Args: json.RawMessage(`{}`)})
+	convo.AddToolResult(frames.ToolResult{ID: "call_1", Name: "get_weather", Content: frames.ToolResultInProgress})
+	p := params(t, convo, "")
+	if len(p.Messages) != 1 || p.Messages[0].Type != "function_call" {
+		t.Errorf("items = %+v, want the call alone", p.Messages)
+	}
+}
+
+func TestAMessageWithNoTextGetsNoItem(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleAssistant})
+	own := (&Adapter{}).IDForLLMSpecificMessages()
+	convo.AddMessage(frames.NewLLMSpecificMessage(own, map[string]any{"anything": "opaque"}))
+	convo.AddUserMessage("Hello")
+	p := params(t, convo, "")
+	if len(p.Messages) != 1 || p.Messages[0].Role != "user" {
+		t.Errorf("items = %+v, want the user message alone", p.Messages)
+	}
+}
+
+// A system message the conversation opens with is the session's instruction, when
+// the conversation has no prompt beside its messages.
+func TestALeadingSystemMessageIsTheInstruction(t *testing.T) {
+	convo := frames.NewLLMContext("")
+	convo.AddMessage(frames.Message{Role: frames.RoleSystem, Text: "You are helpful."})
+	convo.AddUserMessage("Hello")
+	p := params(t, convo, "")
+	if p.SystemInstruction != "You are helpful." || len(p.Messages) != 1 || p.Messages[0].Role != "user" {
+		t.Errorf("params = %+v, want the instruction and the user's item", p)
 	}
 }
 

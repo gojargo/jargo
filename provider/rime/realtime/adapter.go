@@ -2,8 +2,10 @@ package realtime
 
 import (
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/service/llm/adapter"
@@ -13,6 +15,30 @@ import (
 // takes. It submits no live turn and runs no tool.
 type prismAdapter struct {
 	adapter.Base
+	// warnedSystemMessage says the system message at the start of a
+	// conversation has been warned about.
+	warnedSystemMessage atomic.Bool
+}
+
+// warnIfHistoryOpensWithSystemMessage warns once that a system message at the
+// start of the conversation is deprecated: the conversation's own prompt, or a
+// system message that opens its history.
+//
+// Prism takes it as a system item of its history. Its instructions come from the
+// system instruction of the service.
+func (a *prismAdapter) warnIfHistoryOpensWithSystemMessage(system string, messages []*frames.Message) {
+	opens := len(messages) > 0 && !messages[0].IsLLMSpecific() && messages[0].Role == frames.RoleSystem
+	if (system == "" && !opens) || !a.warnedSystemMessage.CompareAndSwap(false, true) {
+		return
+	}
+	slog.Warn("a system message at the start of the conversation is deprecated: " +
+		"set the system instruction of the LLM service instead")
+}
+
+// messageItem is a history item and the message it comes from.
+type messageItem struct {
+	message *frames.Message
+	item    historyItem
 }
 
 // messageText is the text of a message, which has to be all its content.
@@ -33,12 +59,25 @@ func messageText(m frames.Message) (string, error) {
 // historyBuilder validates a whole history as it converts it, completed and
 // ordered tool pairs included.
 type historyBuilder struct {
-	items   []historyItem
+	items   []messageItem
 	calls   map[string]bool
 	pending map[string]bool
 }
 
-func (b *historyBuilder) addCalls(m frames.Message, role string) error {
+// functionCallItem converts a function call.
+func functionCallItem(call frames.ToolCall) historyItem {
+	arguments := string(call.Args)
+	if arguments == "" {
+		arguments = "{}"
+	}
+	return historyItem{kind: itemFunctionCall, callID: call.ID, name: call.Name, arguments: arguments}
+}
+
+func (b *historyBuilder) addItem(m *frames.Message, item historyItem) {
+	b.items = append(b.items, messageItem{message: m, item: item})
+}
+
+func (b *historyBuilder) addCalls(m *frames.Message, role string) error {
 	for _, call := range m.ToolCalls {
 		if role != string(frames.RoleAssistant) {
 			return settingsError("Prism supports assistant function calls only")
@@ -49,30 +88,24 @@ func (b *historyBuilder) addCalls(m frames.Message, role string) error {
 		if call.Name == "" {
 			return settingsError("Imported calls require a name and string arguments")
 		}
-		arguments := string(call.Args)
-		if arguments == "" {
-			arguments = "{}"
-		}
-		b.items = append(b.items, historyItem{
-			kind: itemFunctionCall, callID: call.ID, name: call.Name, arguments: arguments,
-		})
+		b.addItem(m, functionCallItem(call))
 		b.calls[call.ID], b.pending[call.ID] = true, true
 	}
 	return nil
 }
 
-func (b *historyBuilder) addResults(m frames.Message) error {
+func (b *historyBuilder) addResults(m *frames.Message) error {
 	for _, result := range m.ToolResults {
 		if !b.pending[result.ID] {
 			return settingsError("Imported results must follow their calls exactly once")
 		}
 		delete(b.pending, result.ID)
-		b.items = append(b.items, historyItem{kind: itemFunctionOut, callID: result.ID, output: result.Content})
+		b.addItem(m, historyItem{kind: itemFunctionOut, callID: result.ID, output: result.Content})
 	}
 	return nil
 }
 
-func (b *historyBuilder) add(m frames.Message) error {
+func (b *historyBuilder) add(m *frames.Message) error {
 	if m.IsLLMSpecific() {
 		return settingsError("Prism does not support opaque provider history")
 	}
@@ -86,20 +119,20 @@ func (b *historyBuilder) add(m frames.Message) error {
 	if !slices.Contains(historyRoles, role) {
 		return settingsError("Prism does not support history role %q", role)
 	}
-	text, err := messageText(m)
+	text, err := messageText(*m)
 	if err != nil {
 		return err
 	}
 	if text != "" || len(m.ToolCalls) == 0 {
-		b.items = append(b.items, historyItem{kind: itemMessage, role: role, text: text})
+		b.addItem(m, historyItem{kind: itemMessage, role: role, text: text})
 	}
 	return b.addCalls(m, role)
 }
 
-// historyItems converts messages to history items, refusing a history Prism
-// cannot hold: one with content that is not text, or a tool call with no
-// result.
-func historyItems(messages []frames.Message) ([]historyItem, error) {
+// messageHistoryItems converts messages to history items, pairing each item with
+// the message it comes from. It refuses a history Prism cannot hold: one with
+// content that is not text, or a tool call with no result.
+func messageHistoryItems(messages []*frames.Message) ([]messageItem, error) {
 	b := &historyBuilder{calls: map[string]bool{}, pending: map[string]bool{}}
 	for _, m := range messages {
 		if err := b.add(m); err != nil {

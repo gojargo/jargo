@@ -66,7 +66,7 @@ func (b *Base) speakerParts(src *frames.AggregatedTextFrame, contextID string) i
 			yield(src)
 			return
 		}
-		c := b.ttsContextOrDefault(contextID, ttsContext{appendToContext: true, interruptible: frames.Interruptible(src)})
+		c := b.startTTSContextFrom(src, contextID)
 		speaker := c.speaker
 		if speaker == nil {
 			speaker = ttstext.TTSSpeaker(speakers, 0)
@@ -92,6 +92,7 @@ func (b *Base) speakerParts(src *frames.AggregatedTextFrame, contextID string) i
 			if strings.TrimSpace(part) != "" {
 				f := frames.NewAggregatedTextFrame(part, src.TextType)
 				f.SetInterruptible(frames.Interruptible(src))
+				f.LLMProviderItemID = src.LLMProviderItemID
 				f.Speaker = speaker
 				b.setContextSpeaker(contextID, speaker)
 				if !yield(f) {

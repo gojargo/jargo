@@ -27,7 +27,7 @@ import (
 // realtimeMetadata is what a realtime LLM service broadcasts about itself.
 func realtimeMetadata(name string) *frames.LLMServiceMetadataFrame {
 	f := frames.NewLLMServiceMetadataFrame(name)
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	return f
 }
 

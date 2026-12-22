@@ -59,9 +59,6 @@ type tool struct {
 	// superseded says a later reply, or Prism's deadline for the result, closed
 	// the call's round.
 	superseded bool
-	// report says the result of a closed round is to be reported: Prism mentions
-	// it only when asked.
-	report bool
 	// progress says progress went into the history beside the open call.
 	progress bool
 }
@@ -186,9 +183,8 @@ func (c *conversation) close() {
 	}
 }
 
-// ledger appends context messages to one conversation's history. Each append
-// is validated whole before anything is written, and the writes are serialized
-// with the submission of tool results through its lock.
+// ledger writes to one conversation's history. The writes are serialized with the
+// submission of tool results through its lock.
 type ledger struct {
 	session *session
 	lock    lock
@@ -212,24 +208,47 @@ func (l *ledger) failedWith(err error) bool {
 }
 
 // append writes items to the end of the history, in order.
-func (l *ledger) append(ctx context.Context, items func() ([]historyItem, error)) error {
+func (l *ledger) append(ctx context.Context, items []historyItem) error {
 	if err := l.lock.acquire(ctx); err != nil {
 		return err
 	}
 	defer l.lock.release()
-	writes := 0
-	list, err := items()
-	if err == nil {
-		for _, item := range list {
-			if _, err = l.session.createItem(ctx, item); err != nil {
-				break
-			}
-			writes++
+	for i, item := range items {
+		if err := l.session.createItem(ctx, item, ""); err != nil {
+			return l.updateError(err, i > 0)
 		}
 	}
-	if err == nil {
-		return nil
+	return nil
+}
+
+// insert writes an item after another one, or first in the history after
+// historyRoot.
+func (l *ledger) insert(ctx context.Context, item historyItem, previousItemID string) error {
+	if err := l.lock.acquire(ctx); err != nil {
+		return err
 	}
+	defer l.lock.release()
+	if err := l.session.createItem(ctx, item, previousItemID); err != nil {
+		return l.updateError(err, false)
+	}
+	return nil
+}
+
+// delete removes an item from the history. A call's result goes with its call.
+func (l *ledger) delete(ctx context.Context, itemID string) error {
+	if err := l.lock.acquire(ctx); err != nil {
+		return err
+	}
+	defer l.lock.release()
+	if err := l.session.deleteItem(ctx, itemID); err != nil {
+		return l.updateError(err, false)
+	}
+	return nil
+}
+
+// updateError describes a failed write by whether Prism refused it and whether
+// part of it was written. It is called with the lock held.
+func (l *ledger) updateError(err error, partial bool) error {
 	// Recorded while the lock is still held, so the event loop, seeing the
 	// session end, finds either the lock held or this error: there is no moment
 	// at which the write has failed and neither says so.
@@ -239,7 +258,7 @@ func (l *ledger) append(ctx context.Context, items func() ([]historyItem, error)
 	status := historyUncertain
 	if knownOutcome(err) {
 		status = historyRejected
-		if writes > 0 {
+		if partial {
 			status = historyPartial
 		}
 	}
