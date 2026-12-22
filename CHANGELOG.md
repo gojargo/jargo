@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-22
+
 ### Added
 
 - Realtime services apply context edits to their provider's conversation. OpenAI, Azure and xAI Realtime and Rime now delete and insert messages for an `LLMMessagesUpdateFrame` or an `LLMMessagesTransformFrame`, which used to change the context alone. Gemini Live, Nova Sonic and Meta add the messages an update puts at the end. An edit a provider cannot make in full changes the context alone and logs a warning that says why. `docs/concepts/llm-context.md` lists what each provider can do.
@@ -12661,7 +12663,8 @@ framework for Go, ported from [Pipecat](https://github.com/pipecat-ai/pipecat).
   tracing) and `twiliobot` bots, plus `examples/voice/<provider>` — one small
   bot per provider, each wiring its STT/LLM/TTS explicitly in Go.
 
-[Unreleased]: https://github.com/gojargo/jargo/compare/v1.9.0...HEAD
+[Unreleased]: https://github.com/gojargo/jargo/compare/v1.10.0...HEAD
+[1.10.0]: https://github.com/gojargo/jargo/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/gojargo/jargo/compare/v1.8.0...v1.9.0
 [1.8.0]: https://github.com/gojargo/jargo/compare/v1.7.0...v1.8.0
 [1.7.0]: https://github.com/gojargo/jargo/compare/v1.6.0...v1.7.0
