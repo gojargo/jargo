@@ -161,23 +161,16 @@ func New(cfg Config) *LLMService {
 	if cfg.BaseURL == "" {
 		cfg.BaseURL = defaultBaseURL
 	}
-	if cfg.Model == "" {
-		cfg.Model = defaultModel
-	}
-	return NewWithConnector("OpenAIRealtime", bearerConnector{
-		baseURL: cfg.BaseURL,
-		model:   cfg.Model,
-		apiKey:  cfg.APIKey,
-	}, cfg)
+	conn := &bearerConnector{baseURL: cfg.BaseURL, apiKey: cfg.APIKey}
+	s := NewWithConnector("OpenAIRealtime", conn, cfg)
+	conn.model = s.model()
+	return s
 }
 
 // NewWithConnector builds a Realtime service that dials through conn. It is the
 // base for deployments that do not use OpenAI's own endpoint or bearer auth;
 // name is the processor label.
 func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Option) *LLMService {
-	if cfg.Model == "" {
-		cfg.Model = defaultModel
-	}
 	prerollSecs := defaultPrerollSecs
 	if cfg.UserAudioPrerollSecs != nil {
 		prerollSecs = *cfg.UserAudioPrerollSecs
@@ -209,7 +202,7 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 		OnDeleteProviderItem:     s.onContextSyncDeleteProviderItem,
 		OnInsertMessage:          s.onContextSyncInsertMessage,
 	})
-	s.SetModel(cfg.Model)
+	s.SetModel(s.model())
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	s.Events().Register(EventConversationItemCreated, false)
 	s.Events().Register(EventConversationItemUpdated, false)

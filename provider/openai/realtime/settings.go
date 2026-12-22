@@ -31,7 +31,9 @@ var (
 )
 
 // syncTopLevelToProperties copies the model and the system instruction into the
-// session properties.
+// session properties. A cleared instruction clears the properties' instructions
+// too, so a later session update leaves them out rather than sending the old
+// ones.
 func (s *Settings) syncTopLevelToProperties() {
 	sp, ok := s.SessionProperties.Value()
 	if !ok {
@@ -40,8 +42,8 @@ func (s *Settings) syncTopLevelToProperties() {
 	if model, ok := s.Model.Value(); ok && model != "" {
 		sp.Model = model
 	}
-	if instruction, ok := s.SystemInstruction.Value(); ok {
-		sp.Instructions = instruction
+	if s.SystemInstruction.IsGiven() {
+		sp.Instructions = s.SystemInstruction.Or("")
 	}
 	s.SessionProperties = settings.Set(sp)
 }
@@ -149,12 +151,14 @@ func sessionPropertyNames() map[string]bool {
 	return names
 }
 
-// newSettings is the starting state, taken from what the service was built
-// with: the model and instruction kept in step with the properties.
+// newSettings is the starting state: the defaults (the default model, no system
+// instruction, default session properties), with what the service was built
+// with applied over them as an update, so properties carrying a model or
+// instructions give the model and the system instruction too.
 func newSettings(cfg Config) *Settings {
 	s := &Settings{}
-	s.Model = settings.Set(cfg.Model)
-	s.SystemInstruction = settings.Set(cfg.Instructions)
+	s.Model = settings.Set(defaultModel)
+	s.SystemInstruction = settings.Cleared[string]()
 	s.Temperature = settings.Cleared[float64]()
 	s.MaxTokens = settings.Cleared[int]()
 	s.TopP = settings.Cleared[float64]()
@@ -163,8 +167,17 @@ func newSettings(cfg Config) *Settings {
 	s.PresencePenalty = settings.Cleared[float64]()
 	s.Seed = settings.Cleared[int]()
 	s.FilterIncompleteUserTurns = settings.Set(false) //nolint:staticcheck // the store holds the deprecated setting
-	s.SessionProperties = settings.Set(cfg.SessionProperties.Copy())
+	s.SessionProperties = settings.Set(protocol.SessionProperties{})
 	s.syncTopLevelToProperties()
+
+	delta := &Settings{SessionProperties: settings.Set(cfg.SessionProperties.Copy())}
+	if cfg.Model != "" {
+		delta.Model = settings.Set(cfg.Model)
+	}
+	if cfg.Instructions != "" {
+		delta.SystemInstruction = settings.Set(cfg.Instructions)
+	}
+	_, _ = s.ApplyUpdate(delta)
 	omitUnsupportedTranscriptionPrompt(s)
 	return s
 }

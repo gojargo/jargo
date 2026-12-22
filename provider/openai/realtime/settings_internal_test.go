@@ -473,3 +473,67 @@ func TestSetToolsFrameRegistersAndPrunesCarriedHandlers(t *testing.T) {
 		t.Error("the handler of a tool no longer advertised was kept")
 	}
 }
+
+// SetSystemInstruction reaches the session properties, which keep their own copy
+// of the prompt, and so the session.
+func TestSetSystemInstructionReachesTheSessionProperties(t *testing.T) {
+	for _, instruction := range []string{"AGENT", ""} {
+		s, sent := offlineService(t, Config{Instructions: "APP"})
+		s.SetSystemInstruction(instruction)
+		if got := s.live.SystemInstruction.Or(""); got != instruction {
+			t.Errorf("system instruction = %q, want %q", got, instruction)
+		}
+		if got := s.sessionProperties().Instructions; got != instruction {
+			t.Errorf("properties' instructions = %q, want %q", got, instruction)
+		}
+		if got := sendAndCapture(t, s, sent).Instructions; got != instruction {
+			t.Errorf("instructions sent = %q, want %q", got, instruction)
+		}
+	}
+}
+
+func TestClearingTheSystemInstructionClearsTheSPInstructions(t *testing.T) {
+	s, sent := offlineService(t, Config{Instructions: "Be helpful."})
+	delta := &Settings{}
+	delta.SystemInstruction = settings.Cleared[string]()
+	update(t, s, delta)
+	if got := s.sessionProperties().Instructions; got != "" {
+		t.Errorf("instructions = %q, want them cleared with the system instruction", got)
+	}
+	updates := sent.sessionUpdates()
+	if len(updates) != 1 || updates[0].Session.Instructions != "" {
+		t.Errorf("updates = %+v, want one without instructions", updates)
+	}
+}
+
+// Session properties carrying a model and instructions give the service both
+// when the configuration names neither, and lose to the ones it names.
+func TestTheSessionPropertiesGiveTheModelAndInstructions(t *testing.T) {
+	sp := protocol.SessionProperties{Model: "sp-model", Instructions: "sp instructions"}
+	for _, tc := range []struct {
+		name               string
+		cfg                Config
+		model, instruction string
+	}{
+		{"properties alone", Config{SessionProperties: sp}, "sp-model", "sp instructions"},
+		{"both", Config{Model: "top", Instructions: "top one", SessionProperties: sp}, "top", "top one"},
+		{"neither", Config{}, defaultModel, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, sent := offlineService(t, tc.cfg)
+			if s.Model() != tc.model || s.SystemInstruction() != tc.instruction {
+				t.Errorf("model = %q, instruction = %q, want %q and %q",
+					s.Model(), s.SystemInstruction(), tc.model, tc.instruction)
+			}
+			endpoint, _, err := s.connector.Endpoint(context.Background())
+			if err != nil || !strings.HasSuffix(endpoint, "?model="+tc.model) {
+				t.Errorf("endpoint = %q, err = %v, want the model %q", endpoint, err, tc.model)
+			}
+			session := sendAndCapture(t, s, sent)
+			if session.Model != tc.model || session.Instructions != tc.instruction {
+				t.Errorf("sent model %q and instructions %q, want %q and %q",
+					session.Model, session.Instructions, tc.model, tc.instruction)
+			}
+		})
+	}
+}
