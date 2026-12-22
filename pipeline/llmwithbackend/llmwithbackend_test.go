@@ -32,8 +32,8 @@ import (
 // through an adapter of its own, which is where its built-in tools go.
 type textFrontend struct {
 	*llm.Base
-	adapter  adapter.Base
-	realtime bool
+	adapter adapter.Base
+	kind    frames.LLMServiceKind
 	// delegateOnce calls delegate on the first context frame, with these
 	// arguments.
 	delegateOnce bool
@@ -71,7 +71,7 @@ func (f *textFrontend) BackendRoleObjection(role llm.BackendRole) string {
 
 func (f *textFrontend) ServiceMetadataFrame() frames.ServiceMetadata {
 	md := frames.NewLLMServiceMetadataFrame(f.Name())
-	md.IsRealtimeService = f.realtime
+	md.Kind = f.kind
 	return md
 }
 
@@ -122,12 +122,12 @@ func (s *fakeSession) Send(_ context.Context, request string) (string, error) {
 	return s.status, nil
 }
 
-func bound(t *testing.T, c *BackendConnector, realtime bool, session *fakeSession) *BackendConnector {
+func bound(t *testing.T, c *BackendConnector, kind frames.LLMServiceKind, session *fakeSession) *BackendConnector {
 	t.Helper()
 	if c == nil {
 		c = NewBackendConnector(ConnectorConfig{})
 	}
-	if err := c.Bind(ConnectorContext{BackendName: "backend", FrontendIsRealtime: realtime}); err != nil {
+	if err := c.Bind(ConnectorContext{BackendName: "backend", FrontendKind: kind}); err != nil {
 		t.Fatal(err)
 	}
 	if session != nil {
@@ -184,7 +184,7 @@ func assistant(text string) frames.Message {
 
 func TestATextFrontendHandsOverTheTranscript(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, nil)
+		c := bound(t, nil, frames.LLMServiceKindCascade, nil)
 		if _, ok := c.RequestStrategy().(*TranscriptBackendRequestStrategy); !ok {
 			t.Errorf("strategy = %T, want the transcript one", c.RequestStrategy())
 		}
@@ -212,7 +212,7 @@ func TestATextFrontendHandsOverTheTranscript(t *testing.T) {
 
 func TestARealtimeFrontendWordsTheRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, true, nil)
+		c := bound(t, nil, frames.LLMServiceKindRealtime, nil)
 		if _, ok := c.RequestStrategy().(*ExplicitBackendRequestStrategy); !ok {
 			t.Errorf("strategy = %T, want the explicit one", c.RequestStrategy())
 		}
@@ -233,7 +233,7 @@ func TestARealtimeFrontendRefusesTheTranscriptStrategy(t *testing.T) {
 		c := NewBackendConnector(ConnectorConfig{
 			RequestStrategy: NewTranscriptBackendRequestStrategy(StrategyTexts{}),
 		})
-		err := c.Bind(ConnectorContext{BackendName: "backend", FrontendIsRealtime: true})
+		err := c.Bind(ConnectorContext{BackendName: "backend", FrontendKind: frames.LLMServiceKindRealtime})
 		if err == nil || !strings.Contains(err.Error(), "TranscriptBackendRequestStrategy") {
 			t.Errorf("err = %v, want the transcript strategy named", err)
 		}
@@ -243,7 +243,7 @@ func TestARealtimeFrontendRefusesTheTranscriptStrategy(t *testing.T) {
 func TestARealtimeFrontendTakesAGivenExplicitStrategy(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		strategy := NewExplicitBackendRequestStrategy(StrategyTexts{})
-		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), true, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), frames.LLMServiceKindRealtime, nil)
 		if c.RequestStrategy() != strategy {
 			t.Error("the given strategy was replaced")
 		}
@@ -252,7 +252,8 @@ func TestARealtimeFrontendTakesAGivenExplicitStrategy(t *testing.T) {
 
 func TestTheToolDescriptionFramesAHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		if c := bound(t, nil, false, nil); !strings.Contains(c.Tool().Description, "One handoff per reply") {
+		c := bound(t, nil, frames.LLMServiceKindCascade, nil)
+		if !strings.Contains(c.Tool().Description, "One handoff per reply") {
 			t.Errorf("description = %q", c.Tool().Description)
 		}
 	})
@@ -260,7 +261,7 @@ func TestTheToolDescriptionFramesAHandoff(t *testing.T) {
 
 func TestTheFrontendGuidanceCoversDelegationAndTheBackendsMessages(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		guidance := bound(t, nil, false, nil).FrontendInstruction()
+		guidance := bound(t, nil, frames.LLMServiceKindCascade, nil).FrontendInstruction()
 		for _, want := range []string{
 			"delegate tool", `marked "Backend:"`, `"Backend (working):"`, "to start, change or stop its work",
 		} {
@@ -273,7 +274,7 @@ func TestTheFrontendGuidanceCoversDelegationAndTheBackendsMessages(t *testing.T)
 
 func TestTheStrategysGuidanceSitsInsideTheDelegatingParagraph(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		guidance := bound(t, nil, false, nil).FrontendInstruction()
+		guidance := bound(t, nil, frames.LLMServiceKindCascade, nil).FrontendInstruction()
 		if !strings.HasPrefix(guidance, "THE BACKEND:") {
 			t.Errorf("guidance starts %q", guidance[:20])
 		}
@@ -303,13 +304,13 @@ func TestAnAppCanReplaceTheFrontendsPairingInstruction(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		placed := bound(t, NewBackendConnector(ConnectorConfig{
 			FrontendPairingInstruction: "Hand over: {strategy} Then talk.",
-		}), false, nil)
+		}), frames.LLMServiceKindCascade, nil)
 		if got, want := placed.FrontendInstruction(), "Hand over: "+TranscriptFrontendInstruction+" Then talk."; got != want {
 			t.Errorf("placed = %q, want %q", got, want)
 		}
 		appended := bound(t, NewBackendConnector(ConnectorConfig{
 			FrontendPairingInstruction: "Hand things over.",
-		}), false, nil)
+		}), frames.LLMServiceKindCascade, nil)
 		if got, want := appended.FrontendInstruction(), "Hand things over.\n\n"+TranscriptFrontendInstruction; got != want {
 			t.Errorf("appended = %q, want %q", got, want)
 		}
@@ -323,7 +324,7 @@ func TestAStrategyTakesItsThreeTextsAsArguments(t *testing.T) {
 			ToolDescription:     "Hand it over.",
 			RequestInstruction:  "Do it now.",
 		})
-		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), false, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{RequestStrategy: strategy}), frames.LLMServiceKindCascade, nil)
 		if !strings.Contains(c.FrontendInstruction(), "waiting. Say it plainly.") {
 			t.Error("the frontend instruction was not placed")
 		}
@@ -344,7 +345,7 @@ func TestAStrategyTakesItsThreeTextsAsArguments(t *testing.T) {
 func TestTheTranscriptRequestSkipsMessagesInAServicesOwnFormat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := &fakeSession{}
-		c := bound(t, nil, false, session)
+		c := bound(t, nil, frames.LLMServiceKindCascade, session)
 		convo := conversation(
 			user("weather in seattle?"),
 			frames.NewLLMSpecificMessage("google", map[string]any{"parts": []any{map[string]any{"text": "call"}}}),
@@ -369,7 +370,7 @@ func TestTheTranscriptRequestSkipsMessagesInAServicesOwnFormat(t *testing.T) {
 func TestTheTranscriptRequestSendsOnlyWhatTheBackendHasNotSeen(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := &fakeSession{}
-		c := bound(t, nil, false, session)
+		c := bound(t, nil, frames.LLMServiceKindCascade, session)
 		convo := conversation(user("weather in seattle?"))
 
 		p, _ := params(convo, "")
@@ -403,7 +404,7 @@ func TestTheTranscriptRequestSendsOnlyWhatTheBackendHasNotSeen(t *testing.T) {
 func TestADelegateCallWithNothingNewSendsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session := &fakeSession{}
-		c := bound(t, nil, false, session)
+		c := bound(t, nil, frames.LLMServiceKindCascade, session)
 		convo := conversation(user("weather in seattle?"))
 
 		p, _ := params(convo, "")
@@ -430,7 +431,7 @@ func TestTheExplicitRequestSendsTheModelsWords(t *testing.T) {
 		session := &fakeSession{}
 		c := bound(t, NewBackendConnector(ConnectorConfig{
 			RequestStrategy: NewExplicitBackendRequestStrategy(StrategyTexts{}),
-		}), false, session)
+		}), frames.LLMServiceKindCascade, session)
 
 		p, _ := params(nil, `{"request":"Weather in Seattle, Fahrenheit."}`)
 		if err := c.Delegate(t.Context(), p); err != nil {
@@ -450,7 +451,8 @@ func TestDelegateSettlesAtOnceWithWhatTheBackendWasDoing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for _, status := range []string{"idle", "working"} {
 			p, got := params(conversation(user("do it")), "")
-			if err := bound(t, nil, false, &fakeSession{status: status}).Delegate(t.Context(), p); err != nil {
+			c := bound(t, nil, frames.LLMServiceKindCascade, &fakeSession{status: status})
+			if err := c.Delegate(t.Context(), p); err != nil {
 				t.Fatal(err)
 			}
 			want := `{"backend":"` + status + `","status":"delegated"}`
@@ -465,7 +467,8 @@ func TestDelegateCanLeaveTheFrontendQuiet(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		quiet := false
 		p, got := params(conversation(user("do it")), "")
-		c := bound(t, NewBackendConnector(ConnectorConfig{RespondOnDelegate: &quiet}), false, &fakeSession{})
+		c := bound(t, NewBackendConnector(ConnectorConfig{RespondOnDelegate: &quiet}),
+			frames.LLMServiceKindCascade, &fakeSession{})
 		if err := c.Delegate(t.Context(), p); err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +480,7 @@ func TestDelegateCanLeaveTheFrontendQuiet(t *testing.T) {
 
 func TestDelegateFailsWhenTheBackendNeverAttaches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 50 * time.Millisecond}), false, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{Timeout: 50 * time.Millisecond}), frames.LLMServiceKindCascade, nil)
 		p, got := params(conversation(user("do it")), "")
 
 		if err := c.Delegate(t.Context(), p); !errors.Is(err, errNotAttached) {
@@ -567,7 +570,7 @@ type appendedMessage struct {
 
 func TestOutputsAreAppendedToTheFrontendAndRunItAsFlagged(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, nil)
+		c := bound(t, nil, frames.LLMServiceKindCascade, nil)
 		frontend := &recordingFrontend{}
 
 		c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "Let me check."})
@@ -591,7 +594,7 @@ func TestOutputsAreAppendedToTheFrontendAndRunItAsFlagged(t *testing.T) {
 
 func TestTheBackendsCallsAreReportedAndNothingElseHappensToThem(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, nil)
+		c := bound(t, nil, frames.LLMServiceKindCascade, nil)
 		frontend := &recordingFrontend{}
 
 		c.Deliver(t.Context(), frontend, llmworker.BackendToolCall{
@@ -627,7 +630,7 @@ func TestTheBackendsCallsAreReportedAndNothingElseHappensToThem(t *testing.T) {
 
 func TestABackendErrorIsSpokenAndIdleIsNot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		c := bound(t, nil, false, nil)
+		c := bound(t, nil, frames.LLMServiceKindCascade, nil)
 		frontend := &recordingFrontend{}
 
 		c.Deliver(t.Context(), frontend, llmworker.BackendIdle{})
@@ -648,7 +651,7 @@ func TestRenderOutputIsTheSeamForAnotherWording(t *testing.T) {
 			}
 			return frames.Message{Role: frames.RoleUser, Text: "[be] " + o.Text}, true
 		}
-		c := bound(t, NewBackendConnector(ConnectorConfig{RenderOutput: terse}), false, nil)
+		c := bound(t, NewBackendConnector(ConnectorConfig{RenderOutput: terse}), frames.LLMServiceKindCascade, nil)
 		frontend := &recordingFrontend{}
 
 		c.Deliver(t.Context(), frontend, llmworker.BackendOutput{Text: "thinking", IsThought: true})

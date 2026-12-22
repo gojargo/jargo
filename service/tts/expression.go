@@ -109,6 +109,7 @@ func (b *Base) speakExpression(
 	f := frames.NewAggregatedTextFrame(formatter.ShownText(segments, src.TextType), src.TextType)
 	f.RawText = text
 	f.SetInterruptible(frames.Interruptible(src))
+	f.LLMProviderItemID = src.LLMProviderItemID
 	f.Speaker = src.Speaker
 	trimmed, _ := b.trimText(f.Text)
 	b.speakText(ctx, f, trimmed, contextID, segments, true)

@@ -509,7 +509,7 @@ func TestAnEarlyDelegationIsSettledLikeTheModelsOwn(t *testing.T) {
 func TestPredictiveDelegationNeedsATextFrontend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		frontend := newTextFrontend()
-		frontend.realtime = true
+		frontend.kind = frames.LLMServiceKindRealtime
 		pd, err := NewPredictiveDelegation(PredictiveDelegationConfig{Classifier: newScriptedClassifier(0, false)})
 		if err != nil {
 			t.Fatal(err)
@@ -521,7 +521,8 @@ func TestPredictiveDelegationNeedsATextFrontend(t *testing.T) {
 			}),
 			PredictiveDelegation: pd,
 		})
-		if !errors.Is(err, ErrPredictiveDelegationNeedsTextFrontend) || !strings.Contains(err.Error(), "text frontend") {
+		if !errors.Is(err, ErrPredictiveDelegationNeedsTextFrontend) ||
+			!strings.Contains(err.Error(), "takes the user's turn as text") {
 			t.Errorf("err = %v", err)
 		}
 	})

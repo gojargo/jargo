@@ -139,7 +139,7 @@ func TestNoTurnFramesAreReported(t *testing.T) {
 	buf := captureLogs(t)
 	s := New(Config{APIKey: "k", SessionProperties: &SessionProperties{TurnDetection: NoTurnDetection()}})
 	f, _ := s.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame)
-	if f == nil || !f.IsRealtimeService || f.UserTurnStrategies != nil {
+	if f == nil || f.Kind != frames.LLMServiceKindRealtime || f.UserTurnStrategies != nil {
 		t.Errorf("metadata = %+v, want a realtime service with no strategies", f)
 	}
 	if buf.Len() == 0 {

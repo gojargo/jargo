@@ -22,6 +22,13 @@ type TextFrame struct {
 	// AppendToContext reports whether this text should be appended to the LLM
 	// context. Defaults to true.
 	AppendToContext bool
+	// LLMProviderItemID is the id of the item, in the LLM provider's
+	// conversation, that this text is from. An LLM service whose provider keeps
+	// the conversation as items with ids sets it on the user transcripts and the
+	// reply text it pushes. It is empty otherwise. A processor that builds new
+	// text frames from this text, as a TTS service does, carries it across. See
+	// llm.RealtimeContextSync for what it is for.
+	LLMProviderItemID string
 }
 
 // NewTextFrame builds a TextFrame with the default field values.

@@ -274,7 +274,7 @@ func (s *Service) ServiceMetadataFrame() frames.ServiceMetadata {
 	emitsTurnFrames := !s.manual
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(emitsTurnFrames)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	if emitsTurnFrames {
 		f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	}

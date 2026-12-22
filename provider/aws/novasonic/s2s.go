@@ -181,7 +181,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(false)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	return f
 }
 

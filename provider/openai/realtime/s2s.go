@@ -1384,7 +1384,7 @@ func (s *LLMService) LLMAdapter() llm.BuiltinToolHolder { return &s.adapter }
 // what the user said arrives late.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	// With its turn detection on, the session detects the turns and proposes
 	// each boundary; the strategies resolve a proposal into the turn frames and
 	// the interruption. With it off, the server reports no turns, so there is

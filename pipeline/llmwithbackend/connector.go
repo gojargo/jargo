@@ -38,10 +38,12 @@ type ConnectorContext struct {
 	// BackendName is the name of the backend worker, local or registered
 	// elsewhere.
 	BackendName string
-	// FrontendIsRealtime reports whether the frontend is a speech-to-speech
-	// service, whose context can lag the audio, which changes how a delegation
-	// words its request.
-	FrontendIsRealtime bool
+	// FrontendKind is the kind of LLM service the frontend is. A connector asks
+	// it what it needs to know. With a kind whose transcript of the user can
+	// arrive after the user's turn has ended
+	// (UserTranscriptCanArriveAfterTurnEnd), the frontend's context can lag the
+	// audio, which changes how a delegation words its request.
+	FrontendKind frames.LLMServiceKind
 }
 
 // backendSession is what the connector needs of the session with the backend.
@@ -63,11 +65,10 @@ type workBroadcaster interface {
 	BroadcastFrame(ctx context.Context, build func() frames.Frame) error
 }
 
-// ErrStrategyNeedsContext is reported when a speech-to-speech frontend is given
-// a request strategy that reads the frontend's context, which lags the audio
-// there.
+// ErrStrategyNeedsContext is reported when a frontend whose context can lag the
+// user's audio is given a request strategy that reads that context.
 var ErrStrategyNeedsContext = errors.New("the request strategy reads the frontend's context, " +
-	"which lags the audio on a speech-to-speech frontend")
+	"which can lag the user's audio on a frontend that hears the audio itself")
 
 // errNotAttached is reported by a delegation when the session with the backend
 // does not open in time.
@@ -125,9 +126,9 @@ const defaultTimeout = 30 * time.Second
 // A request strategy defines the delegate tool and composes the request. It may
 // be given, or left to the connector to pick by frontend kind once bound:
 // TranscriptBackendRequestStrategy for a text frontend,
-// ExplicitBackendRequestStrategy for a speech-to-speech one, whose context lags
-// the audio. A given strategy that reads the frontend's context is refused for a
-// speech-to-speech frontend.
+// ExplicitBackendRequestStrategy for one that hears the user's audio itself,
+// whose context can lag the audio. A given strategy that reads the frontend's
+// context is refused for such a frontend.
 //
 // The connector holds the session with the backend for the frontend's life, and
 // turns each output the backend sends into a message appended to the frontend's
@@ -195,18 +196,19 @@ func (c *BackendConnector) FrontendInstruction() string {
 }
 
 // Bind settles the strategy for the layers being joined and builds the tools.
-// It reports an error when the frontend is speech-to-speech and the strategy
-// reads the frontend's context, which lags the audio there.
+// It reports an error when the frontend's context can lag the user's audio and
+// the strategy reads that context.
 func (c *BackendConnector) Bind(bound ConnectorContext) error {
 	c.bound = &bound
+	mayLackLatestUserTurn := bound.FrontendKind.UserTranscriptCanArriveAfterTurnEnd()
 	if c.requestStrategy == nil {
-		if bound.FrontendIsRealtime {
+		if mayLackLatestUserTurn {
 			c.requestStrategy = NewExplicitBackendRequestStrategy(StrategyTexts{})
 		} else {
 			c.requestStrategy = NewTranscriptBackendRequestStrategy(StrategyTexts{})
 		}
 	}
-	if bound.FrontendIsRealtime && c.requestStrategy.RequiresContext() {
+	if mayLackLatestUserTurn && c.requestStrategy.RequiresContext() {
 		return fmt.Errorf("%w: %T; use a request strategy that does not read the context, such as "+
 			"ExplicitBackendRequestStrategy", ErrStrategyNeedsContext, c.requestStrategy)
 	}

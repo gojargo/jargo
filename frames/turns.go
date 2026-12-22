@@ -420,6 +420,10 @@ type LLMMessagesAppendFrame struct {
 	Messages []Message
 	// RunLLM reports whether the LLM should run on the updated context.
 	RunLLM bool
+	// RealtimePatch is the frame's change as a realtime LLM service handled it,
+	// which the assistant aggregator applies to the context. The service sets it
+	// as the frame passes through. Nil for a frame no realtime service handled.
+	RealtimePatch *LLMContextRealtimePatch
 }
 
 // NewLLMMessagesAppendFrame builds an LLMMessagesAppendFrame.

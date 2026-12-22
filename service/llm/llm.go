@@ -1074,7 +1074,7 @@ func (b *Base) ReportsTTFAT() bool {
 		if !ok {
 			return
 		}
-		if m, ok := d.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame); ok && m.IsRealtimeService {
+		if m, ok := d.ServiceMetadataFrame().(*frames.LLMServiceMetadataFrame); ok && m.Kind.AnswersInAudio() {
 			b.reportsTTFATVal = false
 		}
 	})

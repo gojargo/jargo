@@ -2138,7 +2138,7 @@ func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	// The API reports an interruption but no turn starting or ending.
 	s.WarnIfRealtimeServiceEmitsNoTurnFrames(false)
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	return f
 }
 

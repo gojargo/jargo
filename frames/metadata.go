@@ -64,13 +64,81 @@ func (f *ServiceMetadataFrame) Copy() ServiceMetadata {
 	return &c
 }
 
+// LLMServiceKind is the kind of an LLM service, which says how it takes part in
+// a conversation. The methods say what a kind implies, and code acts on those.
+type LLMServiceKind int
+
+const (
+	// LLMServiceKindCascade is a text LLM. It answers when the user aggregator
+	// pushes the [LLMContext] at the end of the user's turn, and reads the whole
+	// conversation from it. It is the zero value.
+	LLMServiceKindCascade LLMServiceKind = iota
+	// LLMServiceKindAudioInput hears the user's audio itself, in place of an STT
+	// service, and is otherwise a cascade LLM. Each time it runs, it reads the
+	// conversation so far from the [LLMContext] and adds the user's current turn
+	// as audio it buffered. It transcribes that turn in the same request that
+	// answers it, so the transcript reaches the context after the turn has ended.
+	// The context then holds every turn but the one being answered, which the
+	// service holds itself. It answers in text.
+	LLMServiceKindAudioInput
+	// LLMServiceKindRealtime is a speech-to-speech service. Its provider hears
+	// the user's audio, answers in audio, and keeps its own copy of the
+	// conversation, which starts from the [LLMContext].
+	LLMServiceKindRealtime
+)
+
+// String returns the kind's name.
+func (k LLMServiceKind) String() string {
+	switch k {
+	case LLMServiceKindCascade:
+		return "cascade"
+	case LLMServiceKindAudioInput:
+		return "audio_input"
+	case LLMServiceKindRealtime:
+		return "realtime"
+	}
+	return "unknown"
+}
+
+// AnswersUserTurnsOnItsOwn reports whether a service of this kind answers the
+// user's spoken turns on its own.
+//
+// Such a service hears the user's audio itself and starts its answer from it.
+// Other services answer a turn when the user aggregator pushes the [LLMContext]
+// at the turn's end.
+func (k LLMServiceKind) AnswersUserTurnsOnItsOwn() bool {
+	return k == LLMServiceKindAudioInput || k == LLMServiceKindRealtime
+}
+
+// UserTranscriptCanArriveAfterTurnEnd reports whether the user's transcript can
+// arrive after the user's turn has ended.
+//
+// The transcript then comes from the LLM service. This is a fact of its own,
+// apart from AnswersUserTurnsOnItsOwn: a service can answer from the audio and
+// have the transcript complete when the turn ends.
+func (k LLMServiceKind) UserTranscriptCanArriveAfterTurnEnd() bool {
+	return k == LLMServiceKindAudioInput || k == LLMServiceKindRealtime
+}
+
+// KeepsOwnConversationHistory reports whether the provider of a service of this
+// kind keeps its own copy of the conversation.
+//
+// Such a service starts its session from the [LLMContext] and the provider keeps
+// the conversation from there. Other services read the context each time they
+// run.
+func (k LLMServiceKind) KeepsOwnConversationHistory() bool { return k == LLMServiceKindRealtime }
+
+// AnswersInAudio reports whether a service of this kind answers in audio, where
+// other services answer in text.
+func (k LLMServiceKind) AnswersInAudio() bool { return k == LLMServiceKindRealtime }
+
 // LLMServiceMetadataFrame is the metadata an LLM service broadcasts. It reports
-// whether the service is a realtime (speech-to-speech) LLM.
+// which kind of LLM the service is. What a kind implies is in
+// [LLMServiceKind]'s methods.
 type LLMServiceMetadataFrame struct {
 	ServiceMetadataFrame
-	// IsRealtimeService reports whether the broadcasting LLM is a realtime
-	// (speech-to-speech) service.
-	IsRealtimeService bool
+	// Kind is the kind of the broadcasting service.
+	Kind LLMServiceKind
 }
 
 // NewLLMServiceMetadataFrame builds an LLMServiceMetadataFrame for the named service.

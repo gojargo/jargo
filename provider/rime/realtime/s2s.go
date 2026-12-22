@@ -239,7 +239,7 @@ func (s *LLMService) CanGenerateMetrics() bool { return true }
 // Prism proposes.
 func (s *LLMService) ServiceMetadataFrame() frames.ServiceMetadata {
 	f := frames.NewLLMServiceMetadataFrame(s.Name())
-	f.IsRealtimeService = true
+	f.Kind = frames.LLMServiceKindRealtime
 	f.UserTurnStrategies = turns.ExternalStrategies(turns.ExternalStrategiesConfig{})
 	return f
 }
