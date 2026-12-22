@@ -245,3 +245,59 @@ func TestCallsInFlightAreKeptInTheOrderTheyStarted(t *testing.T) {
 		}
 	})
 }
+
+// TestACallAnsweredWhileAnotherIsCanceledKeepsItsResult checks the calls an
+// interruption cancels are settled one at a time. Canceling the first waits for
+// its handler to clean up; the second reports its result meanwhile, so it is
+// over by the time its turn comes and is not canceled.
+func TestACallAnsweredWhileAnotherIsCanceledKeepsItsResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
+		// Two calls of one function, which an interruption cancels together.
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+			if p.ToolCallID == "call_1" {
+				err := tasks.Sleep(ctx, 10*time.Second)
+				_ = tasks.Sleep(context.WithoutCancel(ctx), 500*time.Millisecond)
+				return err
+			}
+			if err := tasks.Sleep(ctx, 300*time.Millisecond); err != nil {
+				return err
+			}
+			return p.Result(ctx, `{"answer":42}`, nil)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var canceled []string
+		svc.OnFunctionCallsCanceled(func(_ context.Context, calls []frames.FunctionCallFromLLM) {
+			for _, c := range calls {
+				canceled = append(canceled, c.ToolCallID)
+			}
+		})
+
+		ctx := context.Background()
+		if err := svc.Setup(ctx, processor.Setup{}); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = svc.Cleanup(ctx) }()
+
+		convo := frames.NewLLMContext("")
+		if err := svc.RunFunctionCalls(ctx, []frames.FunctionCallFromLLM{
+			{FunctionName: "get_weather", ToolCallID: "call_1", Arguments: json.RawMessage(`{}`), Context: convo},
+			{FunctionName: "get_weather", ToolCallID: "call_2", Arguments: json.RawMessage(`{}`), Context: convo},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if err := svc.ProcessFrame(ctx, frames.NewInterruptionFrame(), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+
+		if !slices.Equal(canceled, []string{"call_1"}) {
+			t.Errorf("canceled %q, want call_1 alone: call_2 reported its result meanwhile", canceled)
+		}
+		if running := svc.RunningFunctionCalls(); len(running) != 0 {
+			t.Errorf("%d calls still in flight, want none", len(running))
+		}
+	})
+}
