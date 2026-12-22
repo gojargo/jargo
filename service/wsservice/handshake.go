@@ -43,7 +43,8 @@ var ErrConnectDeferred = errors.New("wsservice: connection held back after faile
 
 // WebsocketConnect makes a handshake with dial, holding it back after failed
 // handshakes as the package describes. dial opens the connection and keeps it;
-// its error is the handshake's. report hears the failure that makes the
+// its error is the handshake's. A handshake given up on because ctx was
+// canceled did not fail, and is not counted. report hears the failure that makes the
 // service give up, as permanent; nil logs it instead.
 //
 // It fails with ErrConnectDeferred, without calling dial, while failed
@@ -54,7 +55,11 @@ func (b *Base) WebsocketConnect(ctx context.Context, report ReportError, dial fu
 	}
 	// The dial goes through no other gate: this handshake is counted here.
 	if err := dial(context.WithValue(ctx, gateKey{}, nil)); err != nil {
-		b.recordConnectFailure(ctx, err, report)
+		// Canceled by the caller, an interrupted turn say, which tells nothing
+		// about the server. A handshake that ran out of time did fail.
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			b.recordConnectFailure(ctx, err, report)
+		}
 		return err
 	}
 	b.mu.Lock()

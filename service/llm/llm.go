@@ -433,6 +433,9 @@ type functionCall struct {
 	// Such a call is over for the pipeline and is no longer canceled, even while
 	// its handler is still running.
 	resultDelivered bool
+	// canceling reports that the call is being canceled. Whoever cancels it drops
+	// it from the calls in flight, once every call it cancels is settled.
+	canceling bool
 	// timeoutTask bounds how long the call may take. It is nil when no bound
 	// applies.
 	timeoutTask *tasks.Task
@@ -1852,8 +1855,9 @@ func (b *Base) ServiceMetadataFrame() frames.ServiceMetadata {
 // process goroutine's context, so an interruption cancels the in-flight work.
 func (b *Base) run(ctx context.Context, convo *frames.LLMContext) error {
 	// The tools this service implements itself go out on every request, so they
-	// are the toolset when the conversation advertises none of its own.
-	if len(convo.Tools()) > 0 || b.hasBuiltinTools() {
+	// are the toolset when the conversation advertises none of its own. Custom
+	// tools count as tools, even with no standard tool beside them.
+	if !convo.ToolsSchema().Empty() || b.hasBuiltinTools() {
 		if tg, ok := b.gen.(ToolGenerator); ok {
 			return b.runWithTools(ctx, convo, tg)
 		}
@@ -2138,6 +2142,17 @@ func (b *Base) untrackFunctionCall(call *functionCall) {
 	b.callsMu.Unlock()
 }
 
+// functionCallTaskFinished drops a call whose task has ended from the calls in
+// flight, unless it is being canceled: its canceler drops it then.
+func (b *Base) functionCallTaskFinished(call *functionCall) {
+	b.callsMu.Lock()
+	canceling := call.canceling
+	b.callsMu.Unlock()
+	if !canceling {
+		b.untrackFunctionCall(call)
+	}
+}
+
 // launchFunctionCall creates the task that runs a tracked call. A call
 // canceled before this never runs its handler: the task is created under the
 // call's lifetime, which has ended.
@@ -2145,7 +2160,7 @@ func (b *Base) launchFunctionCall(call *functionCall) *tasks.Task {
 	task := b.CreateTask(call.ctx, "run_function_call", func(ctx context.Context) {
 		defer call.cancel()
 		if b.runInParallel {
-			defer b.untrackFunctionCall(call)
+			defer b.functionCallTaskFinished(call)
 		}
 		b.runFunctionCall(ctx, call)
 	})
@@ -2548,37 +2563,44 @@ func (b *Base) AcceptsIntermediateFunctionCallResults() bool { return true }
 func (b *Base) cancelFunctionCallTasks(
 	ctx context.Context, match func(*functionCall) bool, reason string, runLLM bool,
 ) []frames.FunctionCallFromLLM {
+	// A snapshot, since canceling a call waits for its handler, during which the
+	// other calls go on and may end.
 	b.callsMu.Lock()
+	inFlight := slices.Clone(b.calls)
+	b.callsMu.Unlock()
+
 	var canceled []*functionCall
-	b.calls = slices.DeleteFunc(b.calls, func(call *functionCall) bool {
+	var items []frames.FunctionCallFromLLM
+	for _, call := range inFlight {
+		b.callsMu.Lock()
 		// A call that reported its final result is over for the pipeline, though
 		// its handler may still be running (cleaning up, for instance).
 		if call.resultDelivered || !match(call) {
-			return false
+			b.callsMu.Unlock()
+			continue
 		}
 		// Settled before canceling, so a handler that catches its cancellation
 		// and reports a result while unwinding cannot reopen a call the pipeline
 		// has stopped tracking.
 		call.settled = true
-		canceled = append(canceled, call)
-		return true
-	})
-	b.callsMu.Unlock()
+		call.canceling = true
+		task := call.task
+		b.callsMu.Unlock()
 
-	items := make([]frames.FunctionCallFromLLM, 0, len(canceled))
-	for _, call := range canceled {
 		slog.DebugContext(ctx, "canceling function call", "service", b.Name(),
 			"function", call.name, "tool_call_id", call.toolCallID, "reason", reason)
 		call.cancel()
-		b.callsMu.Lock()
-		task := call.task
-		b.callsMu.Unlock()
 		if task != nil {
 			_ = b.CancelTask(ctx, task, processor.DefaultCancelTaskTimeout)
 		}
+		canceled = append(canceled, call)
 		b.broadcastFunctionCallCanceled(ctx, call, runLLM)
 		items = append(items, call.fromLLM())
 	}
+
+	b.callsMu.Lock()
+	b.calls = slices.DeleteFunc(b.calls, func(call *functionCall) bool { return slices.Contains(canceled, call) })
+	b.callsMu.Unlock()
 
 	b.notifyFunctionCalls(ctx, EventFunctionCallsCancelled, items)
 	return items

@@ -821,18 +821,21 @@ func TestFailedSendResetsTheConnection(t *testing.T) {
 		got = append(got, f)
 		return nil
 	})
-	if err == nil {
-		t.Fatal("RunTTS accepted a failed send")
+	if err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
 	// The context opened for the sentence is closed again.
-	if len(got) != 2 {
-		t.Fatalf("yielded %v, want the context's start and stop frames", got)
+	if len(got) != 3 {
+		t.Fatalf("yielded %v, want the context's start, the failure and the stop", got)
 	}
 	if started, ok := got[0].(*frames.TTSStartedFrame); !ok || started.ContextID != "c1" {
 		t.Errorf("yielded %v first, want the context's speech started", got[0])
 	}
-	if stopped, ok := got[1].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "c1" {
-		t.Errorf("yielded %v last, want the context's speech stopped", got[1])
+	if ef, ok := got[1].(*frames.ErrorFrame); !ok || ef.Err == nil {
+		t.Errorf("yielded %v, want the failure before the stop", got[1])
+	}
+	if stopped, ok := got[2].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "c1" {
+		t.Errorf("yielded %v last, want the context's speech stopped", got[2])
 	}
 	waitUntil(t, "the connection was not reset", func() bool { return server.connections() == 2 })
 	if !s.Connected() {

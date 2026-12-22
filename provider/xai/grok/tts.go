@@ -679,14 +679,14 @@ func (s *ttsSynthesizer) RunTTS(
 		s.Connect(ctx)
 	}
 	if err := s.send(ctx, map[string]any{keyType: ttsClientDelta, "delta": text}); err != nil {
-		if yield != nil {
-			stopped := frames.NewTTSStoppedFrame()
-			stopped.ContextID = contextID
-			_ = yield(stopped)
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
 		}
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		s.Disconnect(ctx)
 		s.Connect(ctx)
-		return fmt.Errorf("xai tts: unknown error occurred: %w", err)
+		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)
 	return nil

@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -741,16 +742,16 @@ func (s *v1Synthesizer) RunTTS(
 	if err == nil {
 		return nil
 	}
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
+	}
 	// The connection's state is unknown from here, so the sentence's speech is
 	// stopped and the connection is dropped and dialed again.
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
-	}
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return fmt.Errorf("rime v1 tts: %w", err)
+	return nil
 }
 
 // sendTurnText starts the context if this is its first text, then sends the

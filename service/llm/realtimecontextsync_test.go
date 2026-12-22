@@ -1428,3 +1428,32 @@ func TestContextSyncAnEmptyListIsNoChange(t *testing.T) {
 	r.update(msgs...)
 	r.wantSent()
 }
+
+// A transform that edits a provider's own message in place works on a copy of it
+// too: the conversation keeps the message until the patch replaces it.
+func TestContextSyncATransformEditsACopyOfANativeMessage(t *testing.T) {
+	type item struct{ Content []map[string]string }
+	native := func(text string) *item {
+		return &item{Content: []map[string]string{{"text": text}}}
+	}
+	r := newSyncRun(t, llm.RealtimeContextSyncConfig{}, 0,
+		userSays("Hi."), frames.NewLLMSpecificMessage("openai", native("My card is 1234.")))
+	r.seed()
+	f := r.transform(false, func(msgs []frames.Message) []frames.Message {
+		if m, ok := msgs[1].Native.(*item); ok {
+			m.Content[0]["text"] = "[removed]"
+		}
+		return msgs
+	})
+
+	if got := r.convo.Messages()[1].Native; !reflect.DeepEqual(got, native("My card is 1234.")) {
+		t.Errorf("the conversation holds %v before the patch, want the message unchanged", got)
+	}
+	if f.RealtimePatch == nil || len(f.RealtimePatch.Removals) != 1 || len(f.RealtimePatch.Insertions) != 1 {
+		t.Fatalf("patch = %+v, want the message replaced", f.RealtimePatch)
+	}
+	r.convo.ApplyRealtimePatch(f.RealtimePatch)
+	if got := r.convo.Messages()[1].Native; !reflect.DeepEqual(got, native("[removed]")) {
+		t.Errorf("the conversation holds %v after the patch, want the edited message", got)
+	}
+}

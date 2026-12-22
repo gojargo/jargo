@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -526,15 +527,15 @@ func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yie
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
-
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
 	}
+
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return fmt.Errorf("soniox tts: %w", err)
+	return nil
 }
 
 // ReceiveMessages handles the connection's messages until it ends, implementing

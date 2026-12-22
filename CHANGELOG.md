@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
+- Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
+- An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.
+- The end of a pipeline no longer waits forever on a TTS service whose playback task has failed.
+- A TTS service passes the end of a response, and an `EndFrame`, on before the provider closes the turn out, so neither waits for the provider.
+- A TTS service that reconnects ends the audio contexts of the lost connection right away. When a refused handshake asked for a wait, they stayed open through it. New optional `wsservice.ReconnectPreparer`.
+- An interruption arriving while a service connects or sends text to a TTS provider is no longer taken for a failed connection: it is not counted toward giving up, not reported as an error, and does not make the service drop the connection along with its other contexts. (A message cut off halfway through still closes the connection, which is then dialed again.)
+- A TTS failure is reported in its place in the speech, after the audio ahead of it, instead of at once. The WebSocket TTS services report text they could not send before they drop the connection.
+
 ## [1.10.0] - 2026-12-22
 
 ### Added

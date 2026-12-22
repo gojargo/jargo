@@ -409,6 +409,9 @@ type serialItem struct {
 type serialQueue struct {
 	mu    sync.Mutex
 	items []serialItem
+	// finished reports that the task taking the items has ended on its own, so
+	// nothing takes another until a new one starts.
+	finished bool
 	// ready is set while there may be an item to take.
 	ready tasks.Event
 }
@@ -444,11 +447,43 @@ func (q *serialQueue) reset() {
 	q.items = kept
 }
 
+// pushEnd queues the shutdown sentinel and returns the event that says it was
+// reached, or that it never will be: the task taking the items has ended, or
+// the queue was torn down.
+func (q *serialQueue) pushEnd() *tasks.Event {
+	reached := &tasks.Event{}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.finished {
+		reached.Set()
+		return reached
+	}
+	q.items = append(q.items, serialItem{end: true, reached: reached})
+	q.ready.Set()
+	return reached
+}
+
+// setFinished records whether the task taking the items has ended on its own.
+// One that has releases whoever is waiting for it to reach a sentinel.
+func (q *serialQueue) setFinished(finished bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.finished = finished
+	if finished {
+		q.dropEnds()
+	}
+}
+
 // releaseEnds drops the shutdown sentinels still queued and releases whoever is
 // waiting on them, for a queue torn down before they were reached.
 func (q *serialQueue) releaseEnds() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.dropEnds()
+}
+
+// dropEnds is releaseEnds for a caller holding the lock.
+func (q *serialQueue) dropEnds() {
 	q.items = slices.DeleteFunc(q.items, func(it serialItem) bool {
 		if it.end && it.reached != nil {
 			it.reached.Set()
@@ -502,6 +537,9 @@ func (b *Base) createAudioContextTask(ctx context.Context) {
 	defer b.audioCtxMu.Unlock()
 	if b.audioContextTask != nil {
 		return
+	}
+	if b.serial != nil {
+		b.serial.setFinished(false)
 	}
 	b.audioContextTask = b.CreateTask(context.WithoutCancel(ctx), "audio_context", b.audioContextTaskHandler)
 }
@@ -726,15 +764,15 @@ func (b *Base) traceSettings() map[string]any {
 // overtake the speech it was queued behind. An interruption arriving meanwhile
 // drops what is interruptible and may restart the loop; the sentinel survives
 // it, so the wait goes on until the loop running then has reached it too, behind
-// the uninterruptible speech still to play.
+// the uninterruptible speech still to play. A loop that ended on its own, for
+// audio it could not play say, has nothing left to wait for.
 func (b *Base) drainAudioContexts() {
 	b.audioCtxMu.Lock()
 	if b.serial == nil || b.audioTornDown {
 		b.audioCtxMu.Unlock()
 		return
 	}
-	reached := &tasks.Event{}
-	b.serial.push(serialItem{end: true, reached: reached})
+	reached := b.serial.pushEnd()
 	b.audioCtxMu.Unlock()
 	reached.Wait(context.Background(), tasks.Current())
 }
@@ -1294,6 +1332,14 @@ func (b *Base) audioContextTaskHandler(ctx context.Context) {
 	if serial == nil {
 		return
 	}
+	defer func() {
+		// Canceled, the task was stopped by an interruption, which starts
+		// another on the same queue, or by the teardown. Otherwise it reached the
+		// sentinel or failed, a panic included, and plays nothing more.
+		if ctx.Err() == nil {
+			serial.setFinished(true)
+		}
+	}()
 	for {
 		it, ok := serial.get(ctx, t)
 		if !ok {

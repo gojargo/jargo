@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/tts"
@@ -526,15 +527,15 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
-
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
 	}
+
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return fmt.Errorf("resembleai tts: %w", err)
+	return nil
 }
 
 // buildMsg is the request for text, numbered with the next request id. The

@@ -309,7 +309,8 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	header.Set("Authorization", "Bearer "+s.cfg.APIKey)
 	conn, err := s.ws.Dial(ctx, endpoint, header, wsutil.DefaultReadLimit)
 	if err != nil {
-		if s.host != nil {
+		// Canceled by an interruption, the attempt did not fail.
+		if s.host != nil && ctx.Err() == nil {
 			s.host.PushError(ctx, fmt.Sprintf("Error connecting to Together AI TTS: %v", err), err)
 		}
 		return nil
@@ -553,7 +554,7 @@ func (s *synthesizer) wsSend(ctx context.Context, msg map[string]any) {
 		return
 	}
 	err := s.send(ctx, msg)
-	if err == nil || errors.Is(err, errTTSNotConnected) {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errTTSNotConnected) {
 		return
 	}
 	gone := s.ws.Websocket() == nil

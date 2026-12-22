@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/service"
 	"github.com/gojargo/jargo/service/settings"
@@ -634,14 +635,14 @@ func (s *ttsConn) RunTTS(ctx context.Context, text, contextID string, yield func
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
 	}
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return fmt.Errorf("gradium tts: unknown error occurred: %w", err)
+	return nil
 }
 
 // sendText opens the context's request if it is new on this connection, and

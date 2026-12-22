@@ -28,6 +28,7 @@ import (
 	"strings"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/deepcopy"
 )
 
 // Errors reported when a settings value does not fit where it is being put.
@@ -520,122 +521,45 @@ func Copy(v any) (any, error) {
 		return nil, err
 	}
 	c := reflect.New(sv.Type())
-	c.Elem().Set((&copier{seen: map[copied]reflect.Value{}}).copy(sv))
+	c.Elem().Set(deepcopy.New(copyOwnWay).Copy(sv))
 	return c.Interface(), nil
 }
 
 // deepCopier is a value that copies itself deeply. Every Opt is one, since the
 // value it holds is out of the reach of reflection.
 type deepCopier interface {
-	copyDeep(c *copier) any
+	copyDeep(c *deepcopy.Copier) any
 }
 
 // copyDeep is o with a deep copy of its value.
-func (o Opt[T]) copyDeep(c *copier) any {
+func (o Opt[T]) copyDeep(c *deepcopy.Copier) any {
 	if o.value == nil {
 		return o
 	}
 	held := reflect.New(reflect.TypeFor[T]())
-	held.Elem().Set(c.copy(reflect.ValueOf(o.value).Elem()))
+	held.Elem().Set(c.Copy(reflect.ValueOf(o.value).Elem()))
 	value, _ := reflect.TypeAssert[*T](held)
 	return Opt[T]{given: o.given, value: value}
-}
-
-// copied identifies a pointer, map or slice already copied.
-type copied struct {
-	ptr uintptr
-	typ reflect.Type
-}
-
-// copier makes deep copies. Each pointer, map and slice is copied once, so
-// values that share one share its copy, and a cycle ends.
-type copier struct {
-	seen map[copied]reflect.Value
 }
 
 //nolint:gochecknoglobals // the reflected type, resolved once
 var extensionsType = reflect.TypeFor[Extensions]()
 
-// copy returns a deep copy of v, of v's type. Functions and channels are
-// shared, and so are the unexported fields of a struct, which are copied as
-// the struct is.
-func (c *copier) copy(v reflect.Value) reflect.Value {
+// copyOwnWay copies the values of a settings struct that are not copied as any
+// other: an Opt copies itself, and the entries of the extensions setting are
+// held, not copied.
+func copyOwnWay(c *deepcopy.Copier, v reflect.Value) (reflect.Value, bool) {
 	if v.CanInterface() && v.Kind() != reflect.Interface {
 		if dc, ok := reflect.TypeAssert[deepCopier](v); ok {
-			return reflect.ValueOf(dc.copyDeep(c))
+			return reflect.ValueOf(dc.copyDeep(c)), true
 		}
 	}
-	switch v.Kind() {
-	case reflect.Pointer, reflect.Map:
-		return c.copyShared(v)
-	case reflect.Interface:
-		if v.IsNil() {
-			return v
-		}
-		out := reflect.New(v.Type()).Elem()
-		out.Set(c.copy(v.Elem()))
-		return out
-	case reflect.Slice:
-		return c.copySlice(v)
-	case reflect.Array:
-		out := reflect.New(v.Type()).Elem()
-		for i := range v.Len() {
-			out.Index(i).Set(c.copy(v.Index(i)))
-		}
-		return out
-	case reflect.Struct:
-		out := reflect.New(v.Type()).Elem()
-		out.Set(v)
-		for i := range v.NumField() {
-			if field := out.Field(i); field.CanSet() {
-				field.Set(c.copy(v.Field(i)))
-			}
-		}
-		return out
-	default:
-		return v
-	}
-}
-
-// copyShared copies a pointer or a map once, so everything that shares it
-// shares the copy.
-func (c *copier) copyShared(v reflect.Value) reflect.Value {
-	if v.IsNil() {
-		return v
-	}
-	key := copied{v.Pointer(), v.Type()}
-	if done, ok := c.seen[key]; ok {
-		return done
-	}
-	if v.Kind() == reflect.Pointer {
-		out := reflect.New(v.Type().Elem())
-		c.seen[key] = out
-		out.Elem().Set(c.copy(v.Elem()))
-		return out
-	}
-	out := reflect.MakeMapWithSize(v.Type(), v.Len())
-	c.seen[key] = out
-	for it := v.MapRange(); it.Next(); {
-		out.SetMapIndex(c.copy(it.Key()), c.copy(it.Value()))
-	}
-	return out
-}
-
-// copySlice copies a slice and its elements, except the entries of the
-// extensions setting, which are held, not copied.
-func (c *copier) copySlice(v reflect.Value) reflect.Value {
-	if v.IsNil() {
-		return v
-	}
-	out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-	if v.Type() == extensionsType {
+	if v.Type() == extensionsType && !v.IsNil() {
+		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		reflect.Copy(out, v)
-		return out
+		return out, true
 	}
-	for i := range v.Len() {
-		out.Index(i).Set(c.copy(v.Index(i)))
-	}
-	return out
+	return reflect.Value{}, false
 }
 
 // NewDelta builds an empty delta of the same type as store, for an update that

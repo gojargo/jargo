@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/deepcopy"
 	"github.com/gojargo/jargo/processor"
 )
 
@@ -514,7 +515,10 @@ func (s *RealtimeContextSync) handleMessagesTransform(ctx context.Context, f *fr
 		return
 	}
 	messages := s.currentMessages(convo)
-	transformed := f.Transform(convo.WithMessagePointers(messages).Messages())
+	// The transform gets a deep copy, the native messages included: a message it
+	// edited in place would otherwise change in the conversation, with no
+	// difference left for the patch to carry.
+	transformed := f.Transform(deepcopy.Of(convo.WithMessagePointers(messages).Messages()))
 	patch := frames.NewLLMContextRealtimePatchFromDiff(messages, frames.CopyMessages(transformed))
 	f.RealtimePatch = s.attachPatch(f, patch)
 	if s.editConversation(ctx, f, patch, messages, f.RunLLM) {

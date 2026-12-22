@@ -917,14 +917,17 @@ func TestTTSFailedSendResetsTheConnection(t *testing.T) {
 		got = append(got, f)
 		return nil
 	})
-	if err == nil {
-		t.Fatal("RunTTS accepted a failed send")
+	if err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("yielded %v, want one stop frame", got)
+	if len(got) != 2 {
+		t.Fatalf("yielded %v, want the failure and one stop frame", got)
 	}
-	if stopped, ok := got[0].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "s1" {
-		t.Errorf("yielded %v, want the context's speech stopped", got[0])
+	if ef, ok := got[0].(*frames.ErrorFrame); !ok || ef.Err == nil {
+		t.Errorf("yielded %v, want the failure before the stop", got[0])
+	}
+	if stopped, ok := got[1].(*frames.TTSStoppedFrame); !ok || stopped.ContextID != "s1" {
+		t.Errorf("yielded %v, want the context's speech stopped", got[1])
 	}
 	waitFor(t, "the connection was not reset", func() bool { return server.connections() == 2 })
 	if !s.Connected() {
@@ -945,11 +948,11 @@ func TestTTSConnectFailureFailsTheSentence(t *testing.T) {
 		got = append(got, f)
 		return nil
 	})
-	if err == nil {
-		t.Fatal("RunTTS succeeded with no connection")
+	if err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
-	if len(got) != 1 {
-		t.Fatalf("yielded %v, want the context's speech stopped", got)
+	if len(got) != 2 {
+		t.Fatalf("yielded %v, want the failure and the context's speech stopped", got)
 	}
 }
 

@@ -117,3 +117,19 @@ func Chunks(r io.Reader, size int) iter.Seq2[[]byte, error] {
 		}
 	}
 }
+
+// Failed yields what ends the speech of text that could not be sent: msg as the
+// error, carrying err, then the stop frame of its context. Both take their place
+// in the context, behind the speech already queued on it. Call it before
+// dropping the connection, which ends the context.
+func Failed(yield func(f frames.Frame) error, contextID, msg string, err error) {
+	if yield == nil {
+		return
+	}
+	ef := frames.NewErrorFrame(msg)
+	ef.Err = err
+	_ = yield(ef)
+	stopped := frames.NewTTSStoppedFrame()
+	stopped.ContextID = contextID
+	_ = yield(stopped)
+}

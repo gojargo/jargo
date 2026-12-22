@@ -294,3 +294,101 @@ func TestTheGateAContextCarriesHoldsBackADial(t *testing.T) {
 		t.Errorf("failures = %d, want 3: one per handshake", e.base.handshakeFailures)
 	}
 }
+
+// Only the seconds form of Retry-After is read: a first failure naming a date is
+// retried at once, as any first failure is.
+func TestARetryAfterDateIsIgnored(t *testing.T) {
+	e := newGateEnv(t, 1, func() error { return refusedWith("Wed, 21 Oct 2026 07:28:00 GMT") })
+	if err := e.tryConnect(t); !isRefusal(err) {
+		t.Fatalf("first handshake = %v, want the refusal", err)
+	}
+	if wait := e.base.handshakeWait(); wait != 0 {
+		t.Errorf("wait = %v, want none", wait)
+	}
+	if err := e.tryConnect(t); err != nil {
+		t.Fatalf("second handshake = %v, want it made at once", err)
+	}
+	if len(e.hs.times) != 2 {
+		t.Errorf("%d handshakes, want 2", len(e.hs.times))
+	}
+}
+
+// The receive loop's failed reconnects and the first connect's add up to giving
+// up, and the reconnects stop there.
+func TestReceiveLoopReconnectsCountTowardTheLimit(t *testing.T) {
+	e := newGateEnv(t, 100, nil)
+	e.base.sleep = func(_ context.Context, d time.Duration) { e.clk.advance(d) }
+	e.base.handler = &handler{connect: func(int) error { return e.tryConnect(t) }, usable: e.rec.Usable}
+	_ = e.tryConnect(t)
+
+	if e.base.TryReconnect(t.Context(), e.rec.report) {
+		t.Fatal("reconnected against a server refusing every handshake")
+	}
+
+	if len(e.hs.times) != ConnectMaxFailures {
+		t.Errorf("%d handshakes, want %d", len(e.hs.times), ConnectMaxFailures)
+	}
+	want := []string{
+		"reconnection attempt 1 failed", "reconnection attempt 2 failed",
+		"failed to connect 4 times in a row", "reconnection attempt 3 failed",
+	}
+	got := e.rec.all()
+	if len(got) != len(want) {
+		t.Fatalf("reported %q, want %q", got, want)
+	}
+	for i, prefix := range want {
+		if !strings.HasPrefix(got[i], prefix) {
+			t.Errorf("report %d = %q, want %q", i, got[i], prefix)
+		}
+	}
+	if e.rec.Usable() {
+		t.Error("the service is still usable after giving up")
+	}
+}
+
+// A sleep may end just before its deadline: the reconnect connects all the same.
+func TestAReceiveLoopReconnectThatWakesEarlyIsNotHeldBack(t *testing.T) {
+	e := newGateEnv(t, 1, func() error { return refusedWith("10") })
+	_ = e.tryConnect(t)
+	e.base.sleep = func(_ context.Context, d time.Duration) { e.clk.advance(d - time.Millisecond) }
+	e.base.handler = &handler{connect: func(int) error { return e.tryConnect(t) }}
+
+	if !e.base.TryReconnect(t.Context(), e.rec.report) {
+		t.Fatalf("the reconnect failed: %q", e.rec.all())
+	}
+	if len(e.hs.times) != 2 {
+		t.Fatalf("%d handshakes, want 2", len(e.hs.times))
+	}
+	if waited := e.hs.times[1].Sub(e.hs.times[0]); waited != 10*time.Second-time.Millisecond {
+		t.Errorf("the reconnect came after %v, want it as the sleep ended", waited)
+	}
+}
+
+// A handshake given up on because its caller was canceled did not fail, however
+// many there are in a row; one that ran out of time did.
+func TestACanceledHandshakeIsNotCounted(t *testing.T) {
+	e := newGateEnv(t, 0, nil)
+	for range ConnectMaxFailures + 1 {
+		ctx, cancel := context.WithCancel(t.Context())
+		err := e.base.WebsocketConnect(ctx, e.rec.report, func(ctx context.Context) error {
+			cancel()
+			return ctx.Err()
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled handshake = %v, want the cancellation", err)
+		}
+	}
+	if e.base.ConnectHeldBack() || !e.rec.Usable() || len(e.rec.all()) != 0 {
+		t.Errorf("held back = %v, usable = %v, reported %q; want the cancellations to leave no trace",
+			e.base.ConnectHeldBack(), e.rec.Usable(), e.rec.all())
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	_ = e.base.WebsocketConnect(ctx, e.rec.report, func(ctx context.Context) error { return ctx.Err() })
+	e.base.mu.Lock()
+	defer e.base.mu.Unlock()
+	if e.base.handshakeFailures != 1 {
+		t.Errorf("failures = %d after a handshake that timed out, want 1", e.base.handshakeFailures)
+	}
+}

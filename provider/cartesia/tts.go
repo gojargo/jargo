@@ -17,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
@@ -439,19 +440,19 @@ func (s *synthesizer) RunTTS(
 		tts.StartUsageMetrics(ctx, text)
 		return nil
 	}
+	if ctx.Err() != nil {
+		// Interrupted, which says nothing about the connection.
+		return err
+	}
 
 	// There was no connection to send on, or the server's view of it is unknown
 	// from here, so the sentence's speech is stopped and the connection is
 	// dropped and dialed again. Dropping it ends its contexts, so the turn's
 	// later sentences go out on the new connection under a new id.
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
-	}
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return err
+	return nil
 }
 
 // FlushAudio closes the turn's context, telling Cartesia the text is complete so

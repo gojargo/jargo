@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net"
 	"net/http"
@@ -192,6 +193,8 @@ func (h *ttsHost) AppendToAudioContext(_ string, f frames.Frame) {
 		h.frames = append(h.frames, "audio")
 	case *frames.TTSStoppedFrame:
 		h.frames = append(h.frames, "stopped")
+	case *frames.ErrorFrame:
+		h.frames = append(h.frames, "error")
 	}
 }
 
@@ -671,8 +674,18 @@ func TestRunTTSDialError(t *testing.T) {
 
 	s := newSynthesizer(ttsConfig("ws" + strings.TrimPrefix(srv.URL, "http")))
 	s.SetAudioContextHost(&ttsHost{})
-	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err == nil {
-		t.Fatal("RunTTS on a refused session = nil, want an error")
+	var yielded []frames.Frame
+	if err := s.RunTTS(t.Context(), "hi", "c1", func(f frames.Frame) error {
+		yielded = append(yielded, f)
+		return nil
+	}); err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
+	}
+	if len(yielded) != 2 {
+		t.Fatalf("yielded %v, want the failure and the speech stopped", yielded)
+	}
+	if ef, ok := yielded[0].(*frames.ErrorFrame); !ok || ef.Err == nil {
+		t.Errorf("yielded %v first, want the failure", yielded[0])
 	}
 }
 
@@ -695,14 +708,14 @@ func TestRunTTSFailedSendReconnects(t *testing.T) {
 		host.AppendToAudioContext("c1", f)
 		return nil
 	}
-	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err == nil {
-		t.Fatal("RunTTS on a dead connection = nil, want the send error")
+	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
 	host.mu.Lock()
 	order := slices.Clone(host.frames)
 	host.mu.Unlock()
-	if !slices.Equal(order, []string{"stopped"}) {
-		t.Errorf("context frames = %v, want the speech stopped", order)
+	if !slices.Equal(order, []string{"error", "stopped"}) {
+		t.Errorf("context frames = %v, want the failure, then the speech stopped", order)
 	}
 	if !s.Connected() || !s.ws.ReceiveTaskRunning() {
 		t.Error("the connection was not dialed again after the failed send")
@@ -1205,5 +1218,49 @@ func TestTTSSpellTagAggregatorKeepsTheSettingsLanguage(t *testing.T) {
 	b, _ := newTTS(Config{APIKey: "k", VoiceID: testVoiceID, Language: language.French})
 	if got := b.TextAggregationLanguage(); got != "fr" {
 		t.Errorf("sentence language = %q, want fr", got)
+	}
+}
+
+// interruptedConnection is a connection whose writes are cut off by an
+// interruption.
+type interruptedConnection struct {
+	deadConnection
+	interrupt context.CancelFunc
+}
+
+func (c interruptedConnection) Write(ctx context.Context, _ websocket.MessageType, _ []byte) error {
+	c.interrupt()
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestRunTTSInterruptedSendKeepsTheConnection checks an interruption arriving
+// while a sentence is sent is not taken for a dead connection: nothing is
+// reported, and the connection is neither dropped nor dialed again.
+func TestRunTTSInterruptedSendKeepsTheConnection(t *testing.T) {
+	t.Parallel()
+	endpoint, seen := ttsServer(t, []map[string]any{{"type": "done"}})
+	s := newSynthesizer(ttsConfig(endpoint))
+	host := &ttsHost{}
+	s.SetAudioContextHost(host)
+	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.ws.SetWebsocket(interruptedConnection{interrupt: cancel})
+
+	yielded := 0
+	err := s.RunTTS(ctx, "hi", "c1", func(frames.Frame) error { yielded++; return nil })
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("RunTTS = %v, want the cancellation", err)
+	}
+	if _, kept := s.ws.Websocket().(interruptedConnection); !kept {
+		t.Error("the connection was replaced")
+	}
+	if dials, _ := seen.connections(); dials != 0 {
+		t.Errorf("dialed %d times, want none", dials)
+	}
+	if errs := host.pushedErrors(); yielded != 0 || len(errs) != 0 {
+		t.Errorf("yielded %d frames and reported %d errors, want none", yielded, len(errs))
 	}
 }

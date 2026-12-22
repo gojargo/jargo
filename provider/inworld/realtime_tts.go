@@ -19,6 +19,7 @@ import (
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/expressive"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -759,12 +760,12 @@ func (s *realtimeSynthesizer) RunTTS(
 	}
 
 	if err := s.sendTurnText(ctx, text, contextID, yield); err != nil {
-		if yield != nil {
-			stopped := frames.NewTTSStoppedFrame()
-			stopped.ContextID = contextID
-			_ = yield(stopped)
+		if ctx.Err() != nil {
+			// Interrupted, which says nothing about the connection.
+			return err
 		}
-		return fmt.Errorf("inworld tts: %w", err)
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
+		return nil
 	}
 	return nil
 }
