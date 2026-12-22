@@ -79,7 +79,9 @@ func heldInstruction(t *testing.T, svc *llm.Base) string {
 	if !ok {
 		t.Fatalf("settings are a %T, want *settings.LLM", svc.CurrentSettings())
 	}
-	return held.SystemInstruction.Or("")
+	var instruction string
+	svc.ReadSettings(func() { instruction = held.SystemInstruction.Or("") })
+	return instruction
 }
 
 func TestSetSystemInstructionReplacesThePromptAndKeepsAppendedText(t *testing.T) {
