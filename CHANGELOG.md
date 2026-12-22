@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.
 - The end of a pipeline no longer waits forever on a TTS service whose playback task has failed.
+- A TTS service passes the end of a response, and an `EndFrame`, on before the provider closes the turn out, so neither waits for the provider.
 
 ## [1.10.0] - 2026-12-22
 

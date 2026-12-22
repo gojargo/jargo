@@ -1183,13 +1183,17 @@ func (b *Base) handleTurnEnd(ctx context.Context, f frames.Frame, dir processor.
 	// The turn's context is done, so the whitespace opening the next one is its
 	// own to drop again.
 	b.setSentNonWhitespace(false)
-	b.onTurnContextCompleted(ctx)
+	var err error
 	if isEnd {
-		return b.PushFrame(ctx, f, dir)
+		err = b.PushFrame(ctx, f, dir)
+	} else {
+		// Queued behind the audio contexts, so the end follows the response's
+		// audio and text. It goes out whether or not the response produced any
+		// speech.
+		err = b.queueSerial(ctx, f, dir)
 	}
-	// Queued behind the audio contexts, so the end follows the response's audio
-	// and text. It goes out whether or not the response produced any speech.
-	return b.queueSerial(ctx, f, dir)
+	b.onTurnContextCompleted(ctx)
+	return err
 }
 
 // queueSerial routes a downstream frame through the serialization queue so it is
