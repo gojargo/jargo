@@ -1112,13 +1112,21 @@ func (u *UserAggregator) handleContextUpdate(
 	case *frames.LLMMessagesUpdateFrame:
 		// Wholesale replacement of the conversation (restoring a saved session,
 		// resetting the conversation).
+		pendingBefore := pendingToolCallIDs(u.context)
 		u.context.SetMessages(fr.Messages)
+		if err := cancelFunctionCallsRemoved(ctx, u, u.context, pendingBefore, processor.Downstream); err != nil {
+			return err
+		}
 		runLLM = fr.RunLLM
 
 	case *frames.LLMMessagesTransformFrame:
 		// Rewriting the conversation from what it currently is, which is what a
 		// wholesale replacement cannot express.
+		pendingBefore := pendingToolCallIDs(u.context)
 		u.context.TransformMessages(fr.Transform)
+		if err := cancelFunctionCallsRemoved(ctx, u, u.context, pendingBefore, processor.Downstream); err != nil {
+			return err
+		}
 		runLLM = fr.RunLLM
 
 	case *frames.LLMSetToolsFrame:
@@ -1138,6 +1146,52 @@ func (u *UserAggregator) handleContextUpdate(
 		return u.PushFrame(ctx, frames.NewLLMContextFrame(u.context), processor.Downstream)
 	}
 	return nil
+}
+
+// pendingToolCallIDs is the function calls whose tool message in the
+// conversation still awaits their result.
+func pendingToolCallIDs(convo *frames.LLMContext) map[string]struct{} {
+	pending := make(map[string]struct{})
+	for _, m := range convo.Messages() {
+		if m.IsLLMSpecific() {
+			continue
+		}
+		for _, r := range m.ToolResults {
+			if frames.IsPendingToolResult(r) {
+				pending[r.ID] = struct{}{}
+			}
+		}
+	}
+	return pending
+}
+
+// cancelFunctionCallsRemoved cancels the calls in progress whose tool message a
+// context edit removed. p is the aggregator that made the edit, pendingBefore
+// the pendingToolCallIDs before it, and dir the direction the LLM service is in.
+//
+// Replacing the conversation leaves such a call's result nowhere to go: the LLM
+// would get the result of a call it never made, about a conversation the
+// application chose to drop. A call whose messages the edit keeps runs on.
+func cancelFunctionCallsRemoved(
+	ctx context.Context, p processor.Processor, convo *frames.LLMContext,
+	pendingBefore map[string]struct{}, dir processor.Direction,
+) error {
+	pending := pendingToolCallIDs(convo)
+	var removed []string
+	for id := range pendingBefore {
+		if _, kept := pending[id]; !kept {
+			removed = append(removed, id)
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	slices.Sort(removed)
+	slog.DebugContext(ctx, "context edit removed function calls in progress",
+		"processor", p.Name(), "tool_call_ids", removed)
+	cancel := frames.NewLLMCancelFunctionCallsFrame(removed)
+	cancel.Reason = "context replaced"
+	return p.PushFrame(ctx, cancel, dir)
 }
 
 // realtimeHandleMessagesAppend passes appended messages on, so the realtime
@@ -2017,14 +2071,19 @@ func (a *AssistantAggregator) handleMessagesAppend(ctx context.Context, fr *fram
 	for _, m := range fr.Messages {
 		a.context.AddMessage(m)
 	}
-	return a.settleRunRequest(ctx, fr.RunLLM)
+	return a.pushContextWhenItsTurn(ctx, fr.RunLLM)
 }
 
-// settleRunRequest records a request to run inference from a tool result or an
-// appended message, and makes the push if one is owed and the user does not
-// hold the floor. A push owed while the user speaks waits: the run their turn
-// brings settles it, or else the next result or append to arrive makes it.
-func (a *AssistantAggregator) settleRunRequest(ctx context.Context, runLLM bool) error {
+// pushContextWhenItsTurn pushes the context for a tool result or a context edit
+// once the bot and the user are done talking.
+//
+// An edit that asks to run is treated as a tool result that asks to run is: held
+// while the bot speaks, owed while the user speaks, and bundled with the edits
+// and results queued behind it. Run at once, a message appended mid-sentence
+// runs the model on a conversation that lacks the answer in progress, and the
+// model answers it again. A push owed while the user speaks waits: the run their
+// turn brings settles it, or else the next result or edit to arrive makes it.
+func (a *AssistantAggregator) pushContextWhenItsTurn(ctx context.Context, runLLM bool) error {
 	a.mu.Lock()
 	if runLLM {
 		a.contextPushOwed = true
@@ -2040,11 +2099,12 @@ func (a *AssistantAggregator) settleRunRequest(ctx context.Context, runLLM bool)
 // handleMessagesUpdate replaces the conversation from this side of the pipeline,
 // and runs the model on it when asked.
 func (a *AssistantAggregator) handleMessagesUpdate(ctx context.Context, fr *frames.LLMMessagesUpdateFrame) error {
+	pendingBefore := pendingToolCallIDs(a.context)
 	a.context.SetMessages(fr.Messages)
-	if !fr.RunLLM {
-		return nil
+	if err := cancelFunctionCallsRemoved(ctx, a, a.context, pendingBefore, processor.Upstream); err != nil {
+		return err
 	}
-	return a.pushContextFrame(ctx, processor.Upstream)
+	return a.pushContextWhenItsTurn(ctx, fr.RunLLM)
 }
 
 // handleMessagesTransform rewrites the conversation from this side of the
@@ -2052,11 +2112,35 @@ func (a *AssistantAggregator) handleMessagesUpdate(ctx context.Context, fr *fram
 func (a *AssistantAggregator) handleMessagesTransform(
 	ctx context.Context, fr *frames.LLMMessagesTransformFrame,
 ) error {
-	a.context.TransformMessages(fr.Transform)
-	if !fr.RunLLM {
-		return nil
+	pendingBefore := pendingToolCallIDs(a.context)
+	a.transformMessages(ctx, fr.Transform)
+	if err := cancelFunctionCallsRemoved(ctx, a, a.context, pendingBefore, processor.Upstream); err != nil {
+		return err
 	}
-	return a.pushContextFrame(ctx, processor.Upstream)
+	return a.pushContextWhenItsTurn(ctx, fr.RunLLM)
+}
+
+// transformMessages applies the application's function to the conversation.
+//
+// A function that panics changes nothing and asks for nothing. An LLM run that
+// an earlier frame asked for may have waited for this transform to be recorded
+// first, as an append asking to run queued just ahead of it does. That run still
+// has to go out before the panic goes on to be reported.
+func (a *AssistantAggregator) transformMessages(
+	ctx context.Context, transform func([]frames.Message) []frames.Message,
+) {
+	transformed := false
+	defer func() {
+		if transformed {
+			return
+		}
+		if err := a.pushContextWhenItsTurn(ctx, false); err != nil {
+			slog.ErrorContext(ctx, "could not push the context a failed transform held",
+				"processor", a.Name(), "err", err)
+		}
+	}()
+	a.context.TransformMessages(transform)
+	transformed = true
 }
 
 // handleText folds one piece of the turn's text into the aggregation. original
@@ -2132,7 +2216,11 @@ func (a *AssistantAggregator) handleFunctionCallsStarted(fr *frames.FunctionCall
 // hasPendingSiblings reports whether another call of groupID than toolCallID is
 // still running or not yet in progress. toolCallID is the call settling now,
 // which an intermediate result leaves in the map.
+//
+// A call whose tool message a context edit removed does not count: it settles
+// without running inference, so nothing should wait for it.
 func (a *AssistantAggregator) hasPendingSiblings(groupID, toolCallID string) bool {
+	pending := pendingToolCallIDs(a.context)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, started := range a.inProgress {
@@ -2141,6 +2229,9 @@ func (a *AssistantAggregator) hasPendingSiblings(groupID, toolCallID string) boo
 		}
 		sibling := a.announcedGroupIDs[id]
 		if started != nil {
+			if _, ok := pending[id]; !ok {
+				continue
+			}
 			sibling = started.GroupID
 		}
 		if sibling == groupID {
@@ -2217,6 +2308,11 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 		return nil
 	}
 
+	if a.forgetIfRemovedFromContext(ctx, fr.ToolCallID) {
+		// A context push owed to an earlier frame may have waited for this result.
+		return a.pushContextWhenItsTurn(ctx, false)
+	}
+
 	groupID := started.GroupID
 	props := fr.Properties
 	if props.Final() {
@@ -2245,7 +2341,7 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 	// clear, whether or not this result asks to run: a burst can end with an
 	// intermediate result, or one that declines, and the run asked for earlier in
 	// it must not be lost.
-	if err := a.settleRunRequest(ctx, runLLM); err != nil {
+	if err := a.pushContextWhenItsTurn(ctx, runLLM); err != nil {
 		return err
 	}
 
@@ -2323,9 +2419,7 @@ func (a *AssistantAggregator) finishFunctionCall(
 // spoke it, and neither does text the model wrote after seeing the placeholder
 // with no user turn in between, as when an ungrouped sibling's result runs
 // generation. Other calls' placeholders, results and deferred messages are
-// ignored too, so parallel fast calls all settle in place. A placeholder that is
-// no longer in the conversation, because it was rebuilt while the call ran, also
-// defers.
+// ignored too, so parallel fast calls all settle in place.
 func (a *AssistantAggregator) isDeferred(started *frames.FunctionCallInProgressFrame) bool {
 	if started == nil || started.CancelOnInterruption {
 		return false
@@ -2350,6 +2444,21 @@ func (a *AssistantAggregator) isDeferred(started *frames.FunctionCallInProgressF
 		return true
 	}
 	return !afterPlaceholder
+}
+
+// forgetIfRemovedFromContext stops tracking a call whose tool message a context
+// edit removed, and reports whether it did. The edit also canceled the call, so
+// the LLM is told nothing more about it.
+func (a *AssistantAggregator) forgetIfRemovedFromContext(ctx context.Context, toolCallID string) bool {
+	if _, ok := pendingToolCallIDs(a.context)[toolCallID]; ok {
+		return false
+	}
+	slog.DebugContext(ctx, "function call is no longer in the context",
+		"processor", a.Name(), "tool_call_id", toolCallID)
+	a.mu.Lock()
+	delete(a.inProgress, toolCallID)
+	a.mu.Unlock()
+	return true
 }
 
 // answersToolCall reports whether the message carries the result answering
@@ -2406,6 +2515,13 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 		a.mu.Unlock()
 		return nil
 	}
+	a.mu.Unlock()
+
+	if a.forgetIfRemovedFromContext(ctx, fr.ToolCallID) {
+		return nil
+	}
+
+	a.mu.Lock()
 	delete(a.inProgress, fr.ToolCallID)
 	sync := started.CancelOnInterruption
 	groupID := started.GroupID
@@ -2427,20 +2543,26 @@ func (a *AssistantAggregator) handleFunctionCallCancel(
 	if groupID != "" && a.hasPendingSiblings(groupID, fr.ToolCallID) {
 		return nil
 	}
+	// The run is owed from here on. With a context edit or a result queued behind
+	// this cancellation, the push waits for that frame, and one that asks for no
+	// run itself, such as an update that does not run the LLM, then makes the push
+	// this cancellation is owed.
+	a.mu.Lock()
+	a.contextPushOwed = true
+	a.mu.Unlock()
 	return a.maybePushContext(ctx)
 }
 
-// maybePushContext re-runs generation on the updated context after a tool call
-// settles or a message is appended, unless doing so now would produce an answer
-// that another result or append is about to make stale, or one spoken over the
-// bot's current turn.
+// maybePushContext pushes the context a tool result or a context edit asked for,
+// or holds it: while more results or edits are queued, so that they share one
+// run, and while the bot is speaking.
 //
 // A cascaded LLM reads the new result out of the context frame; a realtime
 // service reads it out of the context the same way, since neither is handed the
 // result frame itself. The push is what carries the result to the model in both.
 func (a *AssistantAggregator) maybePushContext(ctx context.Context) error {
-	if a.HasQueuedFrame(isResultOrAppend) {
-		// More results or appends are already on their way. Leaving the push to
+	if a.HasQueuedFrame(makesContextPush) {
+		// More results or edits are already on their way. Leaving the push to
 		// the last of them answers the whole batch with one inference instead of
 		// one each. The push stays owed until it happens, so the last frame makes
 		// it whether or not that frame asks to run.
@@ -2536,11 +2658,12 @@ func quoteNames(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// isResultOrAppend reports whether f is a tool result or an appended message,
-// for the queue check above.
-func isResultOrAppend(f frames.Frame) bool {
+// makesContextPush reports whether f is a frame whose handler makes a context
+// push that is owed: a tool result or a context edit.
+func makesContextPush(f frames.Frame) bool {
 	switch f.(type) {
-	case *frames.FunctionCallResultFrame, *frames.LLMMessagesAppendFrame:
+	case *frames.FunctionCallResultFrame, *frames.LLMMessagesAppendFrame,
+		*frames.LLMMessagesUpdateFrame, *frames.LLMMessagesTransformFrame:
 		return true
 	}
 	return false

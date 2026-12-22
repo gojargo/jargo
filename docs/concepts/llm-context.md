@@ -154,7 +154,7 @@ a predictable point in the conversation rather than mid-turn.
 | Frame | Effect |
 |---|---|
 | `LLMMessagesAppendFrame` | Append messages. |
-| `LLMMessagesUpdateFrame` | Replace all messages. |
+| `LLMMessagesUpdateFrame` | Replace all messages. A tool call in progress whose tool message the new list leaves out is canceled. |
 | `LLMSetToolsFrame` | Change the advertised tools. |
 | `LLMSetToolChoiceFrame` | Change whether the model may or must call a tool (`ToolChoiceAuto`, `ToolChoiceNone`, `ToolChoiceRequired`), or name the one it must call (`ToolChoiceFunction`). |
 | `LLMRunFrame` | Run the current context now, without new user input. |
