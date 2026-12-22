@@ -51,8 +51,11 @@ func TestAnAsyncToolOnAModelWithoutNonBlockingCallsIsReportedOnce(t *testing.T) 
 	convo := frames.NewLLMContext("")
 	convo.AddMessage(frames.NewAsyncToolStartedMessage("call_1"))
 
-	s.processCompletedCalls(context.Background(), convo, true)
-	s.processCompletedCalls(context.Background(), convo, true)
+	for range 2 {
+		if err := s.ProcessFrame(context.Background(), frames.NewLLMContextFrame(convo), processor.Downstream); err != nil {
+			t.Fatal(err)
+		}
+	}
 	time.Sleep(50 * time.Millisecond)
 
 	n := 0

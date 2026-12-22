@@ -49,6 +49,11 @@ const (
 	roleAssistant = "assistant"
 	// roleUser is the role of the user's messages.
 	roleUser = "user"
+	// roleSystem is the role of the messages that are neither's.
+	roleSystem = "system"
+	// conversationRoot is the API's name for the start of the conversation, to
+	// put an item there.
+	conversationRoot = "root"
 )
 
 // errNotConnected is returned when audio is sent before the socket is open.

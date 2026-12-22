@@ -61,7 +61,7 @@ func TestAConnectorWithoutNonBlockingToolsSendsNoScheduling(t *testing.T) {
 	s := startedServiceBuilt(t, NewWithConnector("Gated", gatedConnector{url: wsURL(srv)},
 		Config{Model: "gemini-3.8-live"}))
 
-	s.handleFunctionCallResult(t.Context(), resultFrame(true, true))
+	push(t, s, resultFrame(true, true))
 	settle()
 
 	got := srv.functionResponses()

@@ -59,6 +59,11 @@ type Config struct {
 func (c Config) Validate() error { return validate.Struct(c) }
 
 // LLMService is the Azure OpenAI Realtime LLM service New builds.
+//
+// The model answers from the API's own conversation, so the service applies a
+// frames.LLMMessagesAppendFrame, a frames.LLMMessagesUpdateFrame or a
+// frames.LLMMessagesTransformFrame there as well as to the frames.LLMContext, as
+// the OpenAI Realtime service does.
 type LLMService struct {
 	*openairealtime.LLMService
 }

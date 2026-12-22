@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/llm"
 	"github.com/gojargo/jargo/service/llm/adapter"
 	"github.com/gojargo/jargo/service/settings"
@@ -177,7 +178,7 @@ func TestAConversationsToolsReplaceTheConfiguredOnes(t *testing.T) {
 
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{sampleTool("from_context")})
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 
 	setups := waitSetups(t, srv, 2)
 	if got := declaredNames(setups[1]); len(got) != 1 || got[0] != "from_context" {
@@ -196,7 +197,7 @@ func TestAConversationsPromptReopensWithoutAConfiguredInstruction(t *testing.T) 
 
 	convo := frames.NewLLMContext("be terse")
 	convo.AddUserMessage("hi")
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 
 	setups := waitSetups(t, srv, 2)
 	system, _ := setups[1]["systemInstruction"].(map[string]any)
@@ -216,7 +217,7 @@ func TestAConfiguredInstructionKeepsTheSession(t *testing.T) {
 
 	convo := frames.NewLLMContext("be terse")
 	convo.AddUserMessage("hi")
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 	settle()
 
 	if got := srv.setups(); len(got) != 1 {
@@ -236,7 +237,7 @@ func TestTheFirstConnectSendsTheComposedInstruction(t *testing.T) {
 
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 	settle()
 
 	setups := srv.setups()
@@ -262,7 +263,7 @@ func TestTheFirstConversationReopensWithAnInstructionComposedAfterSetup(t *testi
 	s.AppendSystemInstruction("more guidance")
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 
 	setups := waitSetups(t, srv, 2)
 	first, _ := setups[0]["systemInstruction"].(map[string]any)
@@ -284,11 +285,11 @@ func TestAReconnectSendsTheCurrentInstruction(t *testing.T) {
 	w := runningLive(t, s)
 	convo := frames.NewLLMContext("")
 	convo.AddUserMessage("Hello")
-	s.handleContext(t.Context(), convo, 0)
+	takeConversation(t, s, convo, processor.Downstream)
 
 	w.QueueFrame(frames.NewLLMUpdateSettingsFrame(&Settings{SystemInstruction: settings.Set("second")}))
 	waitFor(t, "the instruction to be updated", func() bool { return s.SystemInstruction() == "second" })
-	s.reconnect(t.Context())
+	onLoop(s, func() { s.reconnect(t.Context()) })
 
 	var instructions []string
 	for _, setup := range waitSetups(t, srv, 2) {
@@ -308,7 +309,7 @@ func TestAReopenedSessionIsSeededOnlyOnceItIsReady(t *testing.T) {
 	s := startedServiceBuilt(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}))
 	// Appended after setup, so the first conversation reopens the session.
 	s.AppendSystemInstruction("more guidance")
-	s.handleContext(t.Context(), greeting(), 0)
+	takeConversation(t, s, greeting(), processor.Downstream)
 	waitFor(t, "the seed", func() bool { return len(srv.clientContents()) > 0 })
 
 	srv.mu.Lock()

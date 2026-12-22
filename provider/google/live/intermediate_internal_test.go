@@ -110,8 +110,15 @@ func wsURL(srv *recordingSession) string { return "ws" + strings.TrimPrefix(srv.
 // async tool delegate registered and the call call_1 to it.
 func startedServiceBuilt(t *testing.T, s *LLMService) *LLMService {
 	t.Helper()
+	return startedServiceWithTool(t, s, true)
+}
+
+// startedServiceWithTool runs s in a pipeline until its session is ready, with
+// the tool delegate registered, async or not, and the call call_1 to it.
+func startedServiceWithTool(t *testing.T, s *LLMService, async bool) *LLMService {
+	t.Helper()
 	if err := s.RegisterFunction("delegate", func(context.Context, llm.FunctionCallParams) error { return nil },
-		llm.WithCancelOnInterruption(false)); err != nil {
+		llm.WithCancelOnInterruption(!async)); err != nil {
 		t.Fatal(err)
 	}
 	runningLive(t, s)
@@ -164,10 +171,36 @@ func appendFrame() *frames.LLMMessagesAppendFrame {
 	return f
 }
 
-func (s *LLMService) withConvo(convo *frames.LLMContext) {
-	s.mu.Lock()
-	s.convo = convo
-	s.mu.Unlock()
+func cancelFrame(run bool) *frames.FunctionCallCancelFrame {
+	f := frames.NewFunctionCallCancelFrame("call_1", "delegate")
+	f.RunLLM = run
+	return f
+}
+
+// process has s process a frame as one step of its session.
+func process(t *testing.T, s *LLMService, f frames.Frame, dir processor.Direction) {
+	t.Helper()
+	var err error
+	onLoop(s, func() { err = s.ProcessFrame(t.Context(), f, dir) })
+	if err != nil {
+		t.Fatalf("processing %s: %v", f.Name(), err)
+	}
+}
+
+// push has s push a frame downstream as one step of its session.
+func push(t *testing.T, s *LLMService, f frames.Frame) {
+	t.Helper()
+	var err error
+	onLoop(s, func() { err = s.PushFrame(t.Context(), f, processor.Downstream) })
+	if err != nil {
+		t.Fatalf("pushing %s: %v", f.Name(), err)
+	}
+}
+
+// takeConversation has s take the conversation a context frame carries.
+func takeConversation(t *testing.T, s *LLMService, convo *frames.LLMContext, dir processor.Direction) {
+	t.Helper()
+	process(t, s, frames.NewLLMContextFrame(convo), dir)
 }
 
 func TestAnIntermediateResultKeepsTheCallOpen(t *testing.T) {
@@ -175,7 +208,7 @@ func TestAnIntermediateResultKeepsTheCallOpen(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, true)) })
+	push(t, s, resultFrame(false, true))
 	settle()
 
 	got := srv.functionResponses()
@@ -189,7 +222,7 @@ func TestASilentResultAsksTheModelNotToAnswer(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, false)) })
+	push(t, s, resultFrame(false, false))
 	settle()
 
 	got := srv.functionResponses()
@@ -207,8 +240,10 @@ func TestAFinalResultSettlesTheCall(t *testing.T) {
 	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
+	convo := frames.NewLLMContext("")
+	takeConversation(t, s, convo, processor.Downstream)
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(true, true)) })
+	push(t, s, resultFrame(true, true))
 	settle()
 
 	got := srv.functionResponses()
@@ -216,8 +251,79 @@ func TestAFinalResultSettlesTheCall(t *testing.T) {
 	if len(got) != 1 || got[0]["willContinue"] != false || got[0]["scheduling"] != "WHEN_IDLE" {
 		t.Fatalf("responses = %v, want one closing the call, WHEN_IDLE", got)
 	}
-	if !s.resultSeen("call_1") {
-		t.Error("the call is not settled")
+
+	// Settled: the result, once the aggregator records it, is not sent again.
+	convo.AddToolResult(frames.ToolResult{ID: "call_1", Content: weather})
+	takeConversation(t, s, convo, processor.Upstream)
+	settle()
+	if n := len(srv.functionResponses()); n != 1 {
+		t.Errorf("sent %d responses, want the one", n)
+	}
+}
+
+func TestACallCanceledByItsTimeoutIsAnsweredAsCanceled(t *testing.T) {
+	t.Parallel()
+	srv := newRecordingSession(t)
+	s := startedService(t, srv, defaultModel)
+
+	push(t, s, cancelFrame(true))
+	settle()
+
+	got := srv.functionResponses()
+	if len(got) != 1 || got[0]["id"] != "call_1" {
+		t.Fatalf("responses = %v, want one for the call", got)
+	}
+	if inner, _ := got[0]["response"].(map[string]any); inner["value"] != frames.ToolResultCanceled {
+		t.Errorf("response = %v, want the call answered as canceled", inner)
+	}
+}
+
+// An interruption cancels the calls of tools that are not async. Gemini answers
+// such a call's result by itself, so one sent here would have the model start
+// speaking after the interruption.
+func TestACallCanceledByAnInterruptionIsLeftWithoutAResult(t *testing.T) {
+	t.Parallel()
+	srv := newRecordingSession(t)
+	s := startedServiceWithTool(t, New(Config{APIKey: "k", BaseURL: wsURL(srv)}), false)
+
+	push(t, s, cancelFrame(false))
+	settle()
+
+	if got := srv.functionResponses(); len(got) != 0 {
+		t.Errorf("responses = %v, want none", got)
+	}
+}
+
+func TestACanceledAsyncCallIsAnsweredSilently(t *testing.T) {
+	t.Parallel()
+	srv := newRecordingSession(t)
+	s := startedService(t, srv, defaultModel)
+
+	push(t, s, cancelFrame(false))
+	settle()
+
+	got := srv.functionResponses()
+	if len(got) != 1 || got[0]["scheduling"] != "SILENT" || got[0]["willContinue"] != false {
+		t.Fatalf("responses = %v, want one closing the call, SILENT", got)
+	}
+	if inner, _ := got[0]["response"].(map[string]any); inner["value"] != frames.ToolResultCanceled {
+		t.Errorf("response = %v, want the call answered as canceled", inner)
+	}
+}
+
+func TestAResultIsLeftForTheModelToAnswerByItself(t *testing.T) {
+	t.Parallel()
+	srv := newRecordingSession(t)
+	s := startedService(t, srv, defaultModel)
+	convo := frames.NewLLMContext("")
+	takeConversation(t, s, convo, processor.Downstream)
+	push(t, s, resultFrame(true, true))
+
+	takeConversation(t, s, convo, processor.Upstream)
+	settle()
+
+	if got := srv.withKey("clientContent"); len(got) != 0 {
+		t.Errorf("client content = %v, want none", got)
 	}
 }
 
@@ -225,9 +331,9 @@ func TestAnAppendedMessageGoesInWithoutCompletingTheTurn(t *testing.T) {
 	t.Parallel()
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
-	s.withConvo(frames.NewLLMContext(""))
+	takeConversation(t, s, frames.NewLLMContext(""), processor.Downstream)
 
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
+	process(t, s, appendFrame(), processor.Downstream)
 	settle()
 
 	got := srv.withKey("clientContent")
@@ -248,10 +354,10 @@ func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
-	s.withConvo(convo)
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
+	takeConversation(t, s, convo, processor.Downstream)
+	process(t, s, appendFrame(), processor.Downstream)
 
-	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
+	takeConversation(t, s, convo, processor.Upstream)
 	settle()
 
 	got := srv.withKey("clientContent")
@@ -259,7 +365,7 @@ func TestTheAggregatorAskingToRunCompletesTheTurn(t *testing.T) {
 		t.Fatalf("client content = %v, want the turn completed", got)
 	}
 	// Answered once: a later push with nothing new completes no turn.
-	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
+	takeConversation(t, s, convo, processor.Upstream)
 	settle()
 	if n := len(srv.withKey("clientContent")); n != 2 {
 		t.Errorf("client content sent %d times, want 2", n)
@@ -271,15 +377,11 @@ func TestAnInterruptionDropsAReplyOwedForAppendedContent(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 	convo := frames.NewLLMContext("")
-	s.withConvo(convo)
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
+	takeConversation(t, s, convo, processor.Downstream)
+	process(t, s, appendFrame(), processor.Downstream)
 
-	var err error
-	onLoop(s, func() { err = s.ProcessFrame(t.Context(), frames.NewInterruptionFrame(), processor.Downstream) })
-	if err != nil {
-		t.Fatal(err)
-	}
-	onLoop(s, func() { s.handleContext(t.Context(), convo, processor.Upstream) })
+	process(t, s, frames.NewInterruptionFrame(), processor.Downstream)
+	takeConversation(t, s, convo, processor.Upstream)
 	settle()
 
 	if n := len(srv.withKey("clientContent")); n != 1 {
@@ -292,7 +394,7 @@ func TestNothingIsAppendedBeforeTheFirstConversation(t *testing.T) {
 	srv := newRecordingSession(t)
 	s := startedService(t, srv, defaultModel)
 
-	onLoop(s, func() { s.handleMessagesAppend(t.Context(), appendFrame()) })
+	process(t, s, appendFrame(), processor.Downstream)
 	settle()
 
 	if got := srv.withKey("clientContent"); len(got) != 0 {
@@ -308,7 +410,7 @@ func TestAModelWithoutNonBlockingToolsTakesNoIntermediateResults(t *testing.T) {
 		t.Fatal("AcceptsIntermediateFunctionCallResults() = true, want false")
 	}
 
-	onLoop(s, func() { s.handleFunctionCallResult(t.Context(), resultFrame(false, true)) })
+	push(t, s, resultFrame(false, true))
 	settle()
 
 	if got := srv.functionResponses(); len(got) != 0 {

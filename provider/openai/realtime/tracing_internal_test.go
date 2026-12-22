@@ -150,9 +150,7 @@ func TestSetupSpanRecordsTheConversationTools(t *testing.T) {
 	s, rec := tracedService(t)
 	convo := frames.NewLLMContext("")
 	convo.SetTools([]frames.Tool{{Name: "get_weather", Description: "Weather."}})
-	s.mu.Lock()
-	s.convo = convo
-	s.mu.Unlock()
+	attachContext(s, convo)
 	s.traceSetup(context.Background(), func(context.Context) error { return nil })
 	spans := spanAttrs(rec, "llm_setup")
 	if len(spans) != 1 || spans[0]["tools.names"] != "get_weather" || spans[0]["tools.count"] != "1" {

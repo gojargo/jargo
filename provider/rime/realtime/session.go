@@ -920,26 +920,33 @@ func (s *session) requestReply(ctx context.Context, instruction *string, call *T
 	return s.create(ctx, body, reqCreate)
 }
 
-// createItem adds an item to the end of the history without starting a reply,
-// and returns the identity the server gave it. A tool result follows its call.
-func (s *session) createItem(ctx context.Context, item historyItem) (string, error) {
+// createItem adds an item to the history without starting a reply: after the
+// item previousItemID names, or at the end when it is empty. A tool result
+// follows its call, and names no other item.
+func (s *session) createItem(ctx context.Context, item historyItem, previousItemID string) error {
 	value, err := itemSettings(item)
 	if err != nil {
-		return "", err
+		return err
 	}
 	body := map[string]any{keyItem: value}
+	if previousItemID != "" {
+		if item.kind == itemFunctionOut {
+			return inputError("tool results cannot take previous_item_id")
+		}
+		body[keyPreviousID] = previousItemID
+	}
 	var createdID string
 	if item.kind == itemFunctionOut {
 		ack, err := s.request(ctx, reqHistoryResult, body, item.callID, nil)
 		if err != nil {
-			return "", err
+			return err
 		}
 		created, _ := ack.(toolResultCreated)
 		createdID = created.itemID
 	} else {
 		ack, err := s.request(ctx, reqHistoryItem, body, "", nil)
 		if err != nil {
-			return "", err
+			return err
 		}
 		created, _ := ack.(itemCreated)
 		createdID = created.itemID
@@ -947,9 +954,19 @@ func (s *session) createItem(ctx context.Context, item historyItem) (string, err
 	if createdID == "" || (item.id != "" && item.id != createdID) {
 		failure := streamError("History acknowledgment names an invalid item")
 		s.fail(failure)
-		return "", failure
+		return failure
 	}
-	return createdID, nil
+	return nil
+}
+
+// deleteItem removes an item from the history. Removing a call removes its
+// result with it.
+func (s *session) deleteItem(ctx context.Context, itemID string) error {
+	if itemID == "" || !utf8Valid(itemID) {
+		return inputError("item_id must be a nonempty string")
+	}
+	_, err := s.request(ctx, reqDelete, map[string]any{keyItemID: itemID}, itemID, nil)
+	return err
 }
 
 // submitToolResult records the result of a tool call. It runs to a known

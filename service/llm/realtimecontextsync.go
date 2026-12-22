@@ -498,7 +498,7 @@ func (s *RealtimeContextSync) handleMessagesUpdate(ctx context.Context, f *frame
 		return
 	}
 	messages := s.currentMessages(convo)
-	patch := frames.NewLLMContextRealtimePatchFromDiff(messages, frames.CopyMessages(f.Messages))
+	patch := frames.NewLLMContextRealtimePatchFromDiff(messages, f.MessagePointers())
 	f.RealtimePatch = s.attachPatch(f, patch)
 	if s.editConversation(ctx, f, patch, messages, f.RunLLM) {
 		s.unanswered = true

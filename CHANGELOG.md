@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Realtime services apply context edits to their provider's conversation. OpenAI, Azure and xAI Realtime and Rime now delete and insert messages for an `LLMMessagesUpdateFrame` or an `LLMMessagesTransformFrame`, which used to change the context alone. Gemini Live, Nova Sonic and Meta add the messages an update puts at the end. An edit a provider cannot make in full changes the context alone and logs a warning that says why. `docs/concepts/llm-context.md` lists what each provider can do.
+- `frames.NewLLMMessagesUpdateFrameFromPointers` replaces the conversation with messages named by pointer, for when it holds equal messages and it matters which of them stays, and `LLMContext.SetMessagePointers` does the same directly.
+- `openai/realtime` and `xai/realtime`: `Adapter.ToConversationItems`, `Adapter.MessageItem` and `Params.ItemMessages`.
+- `llm.RealtimeContextSync` keeps a realtime provider's conversation the same as the `LLMContext`. A speech-to-speech service hands it each frame it processes and pushes, and it calls the service's handlers to append, insert or delete messages, send function call results and ask for a response. It puts what the provider took on the edit's frame as a `frames.LLMContextRealtimePatch`, which the assistant aggregator applies to the context. New `LLMContextRealtimeAttachFrame` and `LLMContextRealtimeMessageWrittenFrame`, and `TextFrame.LLMProviderItemID`, which TTS services carry onto the text they push.
+- `frames.LLMServiceKind` says how an LLM service takes part in a conversation: `LLMServiceKindCascade`, `LLMServiceKindAudioInput` for one that hears the user's audio and answers in text, and `LLMServiceKindRealtime` for a speech-to-speech one. A `LLMServiceMetadataFrame` carries it as `Kind`.
+- `LLMContext.MessagePointers`, `WithMessagePointers` and `CopyMessages`: a message in a context is identified by its pointer.
 - Soniox Omnio speech-to-speech service in `provider/soniox/omnio`. Omnio hears the user, detects turns and interruptions itself, speaks its answers and calls function tools. The service sends the context as the interaction's history and instructions and keeps the first conversation's tools. It reports playback positions on its own or from the app's playback frames, and takes typed text, app events and app state through `SonioxOmnioEventFrame` and `SonioxOmnioStateFrame`. New `realtime-soniox-omnio` example. `text.IsUnspacedScript`, `soniox.LanguageCode` and `soniox.ClassifyErrorCode` are now exported, and `llm.ToolHandlerSyncer` lets a service decide which toolsets its function registry follows.
 
 - Meta speech-to-text in `provider/meta` (`meta.NewSTT`): streams audio to Meta's Muse Voice realtime transcription WebSocket, with endpointing, push-to-talk and diarization modes, language bias, keywords and a locally applied speaker format. A rejected API key is a permanent authentication error. New `stt.MetaTTFSP99`, and new `transcription-meta` and `voice-meta` examples.
@@ -22,6 +28,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- OpenAI, Azure and xAI Realtime start a session from the conversation's history with one item for each message, in the message's role, instead of packing the history into one user message.
+- **Breaking:** `protocol.ConversationItem.Output` of `openai/realtime` is a `*string`, so an empty function call output is sent. Take the address of the string where one was assigned.
+- Gemini Live no longer answers a call an interruption canceled, since its model would start speaking unprompted. It still answers an asynchronous tool's call, silently. Nova Sonic now answers a call canceled by its timeout as canceled, so its model can say the call did not complete.
+- Meta Muse Realtime no longer reports an error for a typed user message that asks for a reply. An append holding a user or assistant message changes the context alone and logs a warning.
+- Rime answers an asynchronous call's late result when the assistant aggregator asks for a reply, instead of requesting one itself.
+- **Breaking:** `LLMServiceMetadataFrame.IsRealtimeService` is replaced by `Kind`. Set `Kind: frames.LLMServiceKindRealtime` where it was true, and test `f.Kind.KeepsOwnConversationHistory()`, or the method that names what you need, where it was read.
+- **Breaking:** `llmwithbackend.ConnectorContext.FrontendIsRealtime` is replaced by `FrontendKind`, a `frames.LLMServiceKind`.
 - Replacing the conversation (`LLMMessagesUpdateFrame`, `LLMMessagesTransformFrame`) now cancels the function calls still in progress whose tool message it removes, through the new `frames.LLMCancelFunctionCallsFrame`. Their late results used to run the LLM, and an asynchronous call's result was added to the new conversation. To keep a call running, keep its tool call message and its tool message. A removed call no longer holds back the other calls of its group.
 - An `LLMMessagesUpdateFrame` or `LLMMessagesTransformFrame` with `RunLLM` that reaches the assistant aggregator now runs the LLM once the bot and the user are done talking, together with the results and edits queued behind it. It used to run at once, over the bot's speech.
 - **Breaking:** an MCP client no longer connects when it is built. `mcp.New(cfg)` returns the client, and `Client.Start` or the first `Client.Tools` opens the connection; `Start` also reopens a closed client. Replace `mcp.Connect(ctx, cfg)` with `mcp.New(cfg)` and let `Tools` connect.
@@ -29,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `LLMContext.SetMessages` keeps the pointer of each message it leaves in place, and a conversation summary keeps those of the recent messages, so a realtime service can still remove them at its provider afterwards.
 - The run a function call canceled by its deadline asks for is no longer lost when a frame that asks for none is queued behind the cancellation.
 - `LLMSwitcher` delivers a client function result to the LLM that made the call, and a request to cancel function calls to every LLM running one of them. Both only reached the active LLM, so a call made before a switch waited until it timed out.
 - An MCP tool call or listing canceled while the client connects to its server, or waits behind another connect, now ends with its cancellation, and the connect it started is stopped. It used to wait for the server however long that took, so an interruption could hang on an unresponsive server. A tool call canceled while the server answers ends with the cancellation too, rather than telling the model the call failed.

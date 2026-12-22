@@ -117,7 +117,7 @@ func optional[T any](v T, ok bool) *T {
 // buildHandshake is the handshake that opens a session for the current
 // conversation and settings.
 func (s *Service) buildHandshake(ctx context.Context) (*protocol.HandshakeRequest, error) {
-	convo := s.convo
+	convo := s.contextSync.CurrentContext()
 	if convo == nil {
 		convo = frames.NewLLMContext("")
 	}
@@ -204,7 +204,7 @@ func (s *Service) startSession(ctx context.Context, delay time.Duration) bool {
 	if s.conn != nil || s.connectTask != nil {
 		return true
 	}
-	if s.convo == nil || s.closing || s.disconnecting || !s.Usable() {
+	if s.contextSync.RecordedContext() == nil || s.closing || s.disconnecting || !s.Usable() {
 		return false
 	}
 	s.connectTask = s.CreateTask(context.WithoutCancel(ctx), "connect", func(ctx context.Context) {
@@ -383,6 +383,8 @@ func sessionRefusal(first protocol.ServerEvent) *sessionFailure {
 func (s *Service) startReceiving(ctx context.Context, conn Conn, handshake *protocol.HandshakeRequest) {
 	s.conn = conn
 	s.sessionHandshake = handshake
+	// The handshake's preseeded history set the conversation up.
+	s.contextSync.ConversationSetUp()
 	s.sessionOpenedAt = time.Now()
 	// The whole history is preseeded. The delegation backend answers only a
 	// user turn that is new in the session, so a preseeded last user turn
@@ -462,6 +464,7 @@ func (s *Service) reconnect(ctx context.Context) {
 
 // resetSessionState forgets what only the session that ended knew.
 func (s *Service) resetSessionState() {
+	s.contextSync.SessionEnded()
 	s.sessionHandshake = nil
 	s.userTurnOpen = false
 	s.replyOnTranscript = false
@@ -666,7 +669,7 @@ func (s *Service) handleResponseCreated(ctx context.Context, ev *protocol.Respon
 	s.responseRequested = false
 	s.responseID = ev.Response.ID
 	// The reply takes in everything appended before it.
-	s.messagesAwaitingResponse = false
+	s.contextSync.ResponseStarted()
 	if s.cancelNextResponse {
 		// The reply an interruption canceled before it started. The cancel may
 		// have reached the server before the reply did, so it goes again.

@@ -321,3 +321,33 @@ func TestLLMServiceKindImpliesItsCharacteristics(t *testing.T) {
 		t.Error("a copy of the metadata does not carry the kind")
 	}
 }
+
+func TestRealtimePatchesBuiltAsLiteralsAreToldApart(t *testing.T) {
+	t.Parallel()
+	c := frames.NewLLMContext("")
+	first, second := &frames.LLMContextRealtimePatch{}, &frames.LLMContextRealtimePatch{}
+	c.ApplyRealtimePatch(first)
+	if !c.HasAppliedRealtimePatch(first) || c.HasAppliedRealtimePatch(second) {
+		t.Errorf("applied: first %v, second %v, want the first alone",
+			c.HasAppliedRealtimePatch(first), c.HasAppliedRealtimePatch(second))
+	}
+}
+
+func TestUpdateFrameAppliesItsMessages(t *testing.T) {
+	t.Parallel()
+	c := frames.NewLLMContext("")
+	for _, m := range conversation() {
+		c.AddMessage(*m)
+	}
+	held := c.MessagePointers()
+
+	frames.NewLLMMessagesUpdateFrame(c.Messages()[1:]).ApplyTo(c)
+	sameMessages(t, "after an update by value", c.MessagePointers(), held[1:])
+
+	f := frames.NewLLMMessagesUpdateFrameFromPointers(held[2:])
+	if got := texts(copied(held[2:]...)); len(f.Messages) != 1 || f.Messages[0].Text != got[0] {
+		t.Errorf("messages = %+v, want copies of the ones named", f.Messages)
+	}
+	f.ApplyTo(c)
+	sameMessages(t, "after an update by pointer", c.MessagePointers(), held[2:])
+}

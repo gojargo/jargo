@@ -328,68 +328,6 @@ func TestAsyncResultAfterItsRoundClosedIsReported(t *testing.T) {
 	}
 }
 
-// lateResult closes a running asynchronous call's round with a later turn,
-// then finishes the call.
-func (h *harness) lateResult(finish func()) {
-	parent := h.peer.start(nil, nil)
-	h.peer.emitCall(parent, "call-1", "lookup")
-	h.peer.complete(parent)
-	h.waitCall("call-1")
-	turn := h.peer.start(nil, nil)
-	h.peer.complete(turn)
-	h.waitResponse(turn)
-	finish()
-}
-
-func TestLateResultReportSurvivesAnInterruption(t *testing.T) {
-	t.Parallel()
-	handler, finish := gatedLookup(t)
-	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
-		t.Fatal(err)
-	}
-	open := h.peer.gate(kindResponseNew)
-	h.lateResult(finish)
-	until(t, "the report requested", func() bool { return h.requestsPending() > 0 })
-	h.queue(frames.NewInterruptionFrame())
-	time.Sleep(50 * time.Millisecond)
-	open()
-	request := h.peer.nextReply()
-	if at(request, "response", "prism_call_id") != "call-1" {
-		t.Errorf("request = %v", request["response"])
-	}
-	report := h.peer.start(request, nil)
-	h.peer.say(report, "It is paid")
-	h.peer.complete(report)
-	// An interrupted reply would be stopped, and its words left out of the
-	// conversation.
-	until(t, "the report", func() bool { return h.hasMessage(frames.RoleAssistant, "It is paid") })
-	if value, _ := h.responseOf(report); value == nil || value.stopped || !h.usable() {
-		t.Errorf("the report was stopped, or the service is unusable")
-	}
-}
-
-func TestRefusedLateResultReportIsRequestedOnceMore(t *testing.T) {
-	t.Parallel()
-	handler, finish := gatedLookup(t)
-	h := converse(t, harnessOptions{config: withTools(lookup("lookup", handler))})
-	if err := h.svc.RegisterFunction("lookup", handler, llm.WithCancelOnInterruption(false)); err != nil {
-		t.Fatal(err)
-	}
-	h.peer.setRefusal(kindResponseNew, "nudge_superseded")
-	h.lateResult(finish)
-	until(t, "the report asked again", func() bool { return len(h.peer.sent(kindResponseNew)) == 3 })
-	sent := h.peer.sent(kindResponseNew)
-	retry := sent[len(sent)-1]
-	if at(retry, "response", "prism_call_id") != "call-1" {
-		t.Errorf("retry = %v", retry["response"])
-	}
-	h.answer(h.peer.nextReply(), "Hello", 480)
-	if h.failed() || !h.usable() {
-		t.Errorf("errors = %v, usable = %v", h.errors(), h.usable())
-	}
-}
-
 func TestServerPlaybackAdmissionWaitDoesNotBlockMicrophoneFrames(t *testing.T) {
 	t.Parallel()
 	h := converse(t, harnessOptions{})

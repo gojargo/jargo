@@ -54,14 +54,16 @@
 // handles barge-in itself, so the pipeline needs no VAD analyzer. The server
 // trims an interrupted reply in its conversation on its own.
 //
-// Muse Realtime Voice takes the user's turns as speech and takes no user or
-// assistant text during a session. An frames.LLMMessagesAppendFrame's system
-// and developer messages go to the session as developer instructions as it
-// arrives; with RunLLM set, the voice model replies to them. Its user and
-// assistant messages stay in the conversation and reach the server with the
-// next session's preseeded history. A typed user message that asks for a reply
-// gets a non-fatal error instead of a reply. A later LLMRunFrame starts no
-// reply.
+// The model answers from the server's own conversation, so the service applies
+// a frames.LLMMessagesAppendFrame, a frames.LLMMessagesUpdateFrame or a
+// frames.LLMMessagesTransformFrame there as well as to the conversation. Muse
+// Realtime Voice only adds to the end of a session's conversation, and takes
+// system and developer messages there, as developer instructions. It takes the
+// user's turns as speech and no user or assistant text. So an edit that adds a
+// user or an assistant message, removes a message or adds one anywhere but the
+// end changes the local conversation only, with a warning, and reaches the
+// server with the next session's preseeded history. A later LLMRunFrame starts
+// no reply.
 //
 // A rejected API key or session is a permanent error. A session that fails to
 // open, or that the server closes right after opening, is retried with

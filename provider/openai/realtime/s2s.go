@@ -28,6 +28,10 @@ import (
 )
 
 // LLMService is the Realtime speech-to-speech processor.
+//
+// The model answers from the API's own conversation, so the service applies a
+// frames.LLMMessagesAppendFrame, a frames.LLMMessagesUpdateFrame or a
+// frames.LLMMessagesTransformFrame there as well as to the frames.LLMContext.
 type LLMService struct {
 	// adapter converts the conversation into what a session takes from it.
 	adapter Adapter
@@ -76,26 +80,20 @@ type LLMService struct {
 	// Guarded by mu.
 	retrievals map[string][]*pendingRetrieval
 
-	// convo is the conversation this session is part of, as the pipeline last
-	// reported it. The model generates continuously and so never re-reads it,
-	// but a tool call is answered into it and its results are read back out of
-	// it here. Guarded by mu.
-	convo *frames.LLMContext
+	// contextSync keeps the API's conversation in sync with appended messages,
+	// context edits and function call results as their frames pass, and says when
+	// the assistant aggregator wants a response. It asks this service to act
+	// through the onContextSync handlers. It is used from the session's tasks
+	// only, and never with mu held.
+	contextSync *llm.RealtimeContextSync
 	// pendingCalls are the tool calls the model has announced but not finished
 	// naming the arguments for, by call id. Guarded by mu.
 	pendingCalls map[string]string
-	// sentResults names the tool calls whose result has already gone to the
-	// model, so a conversation reported again does not send one twice. Guarded
-	// by mu.
-	sentResults map[string]bool
 	// openCalls are the calls the session is waiting on, by call id: only these
 	// can be answered with a function_call_output. Cleared on disconnect, since
-	// a new session knows none of the old ids. Guarded by mu.
+	// the model made none of the calls a new session's conversation is set up
+	// with. Guarded by mu.
 	openCalls map[string]bool
-	// resultsAwaitingResponse says something was delivered that no response
-	// has taken in yet. A response starting clears it; a request to respond
-	// while it stands creates one. Guarded by mu.
-	resultsAwaitingResponse bool
 	// responseCreateOwed says a response was asked for while one was already
 	// running, and is owed once that one is done. Guarded by mu.
 	responseCreateOwed bool
@@ -194,7 +192,6 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 		addedManually:          map[string]bool{},
 		retrievals:             map[string][]*pendingRetrieval{},
 		needsConversationSetup: true,
-		sentResults:            map[string]bool{},
 		openCalls:              map[string]bool{},
 	}
 	// A model service, so it keeps the tool registry and the machinery that runs
@@ -202,6 +199,16 @@ func NewWithConnector(name string, conn Connector, cfg Config, opts ...llm.Optio
 	// conversation arriving, which is what the first option says. Its replies
 	// and function calls are traced from the frames it pushes.
 	s.Base = llm.New(name, s, append([]llm.Option{llm.WithContinuousGeneration(), llm.WithRealtimeTracing()}, opts...)...)
+	s.contextSync = llm.NewRealtimeContextSync(llm.RealtimeContextSyncConfig{
+		ServiceName:              s.Name(),
+		OnSeedSession:            s.onContextSyncSeedSession,
+		OnAppendMessages:         s.onContextSyncAppendMessages,
+		OnSendFunctionCallResult: s.onContextSyncSendFunctionCallResult,
+		OnCancelFunctionCall:     s.onContextSyncCancelFunctionCall,
+		OnRequestResponse:        s.onContextSyncRequestResponse,
+		OnDeleteProviderItem:     s.onContextSyncDeleteProviderItem,
+		OnInsertMessage:          s.onContextSyncInsertMessage,
+	})
 	s.SetModel(cfg.Model)
 	s.audioPaused.Store(cfg.StartAudioPaused)
 	s.Events().Register(EventConversationItemCreated, false)
@@ -218,22 +225,18 @@ func (s *LLMService) Generate(context.Context, *frames.LLMContext, llm.Emit) err
 }
 
 // ProcessFrame hands every frame to the LLM base first, extensions included,
-// then sends input audio up to the model, answers the frames that steer the
-// session, and tears the session down when the pipeline ends. Every frame
-// travels on afterwards.
+// and to the context sync next, which acts on the ones that change the
+// conversation. It then sends input audio up to the model, answers the frames
+// that steer the session, and tears the session down when the pipeline ends.
+// Every frame travels on afterwards.
 //
 //nolint:cyclop // one case per frame the session answers
 func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	if err := s.ProcessServiceFrame(ctx, f, dir); err != nil {
 		return err
 	}
+	s.contextSync.HandleFrame(ctx, f, dir)
 	switch fr := f.(type) {
-	case *frames.LLMContextFrame:
-		// The conversation the session is part of: the toolset it advertises, and
-		// the tool results it has gained since it was last reported.
-		if fr.Context != nil {
-			s.handleContext(ctx, fr.Context, dir)
-		}
 	case frames.InputAudioFrame:
 		if dir == processor.Downstream && !s.audioPaused.Load() {
 			if err := s.sendAudio(ctx, *fr.AudioData()); err != nil {
@@ -254,8 +257,6 @@ func (s *LLMService) ProcessFrame(ctx context.Context, f frames.Frame, dir proce
 		s.mu.Unlock()
 	case *frames.SpeechControlParamsFrame:
 		s.handleSpeechControlParams(fr)
-	case *frames.LLMMessagesAppendFrame:
-		s.handleMessagesAppend(ctx, fr)
 	case *frames.LLMSetToolsFrame:
 		// The toolset changed mid-conversation. A text LLM would pick this up on
 		// its next run; this model is generating continuously, so the session is
@@ -343,10 +344,7 @@ func (s *LLMService) sendSessionUpdate(ctx context.Context) {
 // reported.
 func (s *LLMService) updateSession(ctx context.Context) error {
 	sp := s.sessionProperties().Copy()
-	s.mu.Lock()
-	convo := s.convo
-	s.mu.Unlock()
-	if convo != nil {
+	if convo := s.contextSync.CurrentContext(); convo != nil {
 		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{
 			SystemInstruction: s.SystemInstruction(),
 			ServiceTools:      sp.Tools,
@@ -375,159 +373,100 @@ func (s *LLMService) updateSession(ctx context.Context) error {
 // aggregator, which records them in the conversation and decides when the
 // model should answer.
 func (s *LLMService) PushFrame(ctx context.Context, f frames.Frame, dir processor.Direction) error {
-	if dir == processor.Downstream {
-		switch fr := f.(type) {
-		case *frames.FunctionCallResultFrame:
-			s.handleFunctionCallResult(ctx, fr)
-		case *frames.FunctionCallCancelFrame:
-			s.handleFunctionCallCancel(ctx, fr)
-		}
+	if !s.keepsFromContextSync(f) {
+		s.contextSync.HandlePushedFrame(ctx, f, dir)
 	}
 	return s.Base.PushFrame(ctx, f, dir)
 }
 
-// handleContext takes the conversation the pipeline reported.
-//
-// The model generates continuously and never re-reads it, so a conversation
-// arriving means three things: the toolset it advertises may have changed, it
-// may hold a tool result that reached it some other way than from this
-// service, and, traveling upstream, it is the assistant aggregator asking the
-// model to answer what was delivered since its last response.
-func (s *LLMService) handleContext(ctx context.Context, convo *frames.LLMContext, dir processor.Direction) {
-	s.mu.Lock()
-	first := s.convo == nil
-	s.convo = convo
-	s.mu.Unlock()
-
-	if first {
-		// The results already in the first conversation were produced before
-		// this session existed, so they are recorded as known rather than sent:
-		// the model never asked for them and has nothing to do with them.
-		s.processCompletedCalls(ctx, convo, false)
-		// The model answers at the first opportunity.
-		s.createResponse(ctx)
-		return
-	}
-
-	// Results this service pushed are already sent; this catches any written
-	// into the conversation some other way.
-	s.processCompletedCalls(ctx, convo, true)
-
-	s.mu.Lock()
-	respond := dir == processor.Upstream && s.resultsAwaitingResponse
-	s.mu.Unlock()
-	if respond {
-		s.createResponse(ctx)
-	}
+// keepsFromContextSync reports whether a function call's frame stays out of the
+// API's conversation: the API hears of a cancellation only for a call it is
+// waiting on.
+func (s *LLMService) keepsFromContextSync(f frames.Frame) bool {
+	fr, ok := f.(*frames.FunctionCallCancelFrame)
+	return ok && !s.callOpen(fr.ToolCallID)
 }
 
-// handleMessagesAppend puts appended messages into the conversation as items,
-// for the model to take in.
-//
-// Whether the model answers them is the aggregator's call: an append that asks
-// to run comes back to this service as the conversation the assistant
-// aggregator pushes upstream, which creates the response (see handleContext).
-// Before the session's conversation is set up, nothing is sent: the setup sends
-// the conversation, which the aggregator records the messages in.
-//
-// A user or assistant message goes in under its own role; any other, such as a
-// developer message, goes in as a system message.
-//
-// The messages are taken from this frame, not read from the conversation. The
-// user aggregator's realtimeHandleMessagesAppend explains why.
-func (s *LLMService) handleMessagesAppend(ctx context.Context, f *frames.LLMMessagesAppendFrame) {
-	s.mu.Lock()
-	ready := s.sessionReady && !s.needsConversationSetup
-	s.mu.Unlock()
-	if !ready {
-		return
-	}
-	for _, m := range f.Messages {
-		text := m.StandardText()
-		if text == "" {
-			continue
-		}
-		var role string
-		switch m.Role {
-		case frames.RoleUser:
-			role = roleUser
-		case frames.RoleAssistant:
-			role = roleAssistant
-		default:
-			role = "system"
-		}
-		s.sendMessageItem(ctx, text, role)
-	}
-	s.mu.Lock()
-	s.resultsAwaitingResponse = true
-	s.mu.Unlock()
-}
-
-// processCompletedCalls sends any tool result the conversation holds that has
-// not reached the session yet, when send is set.
-//
-// Results this service produced are already sent, as they are produced (see
-// PushFrame), so what this finds is a result written into the conversation
-// some other way, plus, with send unset, the results a conversation brings
-// with it at the start of a session.
-func (s *LLMService) processCompletedCalls(ctx context.Context, convo *frames.LLMContext, send bool) {
-	for _, m := range convo.Messages() {
-		if async, ok := frames.ParseAsyncToolMessage(m); ok {
-			// The started marker opens a call the model already knows it is
-			// waiting on, and an intermediate result was sent as a message when
-			// it was produced; the call stays open for the final one.
-			if async.Kind != frames.AsyncToolFinal || s.resultSeen(async.ToolCallID) {
-				continue
-			}
-			// Delivered through the tool-result channel, as a synchronous
-			// result is, just later.
-			s.recordResult(async.ToolCallID)
-			if send {
-				s.awaitResponse()
-				s.sendToolResult(ctx, async.ToolCallID, async.Result)
-			}
-			continue
-		}
-		for _, r := range m.ToolResults {
-			if s.resultSeen(r.ID) {
-				continue
-			}
-			// A call still running has a placeholder standing in for its result.
-			// It is not an answer, so it is neither sent nor recorded: the real
-			// one has still to come.
-			if r.Content == frames.ToolResultInProgress {
-				continue
-			}
-			s.recordResult(r.ID)
-			if send {
-				s.awaitResponse()
-				s.sendToolResult(ctx, r.ID, r.Content)
-			}
-		}
-	}
-}
-
-// awaitResponse records that something was delivered that no response has
-// taken in yet.
-func (s *LLMService) awaitResponse() {
-	s.mu.Lock()
-	s.resultsAwaitingResponse = true
-	s.mu.Unlock()
-}
-
-// resultSeen reports whether the model has already been given this call's
-// result.
-func (s *LLMService) resultSeen(toolCallID string) bool {
+// callOpen reports whether the API is waiting on a call's result.
+func (s *LLMService) callOpen(toolCallID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.sentResults[toolCallID]
+	return s.openCalls[toolCallID]
 }
 
-// recordResult marks a call's result as settled, so a conversation reported
-// again does not send it twice.
-func (s *LLMService) recordResult(toolCallID string) {
+// onContextSyncSeedSession starts the session from its first context. The
+// response creates the conversation from the context on its way.
+func (s *LLMService) onContextSyncSeedSession(ctx context.Context) { s.createResponse(ctx) }
+
+// onContextSyncRequestResponse creates the response the context sync asks for.
+func (s *LLMService) onContextSyncRequestResponse(ctx context.Context) { s.createResponse(ctx) }
+
+// onContextSyncAppendMessages puts messages into the conversation as items.
+//
+// Before the session's conversation is set up, nothing is sent: the setup sends
+// the context sync's current context, which holds the messages.
+func (s *LLMService) onContextSyncAppendMessages(ctx context.Context, messages []*frames.Message, _ bool) {
+	if !s.contextSync.ConversationIsSetUp() {
+		return
+	}
+	for _, m := range messages {
+		s.sendMessage(ctx, m, "")
+	}
+}
+
+// onContextSyncDeleteProviderItem deletes an item from the conversation.
+func (s *LLMService) onContextSyncDeleteProviderItem(ctx context.Context, itemID string) {
+	s.sendEvent(ctx, protocol.NewConversationItemDeleteEvent(itemID))
+}
+
+// onContextSyncInsertMessage puts a message into the conversation after an item.
+func (s *LLMService) onContextSyncInsertMessage(ctx context.Context, m *frames.Message, previousItemID string) {
+	if previousItemID == "" {
+		previousItemID = conversationRoot
+	}
+	s.sendMessage(ctx, m, previousItemID)
+}
+
+// sendMessage puts a context message into the conversation as the items that
+// carry it.
+//
+// The items go after the one named, each after the one before it, or at the end
+// when none is named. The adapter decides the items: one for the message's text,
+// one for each function call it makes, one for a function call's result.
+func (s *LLMService) sendMessage(ctx context.Context, m *frames.Message, previousItemID string) {
+	for _, item := range s.adapter.ToConversationItems(*m) {
+		s.sendContextItem(ctx, item, m, previousItemID)
+		if previousItemID != "" {
+			previousItemID = item.ID
+		}
+	}
+}
+
+// sendContextItem puts an item that carries a context message into the
+// conversation.
+//
+// The item goes after the one named, or at the end when none is. The context
+// sync is told which message, or which function call, the item stands for.
+func (s *LLMService) sendContextItem(
+	ctx context.Context, item protocol.ConversationItem, m *frames.Message, previousItemID string,
+) {
+	s.noteAddedManually(item.ID)
+	ev := protocol.NewConversationItemCreateEvent(item)
+	ev.PreviousItemID = previousItemID
+	s.sendEvent(ctx, ev)
+	if item.CallID != "" {
+		s.contextSync.RecordFunctionCallProviderItem(item.ID, item.CallID)
+	} else {
+		s.contextSync.RecordProviderItem(item.ID, m)
+	}
+}
+
+// noteAddedManually notes an item the service is about to add. The API reports
+// the item back as added, and that echo is not the model starting a response or
+// calling a function.
+func (s *LLMService) noteAddedManually(itemID string) {
 	s.mu.Lock()
-	s.sentResults[toolCallID] = true
+	s.addedManually[itemID] = true
 	s.mu.Unlock()
 }
 
@@ -539,73 +478,45 @@ func (s *LLMService) sendToolResult(ctx context.Context, toolCallID, result stri
 	delete(s.openCalls, toolCallID)
 	s.mu.Unlock()
 	item := protocol.NewConversationItem(protocol.ItemFunctionCallOutput)
-	item.CallID, item.Output = toolCallID, result
+	item.CallID, item.Output = toolCallID, &result
 	s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
+	s.contextSync.RecordFunctionCallProviderItem(item.ID, toolCallID)
 }
 
-// sendMessageItem puts text into the conversation for the model to take in,
-// without answering it.
-func (s *LLMService) sendMessageItem(ctx context.Context, text, role string) {
-	// An assistant message's text is output_text. Any other message's is
-	// input_text.
-	contentType := contentInputText
-	if role == roleAssistant {
-		contentType = contentOutputText
-	}
-	item := protocol.NewConversationItem(protocol.ItemMessage)
-	item.Role = role
-	item.Content = []protocol.ItemContent{{Type: contentType, Text: text}}
-	// The API reports the item back as added. That echo is not the model
-	// starting a response.
-	s.mu.Lock()
-	s.addedManually[item.ID] = true
-	s.mu.Unlock()
-	s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
-}
-
-// handleFunctionCallResult sends one function call result to the session as it
-// is produced.
+// onContextSyncSendFunctionCallResult sends one function call result to the
+// session.
 //
 // An intermediate result cannot go through the tool-result channel, which
 // takes one output per call, so it goes in as a message carrying the same
 // envelope a text LLM reads from the conversation. A final result answers the
-// call, unless a reconnect has left the session without the id to answer, in
-// which case it goes in as a message too.
-func (s *LLMService) handleFunctionCallResult(ctx context.Context, f *frames.FunctionCallResultFrame) {
-	result := f.Result
-	if result == "" {
-		result = frames.ToolResultCompleted
-	}
-	s.mu.Lock()
-	open := s.openCalls[f.ToolCallID]
-	s.mu.Unlock()
-
+// call, unless the API is not waiting on it, as after a reconnect, in which case
+// it goes in as a message too.
+func (s *LLMService) onContextSyncSendFunctionCallResult(
+	ctx context.Context, toolCallID, result string, final, _ bool,
+) {
 	switch {
-	case !f.Properties.Final():
-		s.sendMessageItem(ctx, frames.NewAsyncToolIntermediateMessage(f.ToolCallID, result).Text, "system")
-	case open:
-		s.sendToolResult(ctx, f.ToolCallID, result)
+	case !final:
+		s.sendFunctionCallMessage(ctx, toolCallID, frames.NewAsyncToolIntermediateMessage(toolCallID, result))
+	case s.callOpen(toolCallID):
+		s.sendToolResult(ctx, toolCallID, result)
 	default:
-		s.sendMessageItem(ctx, frames.NewAsyncToolFinalMessage(f.ToolCallID, result).Text, "system")
+		s.sendFunctionCallMessage(ctx, toolCallID, frames.NewAsyncToolFinalMessage(toolCallID, result))
 	}
-
-	s.mu.Lock()
-	s.sentResults[f.ToolCallID] = true
-	s.resultsAwaitingResponse = true
-	s.mu.Unlock()
 }
 
-// handleFunctionCallCancel settles a canceled call, so the session is not left
-// waiting on it.
-func (s *LLMService) handleFunctionCallCancel(ctx context.Context, f *frames.FunctionCallCancelFrame) {
-	s.mu.Lock()
-	open := s.openCalls[f.ToolCallID]
-	s.mu.Unlock()
-	if !open {
-		return
-	}
-	s.sendToolResult(ctx, f.ToolCallID, frames.ToolResultCanceled)
-	s.recordResult(f.ToolCallID)
+// sendFunctionCallMessage puts a message about a function call into the
+// conversation, as one of the call's items.
+func (s *LLMService) sendFunctionCallMessage(ctx context.Context, toolCallID string, m frames.Message) {
+	item := s.adapter.MessageItem(m.Text, frames.RoleSystem)
+	s.noteAddedManually(item.ID)
+	s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
+	s.contextSync.RecordFunctionCallProviderItem(item.ID, toolCallID)
+}
+
+// onContextSyncCancelFunctionCall answers a canceled call as canceled. The
+// answer closes the call, so the session is not left waiting on it.
+func (s *LLMService) onContextSyncCancelFunctionCall(ctx context.Context, toolCallID string, _ bool) {
+	s.sendToolResult(ctx, toolCallID, frames.ToolResultCanceled)
 }
 
 // createResponse asks the model to respond.
@@ -629,26 +540,18 @@ func (s *LLMService) createResponse(ctx context.Context) {
 			"service", s.Name())
 		return
 	}
-	convo, setup := s.convo, s.needsConversationSetup
+	setup := s.needsConversationSetup
 	s.mu.Unlock()
-	if convo == nil {
-		return
-	}
 
 	if setup {
-		s.LogLLMConversationSetup(ctx, convo)
-		params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
-		if err != nil {
-			s.PushError(ctx, "openai realtime: converting the conversation", err)
+		convo := s.contextSync.CurrentContext()
+		if convo == nil {
+			// Only a context asks for a response, so there is always one here.
 			return
 		}
-		slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
-			"items", len(params.Messages))
-		for _, item := range params.Messages {
-			s.mu.Lock()
-			s.addedManually[item.ID] = true
-			s.mu.Unlock()
-			s.sendEvent(ctx, protocol.NewConversationItemCreateEvent(item))
+		s.LogLLMConversationSetup(ctx, convo)
+		if !s.sendContextItems(ctx, convo) {
+			return
 		}
 		s.sendSessionUpdate(ctx)
 		s.mu.Lock()
@@ -670,6 +573,24 @@ func (s *LLMService) createResponse(ctx context.Context) {
 	}))
 }
 
+// sendContextItems sets the conversation up with an item for each of a context's
+// messages, reporting whether it could convert them. The context sync is told
+// which message, or which function call, each item stands for.
+func (s *LLMService) sendContextItems(ctx context.Context, convo *frames.LLMContext) bool {
+	params, err := s.adapter.LLMInvocationParams(ctx, convo, adapter.Options{})
+	if err != nil {
+		s.PushError(ctx, "openai realtime: converting the conversation", err)
+		return false
+	}
+	slog.DebugContext(ctx, "setting the realtime conversation up", "service", s.Name(),
+		"items", len(params.Messages))
+	for i, item := range params.Messages {
+		s.sendContextItem(ctx, item, params.ItemMessages[i], "")
+	}
+	s.contextSync.ConversationSetUp()
+	return true
+}
+
 // enabledModalities is what a response is made of: audio when the session
 // responds with it, text otherwise. The API takes one modality per response.
 func (s *LLMService) enabledModalities() []protocol.Modality {
@@ -688,11 +609,7 @@ func (s *LLMService) ResetConversation(ctx context.Context) error {
 	s.disconnect(ctx)
 	s.mu.Lock()
 	s.needsConversationSetup = true
-	convo := s.convo
 	s.mu.Unlock()
-	if convo != nil {
-		s.processCompletedCalls(ctx, convo, false)
-	}
 	return s.connect(ctx)
 }
 
@@ -904,13 +821,7 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	conn, cancel, receive := s.conn, s.cancel, s.receiveTask
 	s.conn, s.cancel, s.connCtx, s.receiveTask = nil, nil, nil, nil
 	s.audioResp = nil
-	// A new session knows none of the old call ids, and no response is running
-	// in it.
-	s.openCalls = map[string]bool{}
-	s.responseActive = false
-	s.responseCreateOwed = false
 	s.sessionReady = false
-	s.sentResults = map[string]bool{}
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -921,6 +832,14 @@ func (s *LLMService) disconnect(ctx context.Context) {
 	if receive != nil {
 		_ = s.CancelTask(ctx, receive, processor.DefaultCancelTaskTimeout)
 	}
+	s.contextSync.SessionEnded()
+	// A new session is waiting on none of the old calls, and no response is
+	// running in it.
+	s.mu.Lock()
+	s.openCalls = map[string]bool{}
+	s.responseActive = false
+	s.responseCreateOwed = false
+	s.mu.Unlock()
 }
 
 // tokenUsage converts the wire accounting into the framework's usage shape.
@@ -1061,8 +980,8 @@ func (s *LLMService) handleResponseEvent(ctx context.Context, ev *protocol.Serve
 		// The response takes in everything delivered before it.
 		s.mu.Lock()
 		s.responseActive = true
-		s.resultsAwaitingResponse = false
 		s.mu.Unlock()
+		s.contextSync.ResponseStarted()
 	case "response.output_audio.delta":
 		s.handleAudioDelta(ctx, ev)
 	case "response.output_audio_transcript.delta":
@@ -1072,15 +991,19 @@ func (s *LLMService) handleResponseEvent(ctx context.Context, ev *protocol.Serve
 		if ev.Delta != "" {
 			llmText := frames.NewLLMTextFrame(ev.Delta)
 			llmText.AppendToContext = false
+			llmText.LLMProviderItemID = ev.ItemID
 			_ = s.PushFrame(ctx, llmText, processor.Downstream)
 			ttsText := frames.NewTTSTextFrame(ev.Delta, frames.TextTypeSentence)
 			ttsText.IncludesInterFrameSpaces = true
+			ttsText.LLMProviderItemID = ev.ItemID
 			_ = s.PushFrame(ctx, ttsText, processor.Downstream)
 		}
 	case "response.output_text.delta":
 		// The answer itself, in the text modality.
 		if ev.Delta != "" {
-			_ = s.PushFrame(ctx, frames.NewLLMTextFrame(ev.Delta), processor.Downstream)
+			text := frames.NewLLMTextFrame(ev.Delta)
+			text.LLMProviderItemID = ev.ItemID
+			_ = s.PushFrame(ctx, text, processor.Downstream)
 		}
 	case "response.done":
 		s.handleResponseDone(ctx, ev)
@@ -1137,9 +1060,7 @@ func (s *LLMService) handleResponseDone(ctx context.Context, ev *protocol.Server
 	spoken := s.audioResp != nil
 	s.assistantResponding = false
 	s.responseActive = false
-	// A response asked for while this one was running is owed now, unless this
-	// one took in what it was for.
-	owed := s.responseCreateOwed && s.resultsAwaitingResponse
+	owed := s.responseCreateOwed
 	s.responseCreateOwed = false
 	s.mu.Unlock()
 	// Closed once for the whole response, however many output items it held.
@@ -1147,7 +1068,9 @@ func (s *LLMService) handleResponseDone(ctx context.Context, ev *protocol.Server
 		_ = s.PushFrame(ctx, frames.NewTTSStoppedFrame(), processor.Downstream)
 	}
 	_ = s.PushFrame(ctx, frames.NewLLMFullResponseEndFrame(), processor.Downstream)
-	if owed {
+	// A response asked for while this one was running is owed now, unless this
+	// one took in what it was for.
+	if owed && s.contextSync.HasUnansweredContent() {
 		s.createResponse(ctx)
 	}
 	if ev.Response == nil {
@@ -1217,8 +1140,9 @@ func (s *LLMService) handleTranscriptEvent(ctx context.Context, ev *protocol.Ser
 			processor.Upstream)
 	case "conversation.item.input_audio_transcription.completed":
 		s.Events().Call(ctx, EventConversationItemUpdated, s, ConversationItemEvent{ItemID: ev.ItemID})
-		_ = s.PushFrame(ctx, frames.NewTranscriptionFrame(ev.Transcript, "", frames.NowTimestamp()),
-			processor.Upstream)
+		f := frames.NewTranscriptionFrame(ev.Transcript, "", frames.NowTimestamp())
+		f.LLMProviderItemID = ev.ItemID
+		_ = s.PushFrame(ctx, f, processor.Upstream)
 	default:
 		return false
 	}
@@ -1230,8 +1154,9 @@ func (s *LLMService) handleTranscriptEvent(ctx context.Context, ev *protocol.Ser
 // Canceling a response the session had already finished is a race the
 // interruption path runs into by design: it says the model had stopped, which is
 // what was wanted. So is asking for a response while one is running. Both are
-// logged and the session carries on; anything else is reported and ends the read
-// loop, since the session cannot be relied on afterwards.
+// logged and the session carries on, as it does when the API refuses one change
+// to the conversation. Anything else is reported and ends the read loop, since the
+// session cannot be relied on afterwards.
 func (s *LLMService) handleServerError(ctx context.Context, ev *protocol.ServerEvent) bool {
 	if ev.Error == nil {
 		return false
@@ -1245,6 +1170,12 @@ func (s *LLMService) handleServerError(ctx context.Context, ev *protocol.ServerE
 	switch ev.Error.Code {
 	case "response_cancel_not_active", "conversation_already_has_active_response":
 		slog.DebugContext(ctx, "the realtime session reported a benign error",
+			"service", s.Name(), "code", ev.Error.Code, "message", ev.Error.Message)
+		return false
+	case "item_delete_invalid_item_id", "item_create_invalid_previous_item_id":
+		// The API refused one change to the conversation, and the session
+		// carries on.
+		slog.WarnContext(ctx, "the realtime session refused a change to the conversation",
 			"service", s.Name(), "code", ev.Error.Code, "message", ev.Error.Message)
 		return false
 	}
@@ -1278,24 +1209,38 @@ func (s *LLMService) truncateAudioResponse(ctx context.Context) {
 }
 
 // handleItemAdded takes an item added to the session's conversation: a tool
-// call the model announced is tracked, and the echo of an item this service put
-// in is recognized as such.
+// call the model announced is tracked, the echo of an item this service put in is
+// recognized as such, and an item for what the user said is recorded.
 func (s *LLMService) handleItemAdded(ctx context.Context, item *protocol.ConversationItem) {
 	if item == nil {
 		return
 	}
-	s.trackToolCall(item)
-	s.Events().Call(ctx, EventConversationItemCreated, s, ConversationItemEvent{ItemID: item.ID, Item: item})
 	s.mu.Lock()
 	manual := s.addedManually[item.ID]
-	delete(s.addedManually, item.ID)
-	assistant := !manual && item.Role == roleAssistant
-	if assistant {
-		s.assistantResponding = true
-	}
 	s.mu.Unlock()
-	if assistant {
+	// A function call the model makes. One the service set the conversation up
+	// with is recorded there.
+	if item.Type == protocol.ItemFunctionCall && !manual {
+		s.contextSync.RecordFunctionCallProviderItem(item.ID, item.CallID)
+		s.trackToolCall(item)
+	}
+	s.Events().Call(ctx, EventConversationItemCreated, s, ConversationItemEvent{ItemID: item.ID, Item: item})
+	if manual {
+		s.mu.Lock()
+		delete(s.addedManually, item.ID)
+		s.mu.Unlock()
+		return
+	}
+	switch item.Role {
+	case roleAssistant:
+		s.mu.Lock()
+		s.assistantResponding = true
+		s.mu.Unlock()
 		_ = s.PushFrame(ctx, frames.NewLLMFullResponseStartFrame(), processor.Downstream)
+	case roleUser:
+		// What the user said. An update that arrives before an aggregator writes
+		// the turn to the context deletes this item too.
+		s.contextSync.RecordUserSpeechProviderItem(item.ID)
 	}
 }
 
@@ -1303,7 +1248,7 @@ func (s *LLMService) handleItemAdded(ctx context.Context, item *protocol.Convers
 // here and its arguments finish arriving later, so the name has to be kept until
 // they do.
 func (s *LLMService) trackToolCall(item *protocol.ConversationItem) {
-	if item == nil || item.Type != "function_call" || item.CallID == "" {
+	if item.CallID == "" {
 		return
 	}
 	s.mu.Lock()
@@ -1330,7 +1275,6 @@ func (s *LLMService) runToolCall(ctx context.Context, ev *protocol.ServerEvent) 
 		// with a function_call_output.
 		s.openCalls[ev.CallID] = true
 	}
-	convo := s.convo
 	s.mu.Unlock()
 
 	if !tracked {
@@ -1338,9 +1282,10 @@ func (s *LLMService) runToolCall(ctx context.Context, ev *protocol.ServerEvent) 
 			"service", s.Name(), "tool_call_id", ev.CallID)
 		return
 	}
+	convo := s.contextSync.RecordedContext()
 	if convo == nil {
-		// A call's result is written into the conversation and read back out of
-		// it, so without one there is nowhere for the answer to go.
+		// A call's result is written into the conversation, so without one there
+		// is nowhere for the answer to go.
 		slog.ErrorContext(ctx, "the model called a tool before any conversation reached the service",
 			"service", s.Name(), "function", name)
 		return

@@ -27,6 +27,7 @@ const (
 	keyEventID      = "event_id"
 	keyItem         = "item"
 	keyItemID       = "item_id"
+	keyPreviousID   = "previous_item_id"
 	keyCallID       = "call_id"
 	keyResponse     = "response"
 	keyResponseID   = "response_id"
@@ -214,6 +215,7 @@ var (
 	reqCreate        = &request{kind: kindResponseNew, result: ackResponseStarted}
 	reqCancel        = &request{kind: kindResponseStop, result: ackResponseEnded}
 	reqTruncate      = &request{kind: kindItemTruncate, result: ackItemTruncated}
+	reqDelete        = &request{kind: kindItemDelete, result: ackItemDeleted}
 )
 
 // responseMetadata is a copy of the labels given for every reply.

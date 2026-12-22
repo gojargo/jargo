@@ -1174,7 +1174,7 @@ func (u *UserAggregator) handleContextUpdate(
 		// Wholesale replacement of the conversation (restoring a saved session,
 		// resetting the conversation).
 		pendingBefore := pendingToolCallIDs(u.context)
-		u.context.SetMessages(fr.Messages)
+		fr.ApplyTo(u.context)
 		if err := cancelFunctionCallsRemoved(ctx, u, u.context, pendingBefore, processor.Downstream); err != nil {
 			return err
 		}
@@ -2210,7 +2210,7 @@ func (a *AssistantAggregator) handleMessagesUpdate(ctx context.Context, fr *fram
 		a.context.ApplyRealtimePatch(fr.RealtimePatch)
 	} else {
 		a.warnIfNoPatchFromRealtimeService(ctx, fr)
-		a.context.SetMessages(fr.Messages)
+		fr.ApplyTo(a.context)
 	}
 	if err := cancelFunctionCallsRemoved(ctx, a, a.context, pendingBefore, processor.Upstream); err != nil {
 		return err

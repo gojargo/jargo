@@ -67,6 +67,10 @@ type S2SConfig struct {
 func (c S2SConfig) Validate() error { return validateConfig(c, c.Credentials) }
 
 // LiveLLMService is the Vertex AI Live speech-to-speech LLM service NewS2S builds.
+//
+// It applies a context edit as live.LLMService does: the Live API only adds to
+// the end of its conversation, so an update or a transform that does anything
+// else changes the LLMContext only.
 type LiveLLMService struct {
 	*live.LLMService
 }

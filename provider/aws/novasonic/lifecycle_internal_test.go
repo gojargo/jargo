@@ -324,27 +324,11 @@ func TestAnUnhandledToolUseIsAnError(t *testing.T) {
 	})
 }
 
-// A tool result is sent as a block of its own naming the call it answers, once;
-// a placeholder for a call still running or canceled is not sent.
-func TestToolResultsFromTheConversation(t *testing.T) {
+// A tool result is sent as a block of its own naming the call it answers.
+func TestAToolResultIsABlockOfItsOwn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, st := liveStream(t)
-		convo := frames.NewLLMContext("")
-		convo.AddMessage(frames.Message{Role: frames.RoleUser, ToolResults: []frames.ToolResult{
-			{ID: "running", Content: frames.ToolResultInProgress},
-			{ID: "canceled", Content: frames.ToolResultCanceled},
-			{ID: "done", Content: weather},
-		}})
-		// The service keeps the first conversation; a later report carries the
-		// results.
-		h.s.mu.Lock()
-		h.s.convo = convo
-		h.s.mu.Unlock()
-		h.seed(t, convo)
-		h.seed(t, convo)
-		if n := st.toolResults(); n != 1 {
-			t.Fatalf("tool results sent = %d, want the finished one once", n)
-		}
+		h.push(t, novaResult(true, true))
 		var start, result map[string]any
 		for _, e := range st.events() {
 			if e.name == "contentStart" && e.body["type"] == "TOOL" {
@@ -355,8 +339,28 @@ func TestToolResultsFromTheConversation(t *testing.T) {
 			}
 		}
 		cfg, _ := start["toolResultInputConfiguration"].(map[string]any)
-		if cfg["toolUseId"] != "done" || start["role"] != "TOOL" || result[keyContent] != weather {
+		if cfg["toolUseId"] != "call_1" || start["role"] != "TOOL" || result[keyContent] != weather {
 			t.Errorf("block = %v / %v", start, result)
+		}
+	})
+}
+
+// A result is sent as its frame passes, never read out of the conversation: one
+// that code wrote straight into it answers no call the model waits on.
+func TestToolResultsInTheConversationAreNotSent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t, Config{})
+		convo := frames.NewLLMContext("")
+		h.seed(t, convo)
+		st := h.client.stream(t, 0)
+		convo.AddMessage(frames.Message{Role: frames.RoleUser, ToolResults: []frames.ToolResult{
+			{ID: "running", Content: frames.ToolResultInProgress},
+			{ID: "canceled", Content: frames.ToolResultCanceled},
+			{ID: "done", Content: weather},
+		}})
+		h.seed(t, convo)
+		if got := st.toolResults(); len(got) != 0 {
+			t.Errorf("tool results = %+v, want none", got)
 		}
 	})
 }

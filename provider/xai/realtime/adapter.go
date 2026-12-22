@@ -5,11 +5,9 @@
 package realtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
-	"strings"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/provider/openai/chat"
@@ -23,19 +21,6 @@ const (
 	contentOutputText = "output_text"
 )
 
-// The text wrapped around a conversation packed into one message, telling the
-// model what it is reading and what to do once it has.
-const (
-	packedIntro = `
-        This is a previously saved conversation. Please treat this conversation history as a
-        starting point for the current conversation.`
-	packedTrailer = `
-        This is the end of the previously saved conversation. Please continue the conversation
-        from here. If the last message is a user instruction or question, act on that instruction
-        or answer the question. If the last message is an assistant response, simply say that you
-        are ready to continue the conversation.`
-)
-
 // Params is what a session takes from the conversation: its system
 // instruction, the items to seed it with, and its tools.
 type Params struct {
@@ -43,6 +28,9 @@ type Params struct {
 	SystemInstruction string
 	// Messages are the items to seed the session with.
 	Messages []ConversationItem
+	// ItemMessages is, for each item of Messages, the context message it was made
+	// from, behind the pointer the conversation holds it by.
+	ItemMessages []*frames.Message
 	// Tools are the tools the session carries, in the API's form: rendered
 	// from the universal form, or passed through as the service was configured
 	// with them.
@@ -72,13 +60,21 @@ func (*Adapter) IDForLLMSpecificMessages() string { return "grok-realtime" }
 func (a *Adapter) LLMInvocationParams(
 	_ context.Context, convo *frames.LLMContext, opts adapter.Options,
 ) (Params, error) {
-	items, fromContext, err := a.fromMessages(convo.System(), convo.MessagesFor(a.IDForLLMSpecificMessages()))
-	if err != nil {
-		return Params{}, err
+	messages, fromContext := leadingSystem(convo)
+	var (
+		items        []ConversationItem
+		itemMessages []*frames.Message
+	)
+	for _, m := range messages {
+		for _, item := range a.ToConversationItems(*m) {
+			items = append(items, item)
+			itemMessages = append(itemMessages, m)
+		}
 	}
 	return Params{
 		SystemInstruction: a.ResolveSystemInstruction(fromContext, opts.SystemInstruction, true),
 		Messages:          items,
+		ItemMessages:      itemMessages,
 		Tools:             a.realtimeSessionTools(convo.ToolsSchema(), opts),
 	}, nil
 }
@@ -117,96 +113,78 @@ func toolList(tools []map[string]any) []any {
 	return out
 }
 
-// fromMessages converts the conversation's prompt and messages into the items a
-// session is seeded with, returning the prompt as the instruction it carries.
-//
-// The realtime API does not take a long history item by item, so a single user
-// message goes in as it stands, and anything more is packed into one user
-// message holding the whole history, with a word to the model on what it is
-// reading. Messages written for another provider, or for this one, are left
-// out: a packed history cannot carry them.
-func (a *Adapter) fromMessages(system string, all []frames.Message) ([]ConversationItem, string, error) {
-	msgs := make([]frames.Message, 0, len(all))
-	for _, m := range all {
-		if m.IsLLMSpecific() {
-			continue
-		}
-		// The API takes no system or developer messages, so they are the user's.
-		if m.Role == frames.RoleSystem || m.Role == frames.RoleDeveloper {
-			m.Role = frames.RoleUser
-		}
-		msgs = append(msgs, m)
+// leadingSystem returns the conversation's messages and its system prompt: the
+// system field, or else a system message the conversation opens with, which
+// becomes the session's instructions and is left out of the messages.
+func leadingSystem(convo *frames.LLMContext) ([]*frames.Message, string) {
+	messages := convo.MessagePointers()
+	if system := convo.System(); system != "" {
+		return messages, system
 	}
-	if len(msgs) == 0 {
-		return nil, system, nil
+	if len(messages) == 0 || messages[0].IsLLMSpecific() || messages[0].Role != frames.RoleSystem {
+		return messages, ""
 	}
-	if len(msgs) == 1 && msgs[0].Role == frames.RoleUser && len(msgs[0].ToolResults) == 0 {
-		item, err := fromMessage(msgs[0])
-		if err != nil {
-			return nil, "", err
-		}
-		return []ConversationItem{item}, system, nil
+	first := messages[0]
+	if len(first.Content) > 0 {
+		return messages[1:], first.Content[0].Text
 	}
-
-	history, err := chat.ToMessages(msgs, false)
-	if err != nil {
-		return nil, "", err
-	}
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(history); err != nil {
-		return nil, "", err
-	}
-	item := NewConversationItem(ItemMessage)
-	item.Role = string(frames.RoleUser)
-	item.Content = []ItemContent{{
-		Type: contentInputText,
-		Text: strings.Join([]string{packedIntro, strings.TrimSuffix(buf.String(), "\n"), packedTrailer}, "\n\n"),
-	}}
-	return []ConversationItem{item}, system, nil
+	return messages[1:], first.Text
 }
 
-// fromMessage converts one message into an item: a user message, its text
-// parts joined, or the first call of an assistant message calling functions.
-func fromMessage(m frames.Message) (ConversationItem, error) {
-	switch {
-	case m.Role == frames.RoleUser:
-		text := m.Text
-		if len(m.Content) > 0 {
-			parts := make([]string, 0, len(m.Content))
-			for _, p := range m.Content {
-				if p.Type != frames.ContentPartText {
-					slog.Error("unhandled content type in a conversation message", "type", p.Type)
-					continue
-				}
-				if p.Text != "" {
-					parts = append(parts, p.Text)
-				}
+// ToConversationItems converts a context message to the conversation items that
+// carry it, in the order they go into the conversation.
+//
+// A message's text becomes a message item (see MessageItem), each function call
+// of an assistant message a function_call item, and a function call's result a
+// function_call_output item. A result that has yet to arrive gets no item, and
+// neither does a message in a provider's own format.
+func (a *Adapter) ToConversationItems(m frames.Message) []ConversationItem {
+	if m.IsLLMSpecific() {
+		return nil
+	}
+	var items []ConversationItem
+	if len(m.ToolResults) > 0 {
+		for _, r := range m.ToolResults {
+			if r.Content == frames.ToolResultInProgress {
+				continue
 			}
-			text = strings.TrimSpace(strings.Join(parts, " "))
+			item := NewConversationItem(ItemFunctionCallOutput)
+			item.CallID, item.Output = r.ID, &r.Content
+			items = append(items, item)
 		}
-		item := NewConversationItem(ItemMessage)
-		item.Role = string(frames.RoleUser)
-		item.Content = []ItemContent{{Type: contentInputText, Text: text}}
-		return item, nil
-	case m.Role == frames.RoleAssistant && len(m.ToolCalls) > 0:
-		call := m.ToolCalls[0]
+		return items
+	}
+	if text := m.StandardText(); text != "" {
+		items = append(items, a.MessageItem(text, m.Role))
+	}
+	for _, call := range m.ToolCalls {
 		item := NewConversationItem(ItemFunctionCall)
 		item.CallID, item.Name, item.Arguments = call.ID, call.Name, string(call.Args)
-		return item, nil
-	default:
-		return ConversationItem{}, &adapter.ConversionError{Cause: &unhandledMessageError{role: string(m.Role)}}
+		items = append(items, item)
 	}
+	return items
 }
 
-// unhandledMessageError reports a message the API has no item for.
-type unhandledMessageError struct{ role string }
-
-// Error implements error.
-func (e *unhandledMessageError) Error() string {
-	return "xairealtime: unhandled message with role " + e.role
+// MessageItem builds the message item that carries text in a context message's
+// role.
+//
+// A user or an assistant message keeps its role. Any other becomes a user item:
+// the model does not answer a system item that the conversation ends on.
+func (*Adapter) MessageItem(text string, role frames.Role) ConversationItem {
+	itemRole := roleUser
+	if role == frames.RoleAssistant {
+		itemRole = roleAssistant
+	}
+	// An assistant message's text is output_text. Any other message's is
+	// input_text.
+	contentType := contentInputText
+	if itemRole == roleAssistant {
+		contentType = contentOutputText
+	}
+	item := NewConversationItem(ItemMessage)
+	item.Role = itemRole
+	item.Content = []ItemContent{{Type: contentType, Text: text}}
+	return item
 }
 
 // ToProviderToolsFormat implements adapter.LLMAdapter. The API flattens a
@@ -251,8 +229,7 @@ func functionFormat(t frames.Tool) map[string]any {
 }
 
 // MessagesForLogging implements adapter.LLMAdapter. It renders the
-// conversation in the universal form, as the session receives it before it is
-// packed (see chat.UniversalMessagesForLogging).
+// conversation in the universal form (see chat.UniversalMessagesForLogging).
 func (a *Adapter) MessagesForLogging(convo *frames.LLMContext) []map[string]any {
 	return chat.UniversalMessagesForLogging(convo, a.IDForLLMSpecificMessages())
 }

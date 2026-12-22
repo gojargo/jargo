@@ -47,12 +47,13 @@ const (
 	keyText         = "text"
 	keyTurnComplete = "turnComplete"
 	// The keys of the client messages that carry content and realtime input,
-	// of a content's parts, and the role of the user's turns.
+	// of a content's parts, and the roles of the user's and the model's turns.
 	keyClientContent = "clientContent"
 	keyRealtimeInput = "realtimeInput"
 	keyParts         = "parts"
 	keyTurns         = "turns"
 	roleUser         = "user"
+	roleModel        = "model"
 )
 
 // Config configures the Gemini Live service.

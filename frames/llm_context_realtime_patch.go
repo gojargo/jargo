@@ -41,11 +41,21 @@ type LLMContextRealtimePatch struct {
 	Appends []*Message
 
 	// id identifies the patch in the record a context keeps of the patches it
-	// has applied.
-	id uint64
+	// has applied. It is given out when it is first asked for, so a patch built
+	// as a literal has one too.
+	id atomic.Uint64
 }
 
-// lastRealtimePatchID is the id given to the last patch built.
+// identifier returns the patch's id.
+func (p *LLMContextRealtimePatch) identifier() uint64 {
+	if id := p.id.Load(); id != 0 {
+		return id
+	}
+	p.id.CompareAndSwap(0, lastRealtimePatchID.Add(1))
+	return p.id.Load()
+}
+
+// lastRealtimePatchID is the last id given to a patch.
 //
 //nolint:gochecknoglobals // the process-wide counter patch ids come from
 var lastRealtimePatchID atomic.Uint64
@@ -53,7 +63,7 @@ var lastRealtimePatchID atomic.Uint64
 // NewLLMContextRealtimePatch builds a patch that adds messages at the end of a
 // conversation. It changes nothing when there are none.
 func NewLLMContextRealtimePatch(appends ...*Message) *LLMContextRealtimePatch {
-	return &LLMContextRealtimePatch{Appends: appends, id: lastRealtimePatchID.Add(1)}
+	return &LLMContextRealtimePatch{Appends: appends}
 }
 
 // NewLLMContextRealtimePatchFromDiff works out the patch that turns messages
@@ -166,7 +176,7 @@ func pairKeptMessages(messages, newMessages []*Message) []keptMessage {
 		if _, ok := held[n]; ok {
 			return false
 		}
-		return reflect.DeepEqual(m, n)
+		return sameContent(m, n)
 	}
 
 	// The two lists of a patch mostly agree at both ends. Pairing those messages
@@ -224,6 +234,27 @@ func longestCommonPairs(start, rows, columns int, paired func(index, newIndex in
 		}
 	}
 	return pairs
+}
+
+// sameContent reports whether two messages are equal. A field that lists nothing
+// is the same as one that is not set.
+func sameContent(a, b *Message) bool {
+	return reflect.DeepEqual(withoutEmptyLists(a), withoutEmptyLists(b))
+}
+
+// withoutEmptyLists returns a copy of a message whose empty lists are nil.
+func withoutEmptyLists(m *Message) Message {
+	out := *m
+	if len(out.Content) == 0 {
+		out.Content = nil
+	}
+	if len(out.ToolCalls) == 0 {
+		out.ToolCalls = nil
+	}
+	if len(out.ToolResults) == 0 {
+		out.ToolResults = nil
+	}
+	return out
 }
 
 func messageSet(messages []*Message) map[*Message]struct{} {

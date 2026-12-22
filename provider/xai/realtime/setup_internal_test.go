@@ -96,8 +96,8 @@ func TestAManualTurnAsksForAResponseDirectly(t *testing.T) {
 	s.live.SessionProperties = settings.Set(SessionProperties{TurnDetection: NoTurnDetection()})
 	s.mu.Lock()
 	s.needsConversationSetup = true
-	s.convo.AddUserMessage("Hello")
 	s.mu.Unlock()
+	s.contextSync.RecordedContext().AddUserMessage("Hello")
 
 	onLoop(s, func() { s.handleUserStoppedSpeaking(t.Context()) })
 	settle()
