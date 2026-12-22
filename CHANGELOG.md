@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.
+- `SetSystemInstruction` on an OpenAI, Azure or xAI Realtime service reaches the session. The session properties kept the prompt the service was built with, so the session opened with that one, and an empty instruction never removed it.
+- Clearing the system instruction of an OpenAI or Azure Realtime service with an `LLMUpdateSettingsFrame` clears it in the session too. The old prompt was sent again.
+- An OpenAI or Azure Realtime service takes the model and the instructions from `Config.SessionProperties` when `Config.Model` and `Config.Instructions` are empty. They were replaced by the default model and by no instructions.
+- An input transport whose audio filter is taken away with `SetAudioInFilter(nil)` after its setup no longer panics as it cleans up.
 - The end of a pipeline no longer waits forever on a TTS service whose playback task has failed.
 - A TTS service passes the end of a response, and an `EndFrame`, on before the provider closes the turn out, so neither waits for the provider.
 - A TTS service that reconnects ends the audio contexts of the lost connection right away. When a refused handshake asked for a wait, they stayed open through it. New optional `wsservice.ReconnectPreparer`.
