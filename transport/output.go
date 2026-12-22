@@ -68,9 +68,6 @@ type BaseOutput struct {
 	// filter fails to start or fails while filtering, so audio passes through
 	// unfiltered.
 	filter audio.Filter
-	// filterStarted reports whether Setup started the output filter, which
-	// Cleanup then stops, whether or not it came up.
-	filterStarted bool
 
 	sendersMu sync.RWMutex
 	senders   map[string]*mediaSender
@@ -273,7 +270,6 @@ func (bo *BaseOutput) Setup(ctx context.Context, s processor.Setup) error {
 	// The filter starts here and stops in Cleanup, the only two calls guaranteed
 	// to happen exactly once.
 	if bo.filter != nil {
-		bo.filterStarted = true
 		if err := bo.filter.Start(ctx, bo.sampleRate); err != nil {
 			bo.disableAudioOutFilter(ctx, "Audio output filter failed to start", err)
 		}
@@ -408,8 +404,7 @@ func (bo *BaseOutput) Cleanup(ctx context.Context) error {
 		// failed, to release whatever its Start acquired before failing. The
 		// audio tasks have finished by now, so no Filter call can race with
 		// this Stop.
-		if bo.filterStarted {
-			bo.filterStarted = false
+		if bo.params.AudioOutFilter != nil {
 			_ = bo.params.AudioOutFilter.Stop(ctx)
 		}
 	})

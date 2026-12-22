@@ -32,9 +32,6 @@ type BaseInput struct {
 	filter audio.Filter
 
 	sampleRate int
-	// filterStarted reports whether Setup started the input filter, which
-	// Cleanup then stops, whether or not it came up.
-	filterStarted bool
 
 	// audioTask is the audio task. It is created and canceled from the frame
 	// handling only.
@@ -271,7 +268,6 @@ func (bi *BaseInput) Setup(ctx context.Context, s processor.Setup) error {
 	// stop, which a filter holding a shared resource pays for by taking that
 	// resource twice.
 	if bi.filter != nil {
-		bi.filterStarted = true
 		if err := bi.filter.Start(ctx, bi.sampleRate); err != nil {
 			bi.disableAudioInFilter(ctx, "Audio input filter failed to start", err)
 		}
@@ -355,8 +351,7 @@ func (bi *BaseInput) Cleanup(ctx context.Context) error {
 		// failed, to release whatever its Start acquired before failing. The
 		// audio task has finished by now, so no Filter call can race with this
 		// Stop.
-		if bi.filterStarted {
-			bi.filterStarted = false
+		if bi.params.AudioInFilter != nil {
 			_ = bi.params.AudioInFilter.Stop(ctx)
 		}
 	})

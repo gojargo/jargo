@@ -14,9 +14,11 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/clock"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
 )
@@ -478,6 +480,28 @@ func TestSetAudioInFilterReplacesTheFilter(t *testing.T) {
 
 		if got := filter.recorded(); !slices.Contains(got, control.Name()) {
 			t.Errorf("filter calls = %q, want the control frame", got)
+		}
+	})
+}
+
+// The transport stops the filter it holds as it cleans up, so one taken away
+// after the setup started it leaves nothing to stop.
+func TestAnInputFilterTakenAwayAfterSetupLeavesNothingToStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		filter := &failingFilter{}
+		params := transport.DefaultParams()
+		params.AudioInFilter = filter
+		in := newFakeInput(params, 0)
+		if err := in.Setup(ctx, processor.Setup{Clock: clock.NewSystem(), AudioInSampleRate: 16000}); err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+		in.SetAudioInFilter(nil)
+		if err := in.Cleanup(ctx); err != nil {
+			t.Fatalf("cleanup: %v", err)
+		}
+		if got := filter.stops.Load(); got != 0 {
+			t.Errorf("filter stopped %d times, want never", got)
 		}
 	})
 }
