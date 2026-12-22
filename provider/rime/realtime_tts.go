@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -633,14 +634,10 @@ func (s *realtimeSynthesizer) RunTTS(
 	}
 	// The connection's state is unknown from here, so the sentence's speech is
 	// stopped and the connection is dropped and dialed again.
-	if yield != nil {
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
-	}
+	ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 	s.Disconnect(ctx)
 	s.Connect(ctx)
-	return fmt.Errorf("rime tts: %w", err)
+	return nil
 }
 
 // Compile-time checks that the synthesizer answers to everything the base asks

@@ -31,6 +31,7 @@ package tts
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -1862,6 +1863,9 @@ func (b *Base) ttsProcessGenerator(ctx context.Context, contextID, text string) 
 	yielding := false
 	appendYielded := func(f frames.Frame) {
 		b.onLoop(func() {
+			if ef, failed := f.(frames.ErrorReport); failed {
+				b.recordSynthesisError(contextID, ef.ErrorInfo())
+			}
 			b.AppendToAudioContext(contextID, f)
 			if _, audio := f.(*frames.TTSAudioRawFrame); audio {
 				yielding = true
@@ -1897,12 +1901,26 @@ func (b *Base) ttsProcessGenerator(ctx context.Context, contextID, text string) 
 		return
 	}
 	if err != nil {
-		if c := b.audioContextFor(contextID); c != nil {
-			c.span.RecordError(err)
-		}
-		b.PushError(ctx, "tts synthesis failed", err)
+		// Behind the speech the provider yielded before failing.
+		ef := frames.NewErrorFrame("tts synthesis failed")
+		ef.Err = err
+		appendYielded(ef)
 	}
 	b.setYieldsSync(yielding)
+}
+
+// recordSynthesisError records an error the provider reported on the span of
+// the context it was synthesizing.
+func (b *Base) recordSynthesisError(contextID string, ef *frames.ErrorFrame) {
+	c := b.audioContextFor(contextID)
+	if c == nil {
+		return
+	}
+	err := ef.Err
+	if err == nil {
+		err = errors.New(ef.Error) //nolint:err113 // the provider's own message
+	}
+	c.span.RecordError(err)
 }
 
 // setSynthesizing records whether a provider request is running for the

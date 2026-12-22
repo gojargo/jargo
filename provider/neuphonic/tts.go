@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service"
@@ -320,14 +321,10 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 			// Interrupted, which says nothing about the connection.
 			return err
 		}
-		if yield != nil {
-			stopped := frames.NewTTSStoppedFrame()
-			stopped.ContextID = contextID
-			_ = yield(stopped)
-		}
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		s.Disconnect(ctx)
 		s.Connect(ctx)
-		return fmt.Errorf("neuphonic tts: %w", err)
+		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)
 	return nil

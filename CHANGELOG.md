@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A TTS service passes the end of a response, and an `EndFrame`, on before the provider closes the turn out, so neither waits for the provider.
 - A TTS service that reconnects ends the audio contexts of the lost connection right away. When a refused handshake asked for a wait, they stayed open through it. New optional `wsservice.ReconnectPreparer`.
 - An interruption arriving while a service connects or sends text to a TTS provider is no longer taken for a failed connection: it is not counted toward giving up, not reported as an error, and does not drop the connection along with its other contexts.
+- A TTS failure is reported in its place in the speech, after the audio ahead of it, instead of at once. The WebSocket TTS services report text they could not send before they drop the connection.
 
 ## [1.10.0] - 2026-12-22
 

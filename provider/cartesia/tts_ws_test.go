@@ -193,6 +193,8 @@ func (h *ttsHost) AppendToAudioContext(_ string, f frames.Frame) {
 		h.frames = append(h.frames, "audio")
 	case *frames.TTSStoppedFrame:
 		h.frames = append(h.frames, "stopped")
+	case *frames.ErrorFrame:
+		h.frames = append(h.frames, "error")
 	}
 }
 
@@ -672,8 +674,18 @@ func TestRunTTSDialError(t *testing.T) {
 
 	s := newSynthesizer(ttsConfig("ws" + strings.TrimPrefix(srv.URL, "http")))
 	s.SetAudioContextHost(&ttsHost{})
-	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err == nil {
-		t.Fatal("RunTTS on a refused session = nil, want an error")
+	var yielded []frames.Frame
+	if err := s.RunTTS(t.Context(), "hi", "c1", func(f frames.Frame) error {
+		yielded = append(yielded, f)
+		return nil
+	}); err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
+	}
+	if len(yielded) != 2 {
+		t.Fatalf("yielded %v, want the failure and the speech stopped", yielded)
+	}
+	if ef, ok := yielded[0].(*frames.ErrorFrame); !ok || ef.Err == nil {
+		t.Errorf("yielded %v first, want the failure", yielded[0])
 	}
 }
 
@@ -696,14 +708,14 @@ func TestRunTTSFailedSendReconnects(t *testing.T) {
 		host.AppendToAudioContext("c1", f)
 		return nil
 	}
-	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err == nil {
-		t.Fatal("RunTTS on a dead connection = nil, want the send error")
+	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
 	host.mu.Lock()
 	order := slices.Clone(host.frames)
 	host.mu.Unlock()
-	if !slices.Equal(order, []string{"stopped"}) {
-		t.Errorf("context frames = %v, want the speech stopped", order)
+	if !slices.Equal(order, []string{"error", "stopped"}) {
+		t.Errorf("context frames = %v, want the failure, then the speech stopped", order)
 	}
 	if !s.Connected() || !s.ws.ReceiveTaskRunning() {
 		t.Error("the connection was not dialed again after the failed send")

@@ -683,14 +683,10 @@ func (s *ttsSynthesizer) RunTTS(
 			// Interrupted, which says nothing about the connection.
 			return err
 		}
-		if yield != nil {
-			stopped := frames.NewTTSStoppedFrame()
-			stopped.ContextID = contextID
-			_ = yield(stopped)
-		}
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		s.Disconnect(ctx)
 		s.Connect(ctx)
-		return fmt.Errorf("xai tts: unknown error occurred: %w", err)
+		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)
 	return nil

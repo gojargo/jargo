@@ -22,13 +22,16 @@ func (e brokenError) ErrorInfo() *frames.ErrorFrame {
 	return &frames.ErrorFrame{Error: e.missing.Error}
 }
 
-// brokenSynth yields a report that ends the playback task.
-type brokenSynth struct{}
+// brokenSynth appends a report that ends the playback task.
+type brokenSynth struct{ host AudioContextHost }
 
-func (brokenSynth) SampleRate() int { return alignSampleRate }
+func (s *brokenSynth) SetAudioContextHost(h AudioContextHost) { s.host = h }
 
-func (brokenSynth) RunTTS(_ context.Context, _, _ string, yield func(frames.Frame) error) error {
-	return yield(brokenError{ErrorFrame: frames.NewErrorFrame("broken")})
+func (*brokenSynth) SampleRate() int { return alignSampleRate }
+
+func (s *brokenSynth) RunTTS(_ context.Context, _, contextID string, _ func(frames.Frame) error) error {
+	s.host.AppendToAudioContext(contextID, brokenError{ErrorFrame: frames.NewErrorFrame("broken")})
+	return nil
 }
 
 // TestTheEndIsNotHeldByAPlaybackTaskThatFailed checks the pipeline still ends
@@ -41,7 +44,7 @@ func TestTheEndIsNotHeldByAPlaybackTaskThatFailed(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				down := runBase(t, newTestBase("BrokenTTS", brokenSynth{}), send...)
+				down := runBase(t, newTestBase("BrokenTTS", &brokenSynth{}), send...)
 				if !slices.ContainsFunc(down, func(f frames.Frame) bool { _, ok := f.(*frames.EndFrame); return ok }) {
 					t.Error("the EndFrame did not reach the end of the pipeline")
 				}

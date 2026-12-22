@@ -504,8 +504,15 @@ func TestTTSReportsAnUnreachableEndpoint(t *testing.T) {
 	})
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
 
-	if err := s.RunTTS(t.Context(), "hello", "c1", nil); !errors.Is(err, errTTSNotConnected) {
-		t.Errorf("RunTTS = %v, want it failing for want of a connection", err)
+	var yielded []frames.Frame
+	if err := s.RunTTS(t.Context(), "hello", "c1", func(f frames.Frame) error {
+		yielded = append(yielded, f)
+		return nil
+	}); err != nil {
+		t.Errorf("RunTTS = %v, want the failure yielded", err)
+	}
+	if efs := framesOf[*frames.ErrorFrame](yielded); len(efs) != 1 || !errors.Is(efs[0].Err, errTTSNotConnected) {
+		t.Errorf("yielded %v, want the sentence failing for want of a connection", yielded)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -548,11 +555,12 @@ func TestTTSFailedSendReconnects(t *testing.T) {
 		yielded = append(yielded, f)
 		return nil
 	}
-	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err == nil {
-		t.Fatal("RunTTS on a dead connection = nil, want the send error")
+	if err := s.RunTTS(t.Context(), "hi", "c1", yield); err != nil {
+		t.Fatalf("RunTTS = %v, want the failure yielded", err)
 	}
-	if len(yielded) != 1 || len(framesOf[*frames.TTSStoppedFrame](yielded)) != 1 {
-		t.Errorf("yielded %v, want the speech stopped", yielded)
+	if len(yielded) != 2 || len(framesOf[*frames.ErrorFrame](yielded[:1])) != 1 ||
+		len(framesOf[*frames.TTSStoppedFrame](yielded[1:])) != 1 {
+		t.Errorf("yielded %v, want the failure, then the speech stopped", yielded)
 	}
 	if !s.Connected() || !s.ws.ReceiveTaskRunning() || endpoint.dialCount() != 2 {
 		t.Error("the connection was not dialed again after the failed send")

@@ -18,6 +18,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -103,7 +104,7 @@ var routineErrorTypes = map[string]bool{
 	"service_restart":    true,
 }
 
-// errReconnecting is returned for text sent while the receive loop is
+// errReconnecting is reported for text sent while the receive loop is
 // redialing, and so owns the connection.
 //
 //nolint:gochecknoglobals // sentinel error
@@ -944,8 +945,8 @@ func (s *synthesizer) RunTTS(
 ) error {
 	if s.ws.ReconnectInProgress() {
 		// The receive loop owns the connection until it reconnects.
-		s.yieldStopped(contextID, yield)
-		return errReconnecting
+		ttsstream.Failed(yield, contextID, "AssemblyAI TTS is reconnecting; text not spoken", errReconnecting)
+		return nil
 	}
 
 	if err := s.sendText(ctx, text, contextID); err != nil {
@@ -953,10 +954,10 @@ func (s *synthesizer) RunTTS(
 			// Interrupted, which says nothing about the connection.
 			return err
 		}
-		s.yieldStopped(contextID, yield)
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("AssemblyAI TTS error: %v", err), err)
 		s.Disconnect(ctx)
 		s.Connect(ctx)
-		return fmt.Errorf("assemblyai tts: %w", err)
+		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)
 	return nil
@@ -1006,16 +1007,6 @@ func (s *synthesizer) sendText(ctx context.Context, text, contextID string) erro
 	s.nextFlushID++
 	s.mu.Unlock()
 	return s.sendMessage(ctx, map[string]any{fieldType: ttsMsgFlush})
-}
-
-// yieldStopped ends the context of text that will not be spoken.
-func (s *synthesizer) yieldStopped(contextID string, yield func(f frames.Frame) error) {
-	if yield == nil {
-		return
-	}
-	stopped := frames.NewTTSStoppedFrame()
-	stopped.ContextID = contextID
-	_ = yield(stopped)
 }
 
 // splitRunes cuts text into pieces of at most size characters.

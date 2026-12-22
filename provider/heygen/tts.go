@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gojargo/jargo/errclass"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/ttsstream"
 	"github.com/gojargo/jargo/internal/validate"
 	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/processor"
@@ -721,12 +722,7 @@ func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield 
 			// Interrupted, which says nothing about the connection.
 			return err
 		}
-		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
-		ef.Err = err
-		_ = yield(ef)
-		stopped := frames.NewTTSStoppedFrame()
-		stopped.ContextID = contextID
-		_ = yield(stopped)
+		ttsstream.Failed(yield, contextID, fmt.Sprintf("Unknown error occurred: %v", err), err)
 		return nil
 	}
 	tts.StartUsageMetrics(ctx, text)
