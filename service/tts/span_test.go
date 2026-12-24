@@ -131,6 +131,60 @@ func spanWithText(
 	return nil, nil
 }
 
+// instantSynth answers every request with 10 ms of silence.
+type instantSynth struct{}
+
+func (instantSynth) SampleRate() int { return orderingSampleRate }
+
+func (instantSynth) RunTTS(_ context.Context, _, _ string, yield func(frames.Frame) error) error {
+	return yield(frames.NewTTSAudioRawFrame(make([]byte, orderingSampleRate/100*2), orderingSampleRate, 1))
+}
+
+// speakTokens speaks one LLM response, streamed as tokens, and returns the
+// attributes of its span.
+func speakTokens(t *testing.T, mode tts.TextAggregationMode, tokens ...string) map[attribute.Key]attribute.Value {
+	t.Helper()
+	svc := newTestTTS("TracedTTS", instantSynth{}, tts.WithTextAggregationMode(mode))
+	spans := tracedTTS(t, svc, func(task *pipeline.Worker) {
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		for _, token := range tokens {
+			task.QueueFrame(frames.NewLLMTextFrame(token))
+		}
+		task.QueueFrame(frames.NewLLMFullResponseEndFrame())
+	})
+	if len(spans) != 1 {
+		t.Fatalf("%d tts spans, want 1", len(spans))
+	}
+	attrs := map[attribute.Key]attribute.Value{}
+	for _, kv := range spans[0].Attributes() {
+		attrs[kv.Key] = kv.Value
+	}
+	return attrs
+}
+
+// The span of a reply reads as it was spoken, whether its text was streamed a
+// token at a time or sent a sentence at a time.
+func TestTheSpanTextReadsAsItWasSpoken(t *testing.T) {
+	const want = "That's unbelievable! See you."
+	for name, mode := range map[string]tts.TextAggregationMode{
+		"streamed tokens": tts.TextAggregationModeToken,
+		"sentences":       tts.TextAggregationModeSentence,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				attrs := speakTokens(t, mode, "That's", " un", "believ", "able", "!", " See", " you", ".")
+				if got := attrs["text"].AsString(); got != want {
+					t.Errorf("text = %q, want %q", got, want)
+				}
+				if got := attrs["metrics.character_count"].AsInt64(); mode == tts.TextAggregationModeToken &&
+					got != int64(len(want)) {
+					t.Errorf("character count = %d, want %d", got, len(want))
+				}
+			})
+		})
+	}
+}
+
 // An utterance the user cut into keeps the time to first byte measured while it
 // played, and is marked as cut off.
 func TestAnInterruptedSpanKeepsItsTTFB(t *testing.T) {

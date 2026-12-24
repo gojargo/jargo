@@ -263,17 +263,18 @@ func newAudioContext(spanCtx context.Context, span trace.Span) *audioContext {
 }
 
 // addText records a sentence sent on this context, and the characters it cost,
-// and puts the utterance so far on the open span. Providers bill per character,
+// and puts the utterance so far on the open span, its pieces joined by separator.
+// Providers bill per character,
 // and the count is in runes because that is the unit they bill in: an accented
 // character is one character, not the two bytes it occupies.
-func (c *audioContext) addText(text string) {
+func (c *audioContext) addText(text, separator string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.texts = append(c.texts, text)
 	c.chars += utf8.RuneCountInString(text)
 	if !c.spanEnded {
 		c.span.SetAttributes(
-			attribute.String("text", strings.Join(c.texts, " ")),
+			attribute.String("text", strings.Join(c.texts, separator)),
 			attribute.Int("metrics.character_count", c.chars),
 		)
 	}
@@ -814,11 +815,20 @@ func (b *Base) CreateAudioContext(contextID string) {
 	uninterruptible := known && !tc.interruptible
 	b.audioCtxMu.Unlock()
 	for _, text := range pending {
-		c.addText(text)
+		c.addText(text, b.spanTextSeparator())
 	}
 	if serial != nil {
 		serial.push(serialItem{contextID: contextID, uninterruptible: uninterruptible})
 	}
+}
+
+// spanTextSeparator is what joins the pieces of an utterance on its span.
+// Streamed tokens carry their own whitespace, and sentences arrive without it.
+func (b *Base) spanTextSeparator() string {
+	if b.isStreamingTokens() {
+		return ""
+	}
+	return " "
 }
 
 // attachText records text sent for synthesis on its context before the
@@ -830,7 +840,7 @@ func (b *Base) attachText(contextID, text string) {
 		return
 	}
 	if c := b.audioContextFor(contextID); c != nil {
-		c.addText(text)
+		c.addText(text, b.spanTextSeparator())
 		return
 	}
 	b.audioCtxMu.Lock()
