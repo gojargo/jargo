@@ -379,6 +379,30 @@ func NewClientConnectedFrame() *ClientConnectedFrame {
 	return &ClientConnectedFrame{BaseSystemFrame: NewBaseSystemFrame("ClientConnectedFrame")}
 }
 
+// ClientDisconnectedFrame reports that a client has disconnected from the
+// transport.
+//
+// A transport that carries RTVI messages and can serve another client after this
+// one broadcasts it from its input when a client leaves, alongside its client
+// disconnected event, so it reaches the RTVI processor wherever it sits in the
+// pipeline. The processor clears the client's negotiated protocol version on it,
+// so the next client starts from its own client-ready. It is a system frame.
+type ClientDisconnectedFrame struct {
+	BaseSystemFrame
+	// ClientID is the participant that left, on transports with several
+	// participants. It is empty when the transport has a single client.
+	ClientID string
+}
+
+// NewClientDisconnectedFrame builds a ClientDisconnectedFrame for the
+// participant clientID names, or for a transport's only client when it is empty.
+func NewClientDisconnectedFrame(clientID string) *ClientDisconnectedFrame {
+	return &ClientDisconnectedFrame{
+		BaseSystemFrame: NewBaseSystemFrame("ClientDisconnectedFrame"),
+		ClientID:        clientID,
+	}
+}
+
 // BotConnectedFrame reports that the bot has connected to the transport service.
 // A transport that joins a room of its own pushes it downstream once the join
 // succeeds; a transport that is dialed rather than joining emits nothing. It is
