@@ -889,7 +889,7 @@ func (b *Base) processControlFrame(ctx context.Context, f frames.Frame, dir proc
 		b.resetTextAggregationMetrics()
 		reconnect := b.websocket != nil && b.websocket.beginInterruption()
 		b.handleInterruption(ctx)
-		if reconnect {
+		if reconnect && b.websocket.connectionSettled() {
 			// The provider is still generating the speech cut off, and only a
 			// fresh connection is sure to carry none of it.
 			b.websocket.resetConnection(context.WithoutCancel(ctx))
@@ -1352,6 +1352,12 @@ func (b *Base) handleInterruption(ctx context.Context) {
 // a tool call, a stall while something is fetched) stays out of the conversation
 // when the caller asked for that.
 func (b *Base) handleSpeak(ctx context.Context, fr *frames.TTSSpeakFrame, _ processor.Direction) error {
+	// Get ready before saving the turn's context ID below: a reconnect while
+	// getting ready replaces it, and restoring the old one would leave the rest
+	// of the turn in a closed context.
+	if !b.prepareToSpeak(ctx) {
+		return ctx.Err()
+	}
 	savedSentNonWhitespace := b.sentNonWhitespace()
 	b.setSentNonWhitespace(false)
 	// The speak frame is independent: the turn's context is cleared for now, so
@@ -1445,11 +1451,27 @@ func (b *Base) aggregatedTextFrame(agg ttstext.Aggregation) *frames.AggregatedTe
 	return f
 }
 
+// prepareToSpeak gets the service ready to speak text, before the text's context
+// is chosen: a context replaced meanwhile is not the one the text is spoken in.
+// It runs for every piece of text to be spoken, and does nothing for a service
+// that holds no websocket. It reports false when the text was canceled as it
+// waited.
+func (b *Base) prepareToSpeak(ctx context.Context) bool {
+	if b.websocket == nil {
+		return true
+	}
+	return b.websocket.prepareToSpeak(ctx)
+}
+
 // handleAggregatedText speaks aggregated text in contextID, or in the context
 // createContextID settles on when it is "", or pushes it on if its type is
 // skipped. A unit that arrived already aggregated, from an LLMText processor
 // say, is src itself.
 func (b *Base) handleAggregatedText(ctx context.Context, src *frames.AggregatedTextFrame, contextID string) {
+	if contextID == "" && !b.skipsSynthesis(src.TextType) && !b.prepareToSpeak(ctx) {
+		// A caller passing a context got ready itself.
+		return
+	}
 	if contextID == "" {
 		contextID = b.createContextID()
 	}

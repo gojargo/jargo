@@ -469,7 +469,7 @@ func TestTTSReconnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 
 	down, _ := runTest(t, svc,
 		speak("Lost."), sleep(200*time.Millisecond),
-		speak("Not connected."), sleep(1200*time.Millisecond),
+		speak("Waits."), sleep(1200*time.Millisecond),
 		speak("Spoken."), sleep(500*time.Millisecond))
 
 	if !svc.Usable() {
@@ -482,7 +482,7 @@ func TestTTSReconnectWaitsAsLongAsARefusedHandshakeAsks(t *testing.T) {
 	if waited := handshakes[2].Sub(handshakes[1]); waited < time.Second {
 		t.Fatalf("redialed %v after the refusal, want at least the second it asked for", waited)
 	}
-	if words := wordTexts(down); !slices.Equal(words, []string{"Spoken."}) {
+	if words := wordTexts(down); !slices.Equal(words, []string{"Waits.", "Spoken."}) {
 		t.Fatalf("words = %q", words)
 	}
 }

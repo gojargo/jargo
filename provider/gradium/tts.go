@@ -368,15 +368,10 @@ func (s *ttsConn) Start(ctx context.Context) {
 }
 
 // Connect readies a fresh connection, opens it, and starts the receive loop on
-// it, implementing tts.WebsocketService. A receive loop left over from a
-// connection the server closed is stopped first, so a new one starts on the
-// new connection.
+// it, implementing tts.WebsocketService.
 func (s *ttsConn) Connect(ctx context.Context) {
 	s.ws.Connect()
 	slog.Debug("connecting to gradium tts")
-	if !s.Connected() {
-		s.ws.CancelReceiveTask()
-	}
 	_ = s.ConnectWebsocket(ctx)
 	if s.Connected() {
 		s.ws.StartReceiveTask(ctx)
@@ -623,13 +618,9 @@ func (s *ttsConn) endRequest(ctx context.Context, contextID string, available bo
 // arrives on the receive loop, which appends it to the context it names. The
 // request is set up before its first text.
 //
-// A sentence that finds the connection closed opens a new one. A send that
-// fails stops the sentence's speech and has the connection dropped and dialed
-// again.
+// A send that fails stops the sentence's speech and has the connection dropped
+// and dialed again.
 func (s *ttsConn) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	err := s.sendText(ctx, text, contextID)
 	if err == nil {
 		tts.StartUsageMetrics(ctx, text)

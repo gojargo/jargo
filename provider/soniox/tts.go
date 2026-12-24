@@ -511,14 +511,10 @@ func (s *ttsSynthesizer) FlushAudio(ctx context.Context, contextID string) {
 
 // RunTTS sends one sentence to the context's stream and returns: the audio
 // arrives on the receive loop. The stream is opened first if this connection
-// has not opened it yet, which is the case after a reconnect. A connection
-// that has closed is opened again first. A send that fails ends the context's
-// synthesis with a stop frame, is reported, and resets the connection, whose
-// state on the server is unknown from here.
+// has not opened it yet, which is the case after a reconnect. A send that fails
+// ends the context's synthesis with a stop frame, is reported, and resets the
+// connection, whose state on the server is unknown from here.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	err := s.sendConfig(ctx, contextID)
 	if err == nil {
 		err = s.send(ctx, map[string]any{"text": text, "text_end": false, keyStreamID: contextID})

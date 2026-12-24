@@ -55,8 +55,13 @@ type wsSynth struct {
 	reconnectOnSettings bool
 	// deliver says whether RunTTS delivers audio at all.
 	deliver bool
-	// receiveErr is what ReceiveMessages returns once its context ends.
+	// receive is what ReceiveMessages returns, before its context ends.
 	receive chan error
+	// dialDelay is how long a dial after the first takes, and noticeDelay how
+	// long the receive loop takes to notice a dropped connection.
+	dialDelay, noticeDelay time.Duration
+	// sentUnconnected counts the sentences that found no connection.
+	sentUnconnected int
 }
 
 func newWSSynth() *wsSynth { return &wsSynth{deliver: true, receive: make(chan error)} }
@@ -93,12 +98,28 @@ func (s *wsSynth) Disconnect(ctx context.Context) {
 	_ = s.DisconnectWebsocket(ctx)
 }
 
-func (s *wsSynth) ConnectWebsocket(context.Context) error {
+func (s *wsSynth) ConnectWebsocket(ctx context.Context) error {
+	s.mu.Lock()
+	first := !slices.Contains(s.calls, "dial")
+	s.calls = append(s.calls, "dial")
+	s.mu.Unlock()
+	if !first && s.dialDelay > 0 {
+		if err := tasks.Sleep(ctx, s.dialDelay); err != nil {
+			return err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.calls = append(s.calls, "dial")
 	s.connected = true
 	return nil
+}
+
+// drop loses the connection, which the receive loop then hears of.
+func (s *wsSynth) drop() {
+	s.mu.Lock()
+	s.connected = false
+	s.mu.Unlock()
+	s.receive <- errConnectionReset
 }
 
 func (s *wsSynth) DisconnectWebsocket(context.Context) error {
@@ -118,6 +139,9 @@ func (s *wsSynth) ReceiveMessages(ctx context.Context) (err error) {
 		case err = <-s.receive:
 		}
 	})
+	if s.noticeDelay > 0 {
+		_ = tasks.Sleep(ctx, s.noticeDelay)
+	}
 	return err
 }
 
@@ -150,6 +174,9 @@ func (s *wsSynth) RunTTS(ctx context.Context, _, contextID string, _ func(frames
 	s.mu.Lock()
 	s.sentences++
 	sentence := s.sentences
+	if !s.connected {
+		s.sentUnconnected++
+	}
 	lazy := s.needsConnection
 	s.needsConnection = false
 	deliver := s.deliver

@@ -63,6 +63,9 @@ type ttsServerOptions struct {
 	// splitWords splits a request's text into the units WordBoundaries lists;
 	// nil splits it at spaces.
 	splitWords func(string) []string
+	// dropAfterFlush is how many sessions, from the first, are dropped once they
+	// have answered a Flush.
+	dropAfterFlush int
 }
 
 // captured is what the fake server saw.
@@ -259,6 +262,10 @@ func fakeTTSServer(t *testing.T, opts ttsServerOptions) (endpoint string, got *c
 				sessionMs += duration
 				flushID++
 				buffer.Reset()
+				if connection <= opts.dropAfterFlush {
+					_ = c.Close(websocket.StatusInternalError, "dropped")
+					return
+				}
 			case ttsMsgCancel:
 				//nolint:misspell // the protocol's own spelling
 				send(map[string]any{"type": "Cancelled", "audio_duration_seconds": 0.08})

@@ -387,6 +387,7 @@ func TestRealtimeTTSContextIsCreatedWithFirstText(t *testing.T) {
 	_, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
 	t.Cleanup(func() { s.Disconnect(ctx) })
+	s.Connect(ctx)
 
 	for _, text := range []string{"Hello there. ", "How are you? "} {
 		if err := s.RunTTS(ctx, text, "ctx-1", nil); err != nil {
@@ -493,6 +494,7 @@ func TestRealtimeTTSDisconnectCancelsOpenContexts(t *testing.T) {
 	f := newFakeInworld(t, &fakeInworld{silent: true})
 	_, s := testRealtimeTTS(f, RealtimeTTSConfig{})
 	ctx := context.Background()
+	s.Connect(ctx)
 
 	if err := s.RunTTS(ctx, "Hello there. ", "ctx-1", nil); err != nil {
 		t.Fatalf("run tts: %v", err)
@@ -715,9 +717,9 @@ func TestRealtimeTTSAStalledSendFailsItsTurnAndTheNextTurnIsSpoken(t *testing.T)
 	}
 }
 
-// A turn starting while the receive loop is reconnecting is skipped with an
-// error rather than opening a second connection that nothing reads.
-func TestRealtimeTTSATurnStartingWhileReconnectingDoesNotOpenASecondConnection(t *testing.T) {
+// A turn starting while the receive loop is reconnecting waits for it, and is
+// spoken on the reconnected connection.
+func TestRealtimeTTSATurnStartingWhileReconnectingWaitsForTheReconnect(t *testing.T) {
 	t.Parallel()
 	// The second turn's create stalls and drops the connection. The slow
 	// handshake keeps the receive loop reconnecting when the third turn starts.
@@ -740,11 +742,11 @@ func TestRealtimeTTSATurnStartingWhileReconnectingDoesNotOpenASecondConnection(t
 	if n := f.handshakeCount(); n != 2 {
 		t.Errorf("handshakes = %d, want 2", n)
 	}
-	if n := turnsWithAudio(down); n != 1 {
-		t.Errorf("turns with audio = %d, want 1", n)
+	if n := turnsWithAudio(down); n != 2 {
+		t.Errorf("turns with audio = %d, want 2", n)
 	}
-	if !slices.ContainsFunc(errorTexts(up), func(e string) bool { return strings.Contains(e, "reconnecting") }) {
-		t.Errorf("errors = %q, want one saying the service is reconnecting", errorTexts(up))
+	if slices.ContainsFunc(errorTexts(up), func(e string) bool { return strings.Contains(e, "reconnecting") }) {
+		t.Errorf("errors = %q, want none saying the service is reconnecting", errorTexts(up))
 	}
 }
 

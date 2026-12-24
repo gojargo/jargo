@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Opening a WebSocket connection times out: after 10 seconds, or 5 while reconnecting. A server that accepted the connection and never answered the handshake held the service up without end.
+- Text that reaches a WebSocket TTS service while its connection is being restored waits for it and is spoken on the new connection. It was lost, or it opened a second connection that replaced the one being restored. The base now connects on demand for every WebSocket TTS service, so a provider's `RunTTS` only sends.
+- An interruption that arrives while a WebSocket TTS service is reconnecting no longer opens another connection beside it.
+- Cartesia TTS goes through the usual reconnection when the server closes an idle connection, so a server that keeps closing it is no longer redialed without end.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.

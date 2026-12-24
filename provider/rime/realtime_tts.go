@@ -608,9 +608,6 @@ func (s *realtimeSynthesizer) handleMessage(ctx context.Context, msg *realtimeMe
 func (s *realtimeSynthesizer) RunTTS(
 	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
 ) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	if !s.host.AudioContextAvailable(contextID) {
 		s.host.CreateAudioContext(contextID)
 		s.host.StartTTFBMetrics(time.Time{})

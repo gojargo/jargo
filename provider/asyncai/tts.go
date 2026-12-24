@@ -399,12 +399,9 @@ func (s *synthesizer) SendKeepalive(ctx context.Context) error {
 }
 
 // RunTTS sends one sentence on its context and returns: the audio arrives on
-// the receive loop. A connection that has closed is opened again first. A send
-// that fails ends the context's synthesis with a stop frame and is reported.
+// the receive loop. A send that fails ends the context's synthesis with a stop
+// frame and is reported.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	if err := s.send(ctx, buildMsg(text, contextID, true)); err != nil {
 		if ctx.Err() != nil {
 			// Interrupted, which says nothing about the connection.

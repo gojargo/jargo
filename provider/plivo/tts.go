@@ -235,12 +235,11 @@ func (s *synthesizer) Start(ctx context.Context) {
 }
 
 // Connect opens the connection and starts the receive loop, implementing
-// tts.WebsocketService. A receive loop that gave up reconnecting has ended: a
-// new connection starts another.
+// tts.WebsocketService.
 func (s *synthesizer) Connect(ctx context.Context) {
 	s.ws.Connect()
 	_ = s.ConnectWebsocket(ctx)
-	if s.ws.Websocket() != nil && !s.ws.ReceiveTaskRunning() {
+	if s.ws.Websocket() != nil {
 		s.ws.StartReceiveTask(ctx)
 	}
 }
@@ -474,9 +473,7 @@ func wordTimes(e serverEvent) []align.WordTiming {
 }
 
 // RunTTS sends text to its context, and yields nothing: the audio arrives on
-// the receive loop. A connection that has closed is opened again first,
-// unless failed handshakes hold back another: the text then goes unsent
-// without one.
+// the receive loop.
 //
 // Text outside a turn is a context of its own, so its message finishes it. The
 // text that opens a context carries the settings. In sentence mode the
@@ -485,10 +482,6 @@ func wordTimes(e serverEvent) []align.WordTiming {
 // during the send ends the text's audio context, which a yielded error goes
 // through.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, _ func(f frames.Frame) error) error {
-	if !s.Connected() && !s.ws.ConnectHeldBack() {
-		s.Connect(ctx)
-	}
-
 	finish := contextID != s.svc.TurnContextID()
 	msg := map[string]any{keyType: keyText, keyContextID: contextID, keyText: text, "finish": finish}
 	s.mu.Lock()

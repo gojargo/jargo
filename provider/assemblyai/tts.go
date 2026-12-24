@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -103,12 +102,6 @@ var routineErrorTypes = map[string]bool{
 	"session_expired":    true,
 	"service_restart":    true,
 }
-
-// errReconnecting is reported for text sent while the receive loop is
-// redialing, and so owns the connection.
-//
-//nolint:gochecknoglobals // sentinel error
-var errReconnecting = errors.New("assemblyai tts: reconnecting; text not spoken")
 
 // TTSConfig configures the AssemblyAI streaming TTS service.
 type TTSConfig struct {
@@ -396,6 +389,10 @@ func (s *synthesizer) ConnectWebsocket(ctx context.Context) error {
 	if s.Connected() {
 		return nil
 	}
+	// The last session may have ended without a disconnect to reset it.
+	s.mu.Lock()
+	s.resetSessionState()
+	s.mu.Unlock()
 	endpoint := s.buildURL()
 	slog.Debug("connecting to assemblyai tts", "url", endpoint)
 	header := authHeader(s.cfg.APIKey)
@@ -943,12 +940,6 @@ func (s *synthesizer) handleError(ctx context.Context, m *ttsServerMessage) {
 func (s *synthesizer) RunTTS(
 	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
 ) error {
-	if s.ws.ReconnectInProgress() {
-		// The receive loop owns the connection until it reconnects.
-		ttsstream.Failed(yield, contextID, "AssemblyAI TTS is reconnecting; text not spoken", errReconnecting)
-		return nil
-	}
-
 	if err := s.sendText(ctx, text, contextID); err != nil {
 		if ctx.Err() != nil {
 			// Interrupted, which says nothing about the connection.
@@ -968,11 +959,6 @@ func (s *synthesizer) RunTTS(
 func (s *synthesizer) sendText(ctx context.Context, text, contextID string) error {
 	if s.Connected() {
 		s.renewSessionIfExpiring(ctx)
-	} else {
-		// A connection that is gone already is dropped first, along with the
-		// state of the session it carried.
-		s.disconnectWebsocket(ctx)
-		s.Connect(ctx)
 	}
 
 	s.mu.Lock()

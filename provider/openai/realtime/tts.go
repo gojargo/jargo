@@ -191,7 +191,7 @@ func (s *ttsSynthesizer) Start(ctx context.Context) {
 func (s *ttsSynthesizer) Connect(ctx context.Context) {
 	s.ws.Connect()
 	_ = s.ConnectWebsocket(ctx)
-	if s.ws.Websocket() != nil && !s.ws.ReceiveTaskRunning() {
+	if s.ws.Websocket() != nil {
 		s.ws.StartReceiveTask(ctx)
 	}
 }
@@ -498,9 +498,6 @@ func (s *ttsSynthesizer) OnAudioContextInterrupted(ctx context.Context, contextI
 // RunTTS requests speech for text. It yields nothing: the audio arrives on the
 // receive loop, which appends it to the text's audio context.
 func (s *ttsSynthesizer) RunTTS(ctx context.Context, text, contextID string, _ func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	s.sendResponseCreate(ctx, text, contextID)
 	tts.StartUsageMetrics(ctx, text)
 	return nil

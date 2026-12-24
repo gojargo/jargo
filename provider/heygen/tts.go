@@ -709,14 +709,8 @@ func (s *synthesizer) addWords(id string, words []align.WordTiming, cjk bool) {
 // text is sent: the audio arrives on the receive loop, which appends it to the
 // context it belongs to.
 //
-// A connection that has closed is opened again first, unless the receive loop
-// is reconnecting or failed handshakes hold back another: a handshake then
-// spends the rate limit. Text that cannot be sent ends its context with an
-// error and a stop frame.
+// Text that cannot be sent ends its context with an error and a stop frame.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	if !s.Connected() && !s.ws.ReconnectInProgress() && !s.ws.ConnectHeldBack() {
-		s.Connect(ctx)
-	}
 	if err := s.sendText(ctx, text, contextID); err != nil {
 		if ctx.Err() != nil {
 			// Interrupted, which says nothing about the connection.

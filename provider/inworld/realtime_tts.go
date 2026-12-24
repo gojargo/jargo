@@ -746,16 +746,7 @@ func (s *realtimeSynthesizer) RunTTS(
 ) error {
 	slog.Debug("inworld tts: generating websocket TTS", "text", text, "context", contextID)
 	if !s.Connected() {
-		if s.ws.ReceiveTaskRunning() {
-			// The receive loop reconnects. A connection opened here would race
-			// it, leaving this turn's audio on a connection nothing reads.
-			s.host.PushError(ctx, s.svc.Name()+": websocket reconnecting, skipping TTS", nil)
-			return nil
-		}
-		s.Connect(ctx)
-	}
-	if !s.Connected() {
-		slog.Warn("inworld tts: websocket unavailable after connect attempt, skipping TTS")
+		slog.Warn("inworld tts: websocket unavailable, skipping TTS")
 		return errWebsocketUnavailable
 	}
 

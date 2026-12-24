@@ -390,16 +390,13 @@ func (b *wsTTS) writeTo(ctx context.Context, c wsservice.Connection, msg any) er
 // is sent, and the audio arrives on the receive loop, which appends it to the
 // context it belongs to.
 //
-// A connection that has closed is opened again first. A send that fails ends
-// the context's synthesis with a stop frame and is reported.
+// A send that fails ends the context's synthesis with a stop frame and is
+// reported.
 func (b *wsTTS) RunTTS(
 	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
 ) error {
 	if !b.Connected() {
-		b.Connect(ctx)
-	}
-	if !b.Connected() {
-		slog.Warn(b.name + ": websocket unavailable after reconnect, skipping TTS")
+		slog.Warn(b.name + ": websocket unavailable, skipping TTS")
 		return errWebsocketUnavailable
 	}
 	if err := b.sendSentence(ctx, text, contextID, yield); err != nil {

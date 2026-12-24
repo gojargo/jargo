@@ -735,9 +735,6 @@ func (s *v1Synthesizer) RunTTS(
 	if failed {
 		return nil
 	}
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	err := s.sendTurnText(ctx, text, contextID)
 	if err == nil {
 		return nil
