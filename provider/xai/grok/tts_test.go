@@ -201,7 +201,7 @@ func TestHTTPTTSSynthesize(t *testing.T) {
 	s.SetSampleRate(16000) // as the base does when the service is set up
 
 	var pcm []byte
-	if err := runPCM(s, context.Background(), "hello", func(chunk []byte) error {
+	if err := runPCM(context.Background(), s, "hello", func(chunk []byte) error {
 		pcm = append(pcm, chunk...)
 		return nil
 	}); err != nil {
@@ -238,7 +238,7 @@ func TestHTTPTTSErrorStatus(t *testing.T) {
 	defer srv.Close()
 
 	s := newHTTPTTSSynthesizer(applyTTSDefaults(TTSConfig{APIKey: "k", URL: srv.URL}, defaultTTSHTTPURL), srv.Client())
-	err := runPCM(s, context.Background(), "hello", func([]byte) error { return nil })
+	err := runPCM(context.Background(), s, "hello", func([]byte) error { return nil })
 	if err == nil {
 		t.Fatal("Synthesize() = nil error, want the status reported")
 	}
@@ -273,7 +273,7 @@ func TestNewTTSWordTimestampPath(t *testing.T) {
 
 // runPCM drives a synthesizer the way the base does, handing back the raw audio
 // it yields.
-func runPCM(s tts.Synthesizer, ctx context.Context, text string, emit func(pcm []byte) error) error {
+func runPCM(ctx context.Context, s tts.Synthesizer, text string, emit func(pcm []byte) error) error {
 	return s.RunTTS(ctx, text, "", func(f frames.Frame) error {
 		if af, ok := f.(*frames.TTSAudioRawFrame); ok {
 			return emit(af.Audio)

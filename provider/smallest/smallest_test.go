@@ -528,7 +528,7 @@ func TestFlushAudioClosesTheActiveContext(t *testing.T) {
 }
 
 // With no connection there is nowhere to send a flush, and nothing fails.
-func TestFlushAudioIsANoopWithoutAConnection(t *testing.T) {
+func TestFlushAudioIsANoopWithoutAConnection(_ *testing.T) {
 	s := newSynthesizer(Config{APIKey: "k"})
 	s.host, s.svc = newFakeHost(), &fakeSvc{active: ctxID}
 	s.FlushAudio(context.Background(), "")

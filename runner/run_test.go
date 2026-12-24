@@ -1339,3 +1339,25 @@ func TestSetupWebRTCRoutesPassesConfiguredICEServersToHandler(t *testing.T) {
 		t.Fatalf("handler ICE servers = %+v, want %+v", *configs, want)
 	}
 }
+
+// An IPv6 host is written in brackets, or its last group reads as the port.
+func TestRunnerURLs(t *testing.T) {
+	t.Parallel()
+	for host, want := range map[string]string{
+		"localhost": "localhost:7860",
+		"::1":       "[::1]:7860",
+	} {
+		args := &Args{Host: host, Port: 7860}
+		if got := runnerURL(args); got != "http://"+want {
+			t.Errorf("runnerURL with host %s = %s, want http://%s", host, got, want)
+		}
+		scheme := "wss"
+		if host == defaultHost {
+			scheme = "ws"
+		}
+		s := &server{args: args}
+		if got := s.wsURL("/ws"); got != scheme+"://"+want+"/ws" {
+			t.Errorf("wsURL with host %s = %s, want %s://%s/ws", host, got, scheme, want)
+		}
+	}
+}

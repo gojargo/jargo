@@ -393,7 +393,7 @@ func cancelResultOn(
 	svc := llm.New("FakeLLM", gen, svcOpts...)
 
 	started := make(chan struct{}, len(running))
-	if err := svc.RegisterFunction(target, func(ctx context.Context, p llm.FunctionCallParams) error {
+	if err := svc.RegisterFunction(target, func(ctx context.Context, _ llm.FunctionCallParams) error {
 		started <- struct{}{}
 		tasks.Await(func() { <-ctx.Done() })
 		return nil

@@ -1017,7 +1017,7 @@ func (t *Worker) drainPipeline(ctx context.Context) {
 // to stop: a pipeline worker stops by driving a frame through its own pipeline,
 // so that each processor is told in turn. Call Base.Cancel for the session-wide
 // one.
-func (t *Worker) Cancel(ctx context.Context, reason string) {
+func (t *Worker) Cancel(_ context.Context, reason string) {
 	if t.HasFinished() {
 		return
 	}

@@ -461,7 +461,7 @@ func TestClientABrokenTLSConnectionIsAnError(t *testing.T) {
 
 func TestClientNoAnswerInTimeIsAnError(t *testing.T) {
 	release := make(chan struct{})
-	c, _ := stub(t, func(w http.ResponseWriter, r *http.Request) {
+	c, _ := stub(t, func(_ http.ResponseWriter, r *http.Request) {
 		select {
 		case <-release:
 		case <-r.Context().Done():

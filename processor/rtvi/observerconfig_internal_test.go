@@ -58,7 +58,7 @@ func TestIgnoredSourcesAreTheObserversOwn(t *testing.T) {
 }
 
 // An observer with nothing to send through sends nothing, rather than failing.
-func TestAnObserverWithoutASinkSendsNothing(t *testing.T) {
+func TestAnObserverWithoutASinkSendsNothing(_ *testing.T) {
 	o := NewObserver(nil)
 	o.OnPushFrame(processor.FramePushed{Frame: frames.NewBotStartedSpeakingFrame(), FirstPush: true})
 }

@@ -44,7 +44,7 @@ func (p *twoStep) ProcessFrame(ctx context.Context, f frames.Frame, dir processo
 		p.halfway = true
 		// Computed, not waited for, so the frame is still being handled when
 		// the timeout comes due.
-		for start := time.Now(); time.Since(start) < 40*time.Millisecond; {
+		for start := time.Now(); time.Since(start) < 40*time.Millisecond; { //nolint:revive // busy on purpose, see above
 		}
 		p.halfway = false
 	}

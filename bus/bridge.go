@@ -273,7 +273,7 @@ func (p *EdgeProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 }
 
 // OnBusMessage injects a frame arriving from another worker into the pipeline.
-func (p *EdgeProcessor) OnBusMessage(ctx context.Context, m Message) {
+func (p *EdgeProcessor) OnBusMessage(_ context.Context, m Message) {
 	fm, ok := m.(*FrameMessage)
 	if !ok {
 		return

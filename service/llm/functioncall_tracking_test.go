@@ -27,7 +27,7 @@ func TestInterruptionCancelsACallDispatchedJustBefore(t *testing.T) {
 
 		svc := llm.New("FakeToolLLM", cancelOnInterruptionGen{})
 		ran := make(chan struct{}, 1)
-		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			ran <- struct{}{}
 			tasks.Await(func() { <-ctx.Done() })
 			return nil

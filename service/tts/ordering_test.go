@@ -51,7 +51,7 @@ type inlineSynth struct{}
 
 func (s *inlineSynth) SampleRate() int { return orderingSampleRate }
 
-func (s *inlineSynth) RunTTS(_ context.Context, _, contextID string, yield func(frames.Frame) error) error {
+func (s *inlineSynth) RunTTS(_ context.Context, _, _ string, yield func(frames.Frame) error) error {
 	return yield(frames.NewTTSAudioRawFrame(make([]byte, orderingChunkBytes), orderingSampleRate, 1))
 }
 

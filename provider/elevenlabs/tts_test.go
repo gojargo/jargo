@@ -155,7 +155,7 @@ func equalWords(got, want []string) bool {
 // TestSynthesizerImplementsWordTimestamps checks the HTTP service always reports
 // word timing, which is what makes the base emit playback-aligned text and
 // record only what was actually spoken before an interruption.
-func TestSynthesizerImplementsWordTimestamps(t *testing.T) {
+func TestSynthesizerImplementsWordTimestamps(_ *testing.T) {
 	var _ tts.WordTimestamps = (*synthesizer)(nil)
 }
 

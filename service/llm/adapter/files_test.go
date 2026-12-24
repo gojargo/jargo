@@ -18,7 +18,7 @@ type fileAdapter struct {
 	raw bool
 }
 
-func (a *fileAdapter) SupportsFileURL(url, mimeType string) bool {
+func (a *fileAdapter) SupportsFileURL(_, mimeType string) bool {
 	return mimeType == "image/png"
 }
 

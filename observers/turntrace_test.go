@@ -333,7 +333,7 @@ func TestTurnTraceConcurrentPipelinesIsolated(t *testing.T) {
 }
 
 // TestTurnTraceNilObserver checks the shape a task takes when it is not tracing.
-func TestTurnTraceNilObserver(t *testing.T) {
+func TestTurnTraceNilObserver(_ *testing.T) {
 	var o *observers.TurnTrace
 	o.EndConversation()
 }

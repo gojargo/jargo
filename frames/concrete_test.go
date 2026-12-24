@@ -194,6 +194,6 @@ func TestErrorFrameMasksTheCredentialsItsMessageQuotes(t *testing.T) {
 }
 
 // An error frame takes a long chain of pairs.
-func TestErrorFrameAcceptsALongChainOfPairs(t *testing.T) {
+func TestErrorFrameAcceptsALongChainOfPairs(_ *testing.T) {
 	frames.NewErrorFrame(strings.Repeat("a:", 5000) + "a")
 }

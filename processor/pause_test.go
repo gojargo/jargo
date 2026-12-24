@@ -434,7 +434,7 @@ func TestPauseUntilReadyWaitsOnTheWatcherTask(t *testing.T) {
 		_, _ = linkAndStart(t, e)
 
 		ran := make(chan string, 1)
-		e.PauseProcessingAllFramesUntil(func(ctx context.Context) {
+		e.PauseProcessingAllFramesUntil(func(_ context.Context) {
 			ran <- tasks.Current().Name()
 		}, 5*time.Second)
 

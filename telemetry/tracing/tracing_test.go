@@ -133,7 +133,7 @@ func TestTracingContextClearsTurnOnly(t *testing.T) {
 // TestTracingContextConcurrentAccess exercises the lock the tracing context
 // carries. The observer writes the turn from the frame path while services read
 // it from goroutines of their own, so the race detector has something to check.
-func TestTracingContextConcurrentAccess(t *testing.T) {
+func TestTracingContextConcurrentAccess(_ *testing.T) {
 	tc := tracing.NewContext()
 	sc := trace.NewSpanContext(trace.SpanContextConfig{
 		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2},

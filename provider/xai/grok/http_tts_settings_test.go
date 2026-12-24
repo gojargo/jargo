@@ -28,7 +28,7 @@ func TestHTTPTTSSettingsReachTheNextRequest(t *testing.T) {
 
 	run := func() {
 		t.Helper()
-		if err := runPCM(s, context.Background(), "hello", func([]byte) error { return nil }); err != nil {
+		if err := runPCM(context.Background(), s, "hello", func([]byte) error { return nil }); err != nil {
 			t.Fatal(err)
 		}
 	}

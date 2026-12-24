@@ -48,7 +48,7 @@ func captureLogs(t *testing.T) *syncBuffer {
 
 // forget starts a task on tm that runs until release ends, which nothing the
 // test runs does.
-func forget(tm *tasks.Manager, release context.Context, name string) {
+func forget(release context.Context, tm *tasks.Manager, name string) {
 	tm.CreateTask(release, name, func(ctx context.Context) {
 		_ = tasks.Sleep(ctx, time.Hour)
 	})
@@ -93,7 +93,7 @@ func TestRunnerReportsDanglingTasks(t *testing.T) {
 			CheckDanglingTasks: &check,
 		})
 		release, cancel := context.WithCancel(context.Background())
-		forget(runner.TaskManager(), release, "forgotten")
+		forget(release, runner.TaskManager(), "forgotten")
 
 		runner.Add(workers.EventRunnerReady, func(ctx context.Context, _ any, _ ...any) {
 			runner.End(ctx, "")
@@ -181,7 +181,7 @@ func TestWorkerReportsDanglingTasks(t *testing.T) {
 			w.Base = workers.New(cfg, w)
 			newTestEnv(t).setup(w)
 
-			forget(tm, t.Context(), "forgotten")
+			forget(t.Context(), tm, "forgotten")
 
 			done := make(chan error, 1)
 			go func() { done <- w.Run(t.Context(), params) }()

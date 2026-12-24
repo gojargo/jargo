@@ -40,8 +40,6 @@ import (
 // feature. The stop strategy installs it, acts on its reports and sends the
 // re-prompts, and turns.FilterIncompleteUserTurnStrategies on the user
 // aggregator is how an application turns turn completion on.
-//
-//nolint:revive // the name is the one the extension design uses throughout
 type TurnCompletionExtension struct {
 	BaseExtension
 

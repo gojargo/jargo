@@ -316,7 +316,7 @@ func TestTextWithoutLettersOrDigitsIsNotSent(t *testing.T) {
 	s := &ttsSynthesizer{cfg: TTSConfig{Server: addr, UseSSL: &no}.withTTSDefaults()}
 	t.Cleanup(func() { _ = s.Close() })
 
-	if err := runPCM(s, context.Background(), " ... !? ", func([]byte) error { return nil }); err != nil {
+	if err := runPCM(context.Background(), s, " ... !? ", func([]byte) error { return nil }); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
 	if calls := rec.snapshot(); len(calls) != 0 {

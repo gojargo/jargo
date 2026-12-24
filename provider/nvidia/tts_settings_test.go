@@ -30,7 +30,7 @@ func TestTTSSettingsReachTheNextSynthesis(t *testing.T) {
 	if _, err := settings.Apply(s.live, update); err != nil {
 		t.Fatal(err)
 	}
-	if err := runPCM(s, context.Background(), "bonjour", func([]byte) error { return nil }); err != nil {
+	if err := runPCM(context.Background(), s, "bonjour", func([]byte) error { return nil }); err != nil {
 		t.Fatalf("synthesize: %v", err)
 	}
 

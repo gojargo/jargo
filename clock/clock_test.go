@@ -49,7 +49,7 @@ func TestRestartResetsReference(t *testing.T) {
 
 // TestConcurrentUse checks the clock is safe to read while the pipeline starts
 // it, which is how it is used: one starter, many readers.
-func TestConcurrentUse(t *testing.T) {
+func TestConcurrentUse(_ *testing.T) {
 	c := clock.NewSystem()
 	var wg sync.WaitGroup
 

@@ -14,8 +14,6 @@ import (
 // Built-in tools go to the model on every inference, beside the tools the
 // conversation advertises. Once a tool is added its name is reserved: an
 // application cannot register a tool of its own under it.
-//
-//nolint:revive // the name is the one the extension design uses throughout
 type ExtensionTool struct {
 	// Schema is the tool, carrying its handler in Handler, which must be a
 	// FunctionCallHandler.
@@ -103,8 +101,6 @@ func (t ExtensionTool) cancelOnInterruption() bool {
 // The service calls an extension from more than one goroutine: the frames it
 // processes arrive on one, and the frames it pushes leave from the generation
 // and from each tool call. An extension guards its own state.
-//
-//nolint:revive // the name is the one the extension design uses throughout
 type Extension interface {
 	// Order is where the extension sits among the layers around a service: an
 	// extension with a lower order is "closer" to the service. The "closest"
@@ -177,8 +173,6 @@ type extensionRunCalls func(ctx context.Context, calls []frames.FunctionCallFrom
 // through. It also holds what the service wired the extension with, which
 // PushFrame and BroadcastFrame send the extension's own frames through, and
 // RunFunctionCalls its own function calls.
-//
-//nolint:revive // the name is the one the extension design uses throughout
 type BaseExtension struct {
 	mu sync.Mutex
 	// service is the service the extension is wired to, nil until that service

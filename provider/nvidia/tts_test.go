@@ -264,7 +264,7 @@ func TestTTSSynthesize(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	var got []byte
-	if err := runPCM(s, context.Background(), "hello there", func(pcm []byte) error {
+	if err := runPCM(context.Background(), s, "hello there", func(pcm []byte) error {
 		got = append(got, pcm...)
 		return nil
 	}); err != nil {
@@ -313,7 +313,7 @@ func TestTTSSynthesizeChunksLongText(t *testing.T) {
 	t.Cleanup(func() { _ = s.Close() })
 
 	long := strings.TrimSpace(strings.Repeat("word ", 80)) // ~400 characters
-	if err := runPCM(s, context.Background(), long, func([]byte) error { return nil }); err != nil {
+	if err := runPCM(context.Background(), s, long, func([]byte) error { return nil }); err != nil {
 		t.Fatalf("Synthesize: %v", err)
 	}
 
@@ -350,7 +350,7 @@ func TestTTSLocalNIMOmitsCredentials(t *testing.T) {
 	}.withTTSDefaults()}
 	t.Cleanup(func() { _ = s.Close() })
 
-	if err := runPCM(s, context.Background(), "hi", func([]byte) error { return nil }); err != nil {
+	if err := runPCM(context.Background(), s, "hi", func([]byte) error { return nil }); err != nil {
 		t.Fatalf("Synthesize: %v", err)
 	}
 	<-fake.requests
@@ -384,7 +384,7 @@ func TestTTSCloseIsIdempotent(t *testing.T) {
 
 // runPCM drives a synthesizer the way the base does, handing back the raw audio
 // it yields.
-func runPCM(s tts.Synthesizer, ctx context.Context, text string, emit func(pcm []byte) error) error {
+func runPCM(ctx context.Context, s tts.Synthesizer, text string, emit func(pcm []byte) error) error {
 	return s.RunTTS(ctx, text, "", func(f frames.Frame) error {
 		if af, ok := f.(*frames.TTSAudioRawFrame); ok {
 			return emit(af.Audio)

@@ -1479,7 +1479,7 @@ func TestLeavingANodeDropsItsDeferredPostActions(t *testing.T) {
 func TestAFailedTransitionKeepsThePreviousNodesPostActions(t *testing.T) {
 	fm, enq := newManager(t)
 	var ran []string
-	record := func(_ context.Context, a ActionConfig, _ *FlowManager) error {
+	record := func(_ context.Context, _ ActionConfig, _ *FlowManager) error {
 		ran = append(ran, "a_post")
 		return nil
 	}

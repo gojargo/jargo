@@ -954,7 +954,7 @@ func TestFunctionCallEvents(t *testing.T) {
 		})
 
 		running := make(chan struct{})
-		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, p llm.FunctionCallParams) error {
+		if err := svc.RegisterFunction("get_weather", func(ctx context.Context, _ llm.FunctionCallParams) error {
 			close(running)
 			tasks.Await(func() { <-ctx.Done() })
 			return ctx.Err()

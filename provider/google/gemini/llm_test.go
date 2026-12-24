@@ -84,7 +84,7 @@ func (s *testShaper) Authorize(_ context.Context, req *http.Request) error {
 }
 
 // serviceFor builds a service that talks to srv through sh.
-func serviceFor(srv *genServer, sh RequestShaper, cfg Config) *LLMService {
+func serviceFor(_ *genServer, sh RequestShaper, cfg Config) *LLMService {
 	return NewShapedLLM("GoogleLLM", sh, cfg)
 }
 
@@ -565,7 +565,7 @@ func TestRunInferenceAnswersOnce(t *testing.T) {
 
 // TestServiceRunsOneShotInferences checks the service satisfies the interface a
 // summarizer or a judge asks for.
-func TestServiceRunsOneShotInferences(t *testing.T) {
+func TestServiceRunsOneShotInferences(_ *testing.T) {
 	var _ llm.Inferencer = (*LLMService)(nil)
 }
 

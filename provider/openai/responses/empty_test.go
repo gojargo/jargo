@@ -15,9 +15,9 @@ import (
 
 // turnErrors runs one turn through a WebSocket service answered with events,
 // and returns the errors it reported.
-func turnErrors(t *testing.T, events_ ...string) []*frames.ErrorFrame {
+func turnErrors(t *testing.T, turnEvents ...string) []*frames.ErrorFrame {
 	t.Helper()
-	srv := newFakeResponsesWS(t, [][]string{events_})
+	srv := newFakeResponsesWS(t, [][]string{turnEvents})
 	svc := NewLLM(Config{APIKey: "k", WSURL: srv.wsURL()})
 
 	var mu sync.Mutex

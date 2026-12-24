@@ -20,7 +20,7 @@ func TestDeleteRoomByNamePostsToTheRoomService(t *testing.T) {
 		path, room string
 		grants     *auth.ClaimGrants
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		path = r.URL.Path
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)

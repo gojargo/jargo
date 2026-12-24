@@ -289,7 +289,7 @@ type speculativeGen struct {
 	*llm.Base
 }
 
-func (g *speculativeGen) Generate(ctx context.Context, _ *frames.LLMContext, emit llm.Emit) error {
+func (g *speculativeGen) Generate(_ context.Context, _ *frames.LLMContext, emit llm.Emit) error {
 	return emit("Booking your flight.")
 }
 

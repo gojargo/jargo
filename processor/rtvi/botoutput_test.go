@@ -541,7 +541,7 @@ func TestBotOutputTransformSeesTheWholeProgressReport(t *testing.T) {
 // A rewrite registered while the pipeline runs applies from then on, and stops
 // applying once it is removed.
 func TestBotOutputTransformCanBeAddedAndRemoved(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	synctest.Test(t, func(_ *testing.T) {
 		obs := rtvi.NewObserver(nil)
 		id := obs.AddBotOutputTransformer(rtvi.BotOutputTransformer{
 			TextType: frames.AnyTextType,

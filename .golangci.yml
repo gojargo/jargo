@@ -1,6 +1,7 @@
 version: "2"
 linters:
   enable:
+    - asasalint        # Checks for a []any passed as a single any in a variadic call
     - asciicheck       # Simple linter to check that your code does not contain non-ASCII identifiers
     - bidichk          # Checks for dangerous unicode character sequences
     - bodyclose        # checks whether HTTP response body is closed successfully
@@ -15,8 +16,11 @@ linters:
     - errname          # Checks that sentinel errors are prefixed with the `Err` and error types are suffixed with the `Error`.
     - errorlint        # errorlint is a linter for that can be used to find code that will cause problems with the error wrapping scheme introduced in Go 1.13.
     - exhaustive       # check exhaustiveness of enum switch statements
+    - exptostd         # Finds golang.org/x/exp functions that the standard library now has
+    - fatcontext       # Finds contexts nested in loops and function literals
     - forbidigo        # Forbids identifiers
     - forcetypeassert  # finds forced type assertions
+    - gocheckcompilerdirectives # Checks that go compiler directives (//go:) are valid
     - gochecknoglobals # Checks that no globals are present in Go code
     - gocognit         # Computes and checks the cognitive complexity of functions
     - goconst          # Finds repeated strings that could be replaced by a constant
@@ -40,16 +44,23 @@ linters:
     - nakedret         # Finds naked returns in functions greater than a specified function length
     - nestif           # Reports deeply nested if statements
     - nilerr           # Finds the code that returns nil even if it checks that the error is not nil.
+    - nilnesserr       # Finds a nil error returned after checking a different one
     - nilnil           # Checks that there is no simultaneous return of `nil` error and an invalid value.
     - noctx            # noctx finds sending http request without context.Context
+    - nolintlint       # Reports ill-formed or insufficient nolint directives
+    - nosprintfhostport # Checks for host:port built with Sprintf, which breaks IPv6 hosts
     - predeclared      # find code that shadows one of Go's predeclared identifiers
+    - reassign         # Checks that package variables of other packages are not reassigned
     - revive           # golint replacement, finds style mistakes
+    - sloglint         # Checks the style of log/slog calls
     - staticcheck      # Staticcheck is a go vet on steroids, applying a ton of static analysis checks
     - tagliatelle      # Checks the struct tags.
     - thelper          # thelper detects golang test helpers without t.Helper() call and checks the consistency of test helpers
     - unconvert        # Remove unnecessary type conversions
     - unparam          # Reports unused function parameters
     - unused           # Checks Go code for unused constants, variables, functions and types
+    - usestdlibvars    # Finds literals the standard library has a constant for
+    - usetesting       # Finds calls that the testing package has a better version of
     - wastedassign     # wastedassign finds wasted assignment statements
     - whitespace       # Tool for detection of leading and trailing whitespace
   disable:
@@ -65,7 +76,6 @@ linters:
     - interfacebloat   # A linter that checks length of interface.
     - ireturn          # Accept Interfaces, Return Concrete Types
     - mnd              # An analyzer to detect magic numbers
-    - nolintlint       # Reports ill-formed or insufficient nolint directives
     - paralleltest     # paralleltest detects missing usage of t.Parallel() method in your Go test
     - prealloc         # Finds slice declarations that could potentially be preallocated
     - promlinter       # Check Prometheus metrics naming via promlint
@@ -116,8 +126,20 @@ linters:
     govet:
       enable:
         - shadow
+    nolintlint:
+      # AGENTS.md: a nolint names its linter and carries its reason.
+      require-explanation: true
+      require-specific: true
+      # Many older directives no longer suppress anything. Not reported yet.
+      allow-unused: true
     revive:
+      # Listing rules turns the default ones off unless they are asked for.
+      enable-default-rules: true
       rules:
+        # A test helper takes t first, then its context.
+        - name: context-as-argument
+          arguments:
+            - allow-types-before: "*testing.T"
         # Prefer 'any' type alias over 'interface{}' for Go 1.18+ compatibility
         - name: use-any
           severity: warning

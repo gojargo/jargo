@@ -140,8 +140,8 @@ func weatherTool() frames.Tool {
 // nopSink takes a turn's output and drops it.
 type nopSink struct{}
 
-func (nopSink) Text(string) error               { return nil }
-func (nopSink) Tool(call frames.ToolCall) error { return nil }
+func (nopSink) Text(string) error            { return nil }
+func (nopSink) Tool(_ frames.ToolCall) error { return nil }
 
 // requestFor runs one streamed turn of convo against a service built from cfg
 // and returns the request it sent.

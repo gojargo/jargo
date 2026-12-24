@@ -422,7 +422,7 @@ func TestMetricsLogNarrowsToTheKindsAskedFor(t *testing.T) {
 
 // TestLogObserversDefaultToTheProcessLogger covers a caller who configures no
 // destination, which must not be a crash.
-func TestLogObserversDefaultToTheProcessLogger(t *testing.T) {
+func TestLogObserversDefaultToTheProcessLogger(_ *testing.T) {
 	for _, o := range []processor.Observer{
 		observers.NewDebugLog(observers.DebugLogConfig{}),
 		observers.NewLLMLog(observers.LLMLogConfig{}),

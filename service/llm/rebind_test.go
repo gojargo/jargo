@@ -35,7 +35,7 @@ func weatherToolWith(h llm.FunctionCallHandler) frames.Tool {
 
 // callWeather runs one inference over tools and returns what the handler that
 // answered the call said.
-func callWeather(t *testing.T, svc *llm.Base, task *pipeline.Worker, results chan string, tools []frames.Tool) string {
+func callWeather(t *testing.T, _ *llm.Base, task *pipeline.Worker, results chan string, tools []frames.Tool) string {
 	t.Helper()
 	convo := frames.NewLLMContext("be brief")
 	convo.SetTools(tools)

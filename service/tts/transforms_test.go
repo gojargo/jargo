@@ -147,7 +147,7 @@ func TestTextTransformOnlyRunsForItsAggregationType(t *testing.T) {
 		var ran int
 		h.base.SetTextTransformers(tts.TextTransformer{
 			TextType: frames.TextTypeToken,
-			Transform: func(_ context.Context, text string, _ frames.TextType) (string, error) {
+			Transform: func(_ context.Context, _ string, _ frames.TextType) (string, error) {
 				ran++
 				return "changed", nil
 			},

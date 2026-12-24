@@ -252,7 +252,13 @@ func (a *Args) iceServers() []webrtc.ICEServer {
 
 // runnerURL is where a browser opens the runner.
 func runnerURL(args *Args) string {
-	return fmt.Sprintf("http://%s:%d", args.Host, args.Port)
+	return "http://" + hostPort(args)
+}
+
+// hostPort is the address the runner is reached at, with an IPv6 host in
+// brackets.
+func hostPort(args *Args) string {
+	return net.JoinHostPort(args.Host, strconv.Itoa(args.Port))
 }
 
 // --- WebSocket session tokens ---
@@ -1187,7 +1193,7 @@ func (s *server) wsURL(path string) string {
 	if s.args.Host != defaultHost {
 		scheme = "wss"
 	}
-	return fmt.Sprintf("%s://%s:%d%s", scheme, s.args.Host, s.args.Port, path)
+	return fmt.Sprintf("%s://%s%s", scheme, hostPort(s.args), path)
 }
 
 // startWebRTC registers a WebRTC session; the bot starts when its offer
@@ -1588,9 +1594,9 @@ func printStartupMessage(out io.Writer, args *Args) {
 			break
 		}
 		if args.Proxy != "" {
-			p("   → XML webhook: http://%s:%d/", args.Host, args.Port)
+			p("   → XML webhook: http://%s/", hostPort(args))
 		}
-		p("   → WebSocket:   ws://%s:%d/ws", args.Host, args.Port)
+		p("   → WebSocket:   ws://%s/ws", hostPort(args))
 		printSecurityStatus(out, args)
 	case args.Transport == transportWebSocket:
 		p("🚀 Bot ready! (WebSocket)")
@@ -1601,7 +1607,7 @@ func printStartupMessage(out io.Writer, args *Args) {
 		if args.Host != defaultHost {
 			scheme = "wss"
 		}
-		p("   → WebSocket:   %s://%s:%d/ws-client", scheme, args.Host, args.Port)
+		p("   → WebSocket:   %s://%s/ws-client", scheme, hostPort(args))
 		printSecurityStatus(out, args)
 	case args.Transport == transportMoQ:
 		p("🚀 Bot ready! (MoQ)")
@@ -1960,7 +1966,7 @@ func Run(ctx context.Context, fs *flag.FlagSet, arguments []string, bot Bot) err
 
 	s := newServer(sessionsCtx, args, bot)
 	srv := &http.Server{
-		Addr:              net.JoinHostPort(args.Host, strconv.Itoa(args.Port)),
+		Addr:              hostPort(args),
 		Handler:           s.routes(App),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

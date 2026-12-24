@@ -228,15 +228,15 @@ func gatedTool(h **harness, name string, gate <-chan struct{}, fn toolFunc) fram
 
 // newHarness stands up a running worker. The tools are built against the
 // harness pointer, so a handler can reach the worker that runs it.
-func newHarness(t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool) *harness {
+func newHarness(t *testing.T, holder **harness, deferFrames *bool, build func(**harness) []frames.Tool) *harness {
 	t.Helper()
-	return newBoundHarness(t, holder, defer_, build, nil)
+	return newBoundHarness(t, holder, deferFrames, build, nil)
 }
 
 // newBoundHarness is newHarness calling bind with the worker before it runs,
 // for a type built on the worker to bind itself.
 func newBoundHarness(
-	t *testing.T, holder **harness, defer_ *bool, build func(**harness) []frames.Tool,
+	t *testing.T, holder **harness, deferFrames *bool, build func(**harness) []frames.Tool,
 	bind func(*llmworker.Worker),
 ) *harness {
 	t.Helper()
@@ -255,7 +255,7 @@ func newBoundHarness(
 		LLM:             model,
 		Pipeline:        pipeline.New(model, sk),
 		Tools:           tools,
-		DeferToolFrames: defer_,
+		DeferToolFrames: deferFrames,
 		Active:          &on,
 		WorkerConfig: pipeline.WorkerConfig{
 			EnableRTVI:         &off,

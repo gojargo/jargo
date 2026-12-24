@@ -244,7 +244,7 @@ func TestAHandlerMayChangeTheHandlersWhileTheEventFires(t *testing.T) {
 	s := &source{}
 	s.Register("on_thing", true)
 
-	s.Add("on_thing", func(ctx context.Context, src any, _ ...any) {
+	s.Add("on_thing", func(_ context.Context, _ any, _ ...any) {
 		s.Add("on_thing", func(context.Context, any, ...any) {})
 	})
 

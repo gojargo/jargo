@@ -74,7 +74,7 @@ func TestUpdatingStrategiesCleansUpTheReplacedAnalyzer(t *testing.T) {
 // A strategy whose analyzer could not be built has nothing to release, and
 // cleaning it up must not fail on the missing analyzer.
 func TestTurnAnalyzerStopCleanupWithoutAnAnalyzer(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
+	synctest.Test(t, func(_ *testing.T) {
 		s := &TurnAnalyzerStop{analyzerErr: errNotSetUp}
 		s.Cleanup()
 	})

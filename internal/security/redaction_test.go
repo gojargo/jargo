@@ -164,7 +164,7 @@ func TestRedactSecretsTwiceReadsTheSameAsOnce(t *testing.T) {
 	}
 }
 
-func TestRedactSecretsALongChainOfPairs(t *testing.T) {
+func TestRedactSecretsALongChainOfPairs(_ *testing.T) {
 	security.RedactSecrets(strings.Repeat("a:", 5000) + "a")
 }
 
