@@ -524,13 +524,9 @@ func (s *wsSynth) OnAudioContextInterrupted(ctx context.Context, _ string) {
 }
 
 // RunTTS sends the text on the connection and returns: the audio arrives on
-// the receive loop. A connection that has closed is opened again first. No
-// Flush is sent here; that waits until the turn's text has all been sent (see
+// the receive loop. No Flush is sent here; that waits until the turn's text has all been sent (see
 // FlushAudio). A failure is yielded as an error in the context's stream.
 func (s *wsSynth) RunTTS(ctx context.Context, text, _ string, yield func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	if err := s.send(ctx, wsMessage{Type: auraMsgSpeak, Text: text}); err != nil {
 		ef := frames.NewErrorFrame(fmt.Sprintf("Unknown error occurred: %v", err))
 		ef.Err = err

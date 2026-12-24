@@ -43,6 +43,26 @@ const DefaultReadLimit = 16 << 20
 // what the WebSocket library reads of it.
 const handshakeBodyLimit = 1024
 
+// DefaultOpenTimeout bounds opening a connection, from the DNS lookup to the end
+// of the handshake, so a server that accepts the connection and never answers
+// does not hold its caller forever. WithOpenTimeout gives another.
+const DefaultOpenTimeout = 10 * time.Second
+
+// openTimeoutKey is the context key under which an open timeout travels.
+type openTimeoutKey struct{}
+
+// WithOpenTimeout returns ctx carrying d as the open timeout of the connections
+// dialed with it, in place of DefaultOpenTimeout. Zero or less removes it.
+func WithOpenTimeout(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, openTimeoutKey{}, d)
+}
+
+// OpenTimeout is the open timeout ctx carries, if it carries one.
+func OpenTimeout(ctx context.Context) (d time.Duration, ok bool) {
+	d, ok = ctx.Value(openTimeoutKey{}).(time.Duration)
+	return d, ok
+}
+
 // DefaultCloseTimeout bounds how long a close waits for the peer to answer.
 // Disconnecting happens while a service handles the EndFrame, before the frame
 // carries on downstream, so a close the peer never acknowledges holds up the end
@@ -580,6 +600,16 @@ func dialWith(
 		resp *http.Response
 		err  error
 	)
+	timeout, given := OpenTimeout(ctx)
+	if !given {
+		timeout = DefaultOpenTimeout
+	}
+	if timeout > 0 {
+		// It bounds the handshake alone: the open connection outlives it.
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	tasks.Await(func() {
 		//nolint:bodyclose // closed below, once the dial is back on the loop
 		conn, resp, err = websocket.Dial(ctx, url, &websocket.DialOptions{HTTPHeader: header, Subprotocols: subprotocols})

@@ -65,6 +65,11 @@ type WebsocketHandler interface {
 //	}
 //
 // adding what its provider needs on top, such as a keepalive.
+//
+// RunTTS only sends: the base has the connection open before the text's context
+// is chosen. It waits while the receive loop reopens one that dropped, and
+// connects when no loop runs to do it. A connection may still be missing when
+// that failed, so RunTTS reports text it could not send.
 type WebsocketService interface {
 	Synthesizer
 	WebsocketHandler
@@ -230,9 +235,9 @@ func (w *Websocket) WebsocketConnect(ctx context.Context, dial func(ctx context.
 	return w.ws.WebsocketConnect(ctx, w.ReportError, dial)
 }
 
-// ConnectHeldBack reports whether failed handshakes hold back a new one. A
-// service that connects on demand, on each text to speak, checks it to skip
-// connecting quietly.
+// ConnectHeldBack reports whether failed handshakes hold back a new one. The
+// base checks it before it connects for a text to speak, to skip connecting
+// quietly.
 func (w *Websocket) ConnectHeldBack() bool { return w.ws.ConnectHeldBack() }
 
 // Connect readies the base for a fresh connection: reconnection is allowed
@@ -272,11 +277,31 @@ func (w *Websocket) closeConnectionContexts() {
 	w.tts.ReplaceConnection()
 }
 
-// StartReceiveTask starts the receive task, unless one is running. The task
-// reads the provider's messages, and when the connection fails it reconnects
-// with backoff and goes on reading. It runs until CancelReceiveTask, or until
-// reconnecting has stopped being worth trying. ctx is the connection's, so the
-// task is not tied to the call that opened it.
+// prepareToSpeak readies the connection for a piece of text, before its context
+// is chosen. It reports false when the text was canceled as it waited.
+func (w *Websocket) prepareToSpeak(ctx context.Context) bool {
+	// A dropped connection is the receive loop's to reopen, and reopening it
+	// closes the audio contexts open at the time.
+	if !w.ws.WaitForReceiveLoop(ctx) {
+		return false
+	}
+	// With no receive loop to reopen it, the text connects. While failed
+	// handshakes hold back another, it goes unsent without one.
+	if w.svc.Connected() || !w.tts.Usable() || w.ws.ConnectHeldBack() {
+		return true
+	}
+	w.tts.callProvider(func() { w.svc.Connect(ctx) })
+	return ctx.Err() == nil
+}
+
+// StartReceiveTask starts the receive task, unless one is running. One that
+// ended, after giving up reconnecting or after the server closed the connection,
+// is replaced, so the new connection is read.
+//
+// The task reads the provider's messages, and when the connection fails it
+// reconnects with backoff and goes on reading. It runs until CancelReceiveTask,
+// or until reconnecting has stopped being worth trying. ctx is the connection's,
+// so the task is not tied to the call that opened it.
 //
 // The task runs on the session's loop, and lets go of it only while it waits on
 // the connection, which a wsutil connection does on its own.
@@ -425,6 +450,15 @@ func (w *Websocket) beginInterruption() bool {
 	w.ttsStarted = false
 	w.mu.Unlock()
 	return shouldReconnect && !keepConnection
+}
+
+// connectionSettled reports whether the connection is open and not being redialed.
+//
+// Only a settled connection can still deliver audio of an interrupted turn.
+// Otherwise the receive loop, or the next text, opens a new one, and an
+// interruption that connected as well would replace it.
+func (w *Websocket) connectionSettled() bool {
+	return w.svc.Connected() && !w.ws.ReconnectInProgress()
 }
 
 // resetConnection disconnects and connects again, for an interruption that cut

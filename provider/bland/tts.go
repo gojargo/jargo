@@ -348,9 +348,7 @@ func (s *synthesizer) DisconnectWebsocket(ctx context.Context) error {
 	return nil
 }
 
-// closeSocket settles and closes the socket. It is apart from
-// DisconnectWebsocket so a turn can replace a socket Bland closed while idle
-// without stopping the metrics of the turn it is about to send.
+// closeSocket settles the session's usage and closes the socket.
 //
 // Only a live socket can be settled. Bland reaps an idle session after 60s and
 // closes it itself, and teardown runs after that: sending close down a dead
@@ -537,13 +535,6 @@ func (s *synthesizer) FlushAudio(ctx context.Context, contextID string) {
 // replaced first. A send that fails is yielded as an error in the context's
 // stream.
 func (s *synthesizer) RunTTS(ctx context.Context, text, contextID string, yield func(f frames.Frame) error) error {
-	if !s.Connected() {
-		// The receive loop has ended, or is about to, with the connection; it is
-		// stopped so connecting starts a fresh one.
-		s.ws.CancelReceiveTask()
-		s.closeSocket(ctx)
-		s.Connect(ctx)
-	}
 	err := s.send(ctx, map[string]any{keyType: msgSpeak, keyContextID: contextID, "text": text})
 	if err != nil {
 		if yield != nil {

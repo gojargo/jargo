@@ -583,12 +583,14 @@ func TestReconnectsWhenTheServerDrops(t *testing.T) {
 	}
 }
 
-// A sentence after the connection closed opens it again before it is sent.
-func TestSentenceReopensAClosedConnection(t *testing.T) {
+// Once the base has opened a closed connection again, the sentence it did it for
+// goes out on the new one.
+func TestSentenceGoesOutOnTheReopenedConnection(t *testing.T) {
 	server := newFakeServer(t, nil)
 	s, _, _ := connectedSynth(t, server, Config{})
 	server.next(t)
 	s.Disconnect(context.Background())
+	s.Connect(context.Background())
 
 	if err := s.RunTTS(context.Background(), "Hello.", "c1", nil); err != nil {
 		t.Fatal(err)

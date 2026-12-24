@@ -242,6 +242,18 @@ func (bi *BaseInput) PushClientConnected(ctx context.Context) {
 	_ = bi.PushFrame(ctx, frames.NewClientConnectedFrame(), processor.Downstream)
 }
 
+// PushClientDisconnected reports that a client has left: clientID names the
+// participant on a transport with several, and is empty on one with a single
+// client. A concrete transport calls it as it learns of it, before anything that
+// waits, so whatever forgets the client has the frame ahead of the messages of
+// the next one.
+//
+// It is broadcast, as the client's messages are, so it reaches whatever handles
+// them on either side of the transport.
+func (bi *BaseInput) PushClientDisconnected(ctx context.Context, clientID string) {
+	_ = bi.BroadcastFrame(ctx, func() frames.Frame { return frames.NewClientDisconnectedFrame(clientID) })
+}
+
 // PushBotConnected reports that the bot itself has joined the session. Only a
 // transport where the bot joins something has this to report: a room on a media
 // server, where the bot is a participant like any other. On a transport a client

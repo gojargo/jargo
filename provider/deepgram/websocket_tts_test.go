@@ -601,9 +601,9 @@ func TestWebsocketTTSVoiceUpdateFollowsTheModel(t *testing.T) {
 	}
 }
 
-// A sentence that finds the connection closed opens a new one and goes out on
-// it.
-func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
+// Connecting after the connection closed under the service opens a new one with
+// its own receive loop, and the next sentence goes out on it.
+func TestWebsocketTTSConnectReplacesAClosedConnection(t *testing.T) {
 	t.Parallel()
 	server, baseURL := newAuraServer(t, auraServerOptions{})
 	_, s := newWebsocketTTS(auraTestConfig(baseURL))
@@ -617,6 +617,7 @@ func TestWebsocketTTSRunTTSReconnectsAClosedConnection(t *testing.T) {
 		t.Fatal("the synthesizer did not connect")
 	}
 	_ = conn.CloseNow()
+	s.Connect(t.Context())
 
 	if err := s.RunTTS(t.Context(), "hello", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)

@@ -17,8 +17,8 @@ type Options struct {
 	// Nil enables it. False turns every failure into a reported error, for a
 	// session that cannot be resumed by redialing.
 	ReconnectOnError *bool
-	// ReconnectBackoffMinWait is the shortest wait between two reconnection
-	// attempts; zero uses four seconds.
+	// ReconnectBackoffMinWait is the wait after the first failed reconnection
+	// attempt, which doubles after each later one; zero uses half a second.
 	ReconnectBackoffMinWait time.Duration
 	// ReconnectBackoffMaxWait is the longest wait between two reconnection
 	// attempts; zero uses ten seconds.

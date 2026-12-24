@@ -532,13 +532,9 @@ func (s *synthesizer) FlushAudio(ctx context.Context, _ string) {
 }
 
 // RunTTS appends one sentence to the session's text buffer and commits it, and
-// returns: the audio arrives on the receive loop. A connection that has closed
-// is opened again first. A send that fails is reported by wsSend and does not
-// fail the sentence.
+// returns: the audio arrives on the receive loop. A send that fails is reported
+// by wsSend and does not fail the sentence.
 func (s *synthesizer) RunTTS(ctx context.Context, text, _ string, _ func(f frames.Frame) error) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
 	s.wsSend(ctx, map[string]any{msgType: "input_text_buffer.append", "text": text})
 	s.wsSend(ctx, map[string]any{msgType: "input_text_buffer.commit"})
 	tts.StartUsageMetrics(ctx, text)

@@ -434,6 +434,7 @@ func (in *inputTransport) participantConnected(ctx context.Context, identity str
 // else is left, the next arrival is the first again.
 func (in *inputTransport) participantDisconnected(ctx context.Context, identity string) {
 	slog.Info("livekit: participant disconnected", "participant", identity)
+	in.PushClientDisconnected(ctx, identity)
 	ev := in.Events()
 	ev.Call(ctx, EventParticipantDisconnected, in, identity)
 	ev.Call(ctx, EventParticipantLeft, in, identity, "disconnected")

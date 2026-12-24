@@ -10,8 +10,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `wsutil.WithOpenTimeout` sets how long opening a WebSocket connection may take, for the connections dialed with the context it returns.
+- `frames.ClientDisconnectedFrame`, which the WebRTC, WhatsApp and LiveKit transports broadcast when a client leaves. On LiveKit its `ClientID` names the participant.
+
+### Changed
+
+- A WebSocket service makes 5 attempts to reconnect instead of 3, and waits half a second after the first failed one instead of 4 seconds. The wait doubles after each later attempt, up to half of it more is added at random so that sessions dropped together do not reconnect together, and the last failure is reported at once instead of after another wait. `ReconnectBackoffMinWait` and `ReconnectBackoffMaxWait` still set the bounds.
+- A WebSocket service gives up after 6 failed handshakes in a row instead of 4.
+
 ### Fixed
 
+- Opening a WebSocket connection times out: after 10 seconds, or 5 while reconnecting. A server that accepted the connection and never answered the handshake held the service up without end.
+- Text that reaches a WebSocket TTS service while its connection is being restored waits for it and is spoken on the new connection. It was lost, or it opened a second connection that replaced the one being restored. The base now connects on demand for every WebSocket TTS service, so a provider's `RunTTS` only sends.
+- An interruption that arrives while a WebSocket TTS service is reconnecting no longer opens another connection beside it.
+- Cartesia TTS goes through the usual reconnection when the server closes an idle connection, so a server that keeps closing it is no longer redialed without end.
+- The `text` of a TTS span reads as it was spoken when tokens are streamed to the provider. The tokens were joined with spaces, which split words in two.
+- A recording made with a `BufferSize`, or with a `Storage`, has no silence added in the middle of a speaker's audio. Each time one track filled up, the other was padded to its length. The audio events now fire once both tracks have reached `BufferSize`, and what the longer one has beyond the other is kept for the next event.
+- The RTVI processor forgets a client that disconnects: `ClientReady` and `ClientVersion` start over, so a client that reconnects to the same pipeline is no longer served the version of the one before it. In a LiveKit room, only the participant that sent the client-ready clears it by leaving.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.

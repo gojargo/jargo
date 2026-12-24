@@ -143,6 +143,10 @@ func catalog() []catalogEntry {
 			build: func() frames.Frame { return frames.NewClientConnectedFrame() },
 		},
 		{
+			label: "ClientDisconnectedFrame", cat: system,
+			build: func() frames.Frame { return frames.NewClientDisconnectedFrame("") },
+		},
+		{
 			label: "BotConnectedFrame", cat: system,
 			build: func() frames.Frame { return frames.NewBotConnectedFrame() },
 		},

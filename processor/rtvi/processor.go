@@ -48,6 +48,9 @@ type Processor struct {
 	clientReady bool
 	// clientReadyID is the id of the client-ready the bot-ready answers.
 	clientReadyID string
+	// clientID is the participant that sent the client-ready, on transports that
+	// name senders.
+	clientID string
 	// llmSkipTTS is the output configuration the LLM service is running under,
 	// so a turn that changes it for itself can put back what it found. It starts
 	// false, which is what an LLM service nothing has configured does.
@@ -67,10 +70,12 @@ type Processor struct {
 }
 
 // queuedMessage is a client message waiting for the message task, with who
-// sent it when the transport knows.
+// sent it when the transport knows. It is a client's disconnection instead when
+// disconnected is set.
 type queuedMessage struct {
-	in     Incoming
-	userID string
+	in           Incoming
+	userID       string
+	disconnected *frames.ClientDisconnectedFrame
 }
 
 // NewProcessor builds an RTVI processor.
@@ -149,11 +154,45 @@ func (p *Processor) messageTaskHandler(ctx context.Context) {
 		if !ok {
 			return
 		}
+		if m.disconnected != nil {
+			p.resetClient(m.disconnected.ClientID)
+			continue
+		}
 		if err := p.handleMessage(ctx, m.in, m.userID); err != nil {
 			slog.Warn("RTVI message failed", "type", m.in.Type, "err", err)
 			_ = p.send(ctx, ErrorResponse(m.in.ID, "Exception processing message: "+err.Error()))
 		}
 	}
+}
+
+// handleClientDisconnected clears the negotiated client once the messages it
+// already sent are handled.
+func (p *Processor) handleClientDisconnected(f *frames.ClientDisconnectedFrame) {
+	p.mu.Lock()
+	queue, running := p.messageQueue, p.messageTask != nil
+	p.mu.Unlock()
+	if running {
+		queue.Put(queuedMessage{disconnected: f})
+		return
+	}
+	p.resetClient(f.ClientID)
+}
+
+// resetClient forgets the negotiated client if clientID is the one that sent the
+// client-ready.
+//
+// Another participant leaving keeps the negotiated client. When either side has
+// no id, the transport has a single client, so it resets.
+func (p *Processor) resetClient(clientID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if clientID != "" && p.clientID != "" && clientID != p.clientID {
+		return
+	}
+	p.clientReady = false
+	p.clientReadyID = ""
+	p.clientID = ""
+	p.clientVersion = [3]int{}
 }
 
 // ProcessFrame handles messages arriving from the client and forwards every
@@ -188,6 +227,10 @@ func (p *Processor) ProcessFrame(ctx context.Context, f frames.Frame, dir proces
 	// Client messages are consumed here, not forwarded downstream.
 	if fr, ok := f.(*frames.InputTransportMessageFrame); ok {
 		return p.handleIncoming(ctx, fr)
+	}
+	if fr, ok := f.(*frames.ClientDisconnectedFrame); ok {
+		p.handleClientDisconnected(fr)
+		return p.PushFrame(ctx, f, dir)
 	}
 	// An error is reported to the client as it reaches the processor, at the
 	// head of the pipeline: an error something on its way absorbed, a switcher
@@ -945,7 +988,7 @@ func (p *Processor) handleIncoming(ctx context.Context, f *frames.InputTransport
 func (p *Processor) handleMessage(ctx context.Context, in Incoming, userID string) error {
 	switch in.Type {
 	case TypeClientReady:
-		return p.handleClientReady(ctx, in)
+		return p.handleClientReady(ctx, in, userID)
 	case TypeSendText:
 		return p.handleSendText(ctx, in, userID)
 	case TypeSendFile:
@@ -1104,7 +1147,9 @@ func (p *Processor) sendOnLoop(ctx context.Context, msg Message) error {
 // asked to start streaming audio. A transport configured to hold it back until
 // now (see transport.Params.AudioInStreamOnStart) opens its source here; one
 // that was already streaming does nothing.
-func (p *Processor) handleClientReady(ctx context.Context, in Incoming) error {
+//
+// userID is who sent it, when the transport knows.
+func (p *Processor) handleClientReady(ctx context.Context, in Incoming, userID string) error {
 	// Data that cannot be read leaves the version unknown, which is what the
 	// client is told below.
 	d, err := ParseClientReadyData(in.Data)
@@ -1134,6 +1179,7 @@ func (p *Processor) handleClientReady(ctx context.Context, in Incoming) error {
 	}
 	p.mu.Lock()
 	p.clientReadyID = in.ID
+	p.clientID = userID
 	p.mu.Unlock()
 	return p.SetClientReady(ctx)
 }
@@ -1239,14 +1285,16 @@ func (p *Processor) botReadyVersion(client [3]int) string {
 }
 
 // ClientVersion is the protocol version the client declared, as major, minor and
-// patch. It is all zeros until a client-ready arrives.
+// patch. It is all zeros until a client-ready arrives, and again once that client
+// disconnects.
 func (p *Processor) ClientVersion() [3]int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.clientVersion
 }
 
-// ClientReady reports whether the client has sent its client-ready message.
+// ClientReady reports whether the client has sent its client-ready message, and
+// has not disconnected since.
 func (p *Processor) ClientReady() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()

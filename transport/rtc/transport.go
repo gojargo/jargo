@@ -158,8 +158,8 @@ func (t *Transport) onPeerDisconnected() {
 }
 
 // onClientClosed forgets the client's tracks and, when the client went away
-// rather than the bot disconnecting, answers the image requests waiting on its
-// video and raises EventClientDisconnected.
+// rather than the bot disconnecting, tells the pipeline, answers the image
+// requests waiting on its video and raises EventClientDisconnected.
 func (t *Transport) onClientClosed() {
 	t.in.EventLoop().Run(t.clientClosed)
 }
@@ -174,6 +174,7 @@ func (t *Transport) clientClosed() {
 		ctx = context.Background()
 	}
 	ctx = context.WithoutCancel(ctx)
+	t.in.PushClientDisconnected(ctx, "")
 	t.in.removeAllVideo(ctx)
 	t.in.Events().Call(ctx, transport.EventClientDisconnected, t, t.conn)
 }

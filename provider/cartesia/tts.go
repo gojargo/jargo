@@ -311,37 +311,15 @@ func (s *synthesizer) send(ctx context.Context, msg map[string]any) error {
 // implementing tts.WebsocketHandler.
 //
 // Cartesia closes a connection that has carried nothing for five minutes, and it
-// offers no keepalive, so a connection the server closes gracefully is usually
-// that rather than a failure, and is dialed again at once. That keeps the socket
-// warm: the next turn pays no handshake in front of the first thing the bot
-// says. A read that fails goes back to the receive loop, which restores the
-// connection with backoff.
+// offers no keepalive. The receive loop reconnects when this returns.
 func (s *synthesizer) ReceiveMessages(ctx context.Context) error {
-	for {
-		conn := s.ws.Websocket()
-		if conn == nil {
-			return errNotConnected
-		}
-		// A read given up on, as the receive task is canceled, leaves the
-		// connection open for the disconnect to close.
-		err := s.readMessages(ctx, conn)
-		if ctx.Err() != nil || !gracefulClose(err) {
-			return err
-		}
-		slog.Debug("cartesia tts connection was disconnected (timeout?), reconnecting")
-		_ = s.ConnectWebsocket(ctx)
+	conn := s.ws.Websocket()
+	if conn == nil {
+		return errNotConnected
 	}
-}
-
-// gracefulClose reports whether err is the server closing the connection the
-// way it does after an idle timeout.
-func gracefulClose(err error) bool {
-	switch websocket.CloseStatus(err) {
-	case websocket.StatusNormalClosure, websocket.StatusGoingAway:
-		return true
-	default:
-		return false
-	}
+	// A read given up on, as the receive task is canceled, leaves the connection
+	// open for the disconnect to close.
+	return s.readMessages(ctx, conn)
 }
 
 // readMessages reads until the connection ends, dispatching each message, and
@@ -428,10 +406,6 @@ func (s *synthesizer) finishContext(contextID string, host tts.AudioContextHost)
 func (s *synthesizer) RunTTS(
 	ctx context.Context, text, contextID string, yield func(f frames.Frame) error,
 ) error {
-	if !s.Connected() {
-		s.Connect(ctx)
-	}
-
 	// continue says more of this turn may follow, which is what lets the
 	// sentences of one turn stream as a single utterance. The flush at the end of
 	// the turn is what closes it.

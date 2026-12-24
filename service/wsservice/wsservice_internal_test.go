@@ -3,9 +3,12 @@ package wsservice
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -169,6 +172,7 @@ func newTestBase(t *testing.T, h *handler, clk *clock) *Base {
 	b := New(h, Config{})
 	b.now = clk.Now
 	b.sleep = func(context.Context, time.Duration) {}
+	b.random = func() float64 { return 0 }
 	return b
 }
 
@@ -323,8 +327,8 @@ func TestReconnectExhaustedReportsTheFailure(t *testing.T) {
 	if b.TryReconnect(t.Context(), rec.report) {
 		t.Fatal("reconnect claimed success with every attempt failing")
 	}
-	if _, connects, _ := h.counts(); connects != 3 {
-		t.Errorf("redialed %d times, want 3", connects)
+	if _, connects, _ := h.counts(); connects != DefaultMaxRetries {
+		t.Errorf("redialed %d times, want %d", connects, DefaultMaxRetries)
 	}
 	if last := rec.last(); !strings.Contains(last, "connection refused") {
 		t.Errorf("final report %q does not name the failure that caused it", last)
@@ -343,10 +347,10 @@ func TestReconnectExhaustedWhenRedialLeavesNoConnection(t *testing.T) {
 	if b.TryReconnect(t.Context(), rec.report) {
 		t.Fatal("reconnect claimed success with no connection to show for it")
 	}
-	if got := len(rec.all()); got != 4 {
-		t.Errorf("reported %d times, want 4: one per attempt plus one for giving up", got)
+	if got := len(rec.all()); got != DefaultMaxRetries+1 {
+		t.Errorf("reported %d times, want %d: one per attempt plus one for giving up", got, DefaultMaxRetries+1)
 	}
-	if last := rec.last(); !strings.Contains(last, "failed to reconnect after 3 attempts") {
+	if last := rec.last(); !strings.Contains(last, "failed to reconnect after 5 attempts") {
 		t.Errorf("final report %q does not say the retrying ran out", last)
 	}
 	if first := rec.all()[0]; !strings.Contains(first, ErrVerification.Error()) {
@@ -601,8 +605,8 @@ func TestServerErrorIsRetried(t *testing.T) {
 	if b.TryReconnect(t.Context(), nil) {
 		t.Fatal("reconnect claimed success with every attempt failing")
 	}
-	if _, connects, _ := h.counts(); connects != 3 {
-		t.Errorf("redialed %d times, want 3: a server-side failure may not repeat", connects)
+	if _, connects, _ := h.counts(); connects != DefaultMaxRetries {
+		t.Errorf("redialed %d times, want %d: a server-side failure may not repeat", connects, DefaultMaxRetries)
 	}
 }
 
@@ -684,14 +688,139 @@ func TestReconnectStopsWhenCanceledDuringARedial(t *testing.T) {
 	}
 }
 
-// TestReconnectBackoffDefaultsToTheStandardBounds covers a caller that sets
-// neither bound getting the four-to-ten-second window.
-func TestReconnectBackoffDefaultsToTheStandardBounds(t *testing.T) {
+// reconnectWaits runs a reconnect that fails every attempt and returns the waits
+// it asked for, with every jitter drawn falling part of the way into its range.
+func reconnectWaits(t *testing.T, cfg Config, part float64) []time.Duration {
+	t.Helper()
+	var waits []time.Duration
+	b := New(&handler{connect: func(int) error { return errRefused }}, cfg)
+	b.now = newClock().Now
+	b.sleep = func(_ context.Context, d time.Duration) { waits = append(waits, d) }
+	b.random = func() float64 { return part }
+	if b.TryReconnect(t.Context(), newRecorder().report) {
+		t.Fatal("reconnect claimed success with every attempt failing")
+	}
+	return waits
+}
+
+// The wait starts at half a second and doubles, up to half of it more is added
+// at random, and the last attempt is not waited after.
+func TestReconnectBackoffDoublesFromHalfASecond(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+		part float64
+		want []time.Duration
+	}{
+		{"no jitter", Config{}, 0, []time.Duration{500 * ms, 1000 * ms, 2000 * ms, 4000 * ms}},
+		{"most jitter", Config{}, 1, []time.Duration{750 * ms, 1500 * ms, 3000 * ms, 6000 * ms}},
+		{
+			"capped",
+			Config{ReconnectBackoffMinWait: time.Second, ReconnectBackoffMaxWait: 2500 * ms},
+			1,
+			[]time.Duration{1500 * ms, 2500 * ms, 2500 * ms, 2500 * ms},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := reconnectWaits(t, tc.cfg, tc.part); !slices.Equal(got, tc.want) {
+				t.Errorf("waits = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Only a reconnect shortens the open timeout, and one given explicitly wins.
+func TestOnlyAReconnectShortensTheOpenTimeout(t *testing.T) {
+	t.Parallel()
+	b := newTestBase(t, &handler{}, newClock())
+	opened := func(ctx context.Context) time.Duration {
+		t.Helper()
+		got := time.Duration(-1)
+		if err := b.WebsocketConnect(ctx, nil, func(ctx context.Context) error {
+			if d, given := wsutil.OpenTimeout(ctx); given {
+				got = d
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := opened(t.Context()); got != -1 {
+		t.Errorf("a first connection asked for an open timeout of %v, want the default", got)
+	}
+	b.beginReconnect()
+	if got := opened(t.Context()); got != ReconnectOpenTimeout {
+		t.Errorf("a reconnect's open timeout = %v, want %v", got, ReconnectOpenTimeout)
+	}
+	if got := opened(wsutil.WithOpenTimeout(t.Context(), time.Minute)); got != time.Minute {
+		t.Errorf("a reconnect's open timeout = %v, want the minute asked for", got)
+	}
+	b.endReconnect()
+	if got := opened(t.Context()); got != -1 {
+		t.Errorf("a connection after the reconnect asked for an open timeout of %v, want the default", got)
+	}
+}
+
+// Waiting for the receive loop lasts as long as the loop owns a connection that
+// is not open: until it reconnects, until it exits, or until the wait is
+// canceled.
+func TestWaitForReceiveLoop(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		settle func(b *Base, live *atomic.Bool, cancel context.CancelFunc)
+		want   bool
+	}{
+		"reconnected": {func(b *Base, live *atomic.Bool, _ context.CancelFunc) {
+			live.Store(true)
+			b.endReconnect()
+		}, true},
+		"exited": {func(b *Base, _ *atomic.Bool, _ context.CancelFunc) {
+			b.setReceiveLoopActive(false)
+			b.endReconnect()
+		}, true},
+		"canceled": {func(_ *Base, _ *atomic.Bool, cancel context.CancelFunc) { cancel() }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var live atomic.Bool
+				b := newTestBase(t, &handler{live: live.Load}, newClock())
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if !b.WaitForReceiveLoop(ctx) {
+					t.Fatal("waited with no receive loop running")
+				}
+				b.setReceiveLoopActive(true)
+				b.beginReconnect()
+
+				done := make(chan bool, 1)
+				go func() { done <- b.WaitForReceiveLoop(ctx) }()
+				synctest.Wait()
+				select {
+				case <-done:
+					t.Fatal("the wait ended with the receive loop still reconnecting")
+				default:
+				}
+				tc.settle(b, &live, cancel)
+				if got := <-done; got != tc.want {
+					t.Errorf("wait = %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+// TestReconnectBackoffDefaults covers a caller that sets neither bound.
+func TestReconnectBackoffDefaults(t *testing.T) {
 	t.Parallel()
 
 	b := New(&handler{}, Config{})
-	if b.minWait != retry.DefaultMinWait || b.maxWait != retry.DefaultMaxWait {
+	if b.minWait != DefaultReconnectBackoffMinWait || b.maxWait != retry.DefaultMaxWait {
 		t.Errorf("bounds = %s to %s, want %s to %s",
-			b.minWait, b.maxWait, retry.DefaultMinWait, retry.DefaultMaxWait)
+			b.minWait, b.maxWait, DefaultReconnectBackoffMinWait, retry.DefaultMaxWait)
 	}
 }

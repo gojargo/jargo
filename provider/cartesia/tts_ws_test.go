@@ -300,6 +300,7 @@ func speak(t *testing.T, s *synthesizer, text string) *ttsHost {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 	if err := s.RunTTS(t.Context(), text, "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
@@ -507,6 +508,7 @@ func TestRunTTSSharesOneConnection(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 
 	for _, sentence := range []string{"one.", "two.", "three."} {
 		if err := s.RunTTS(t.Context(), sentence, "c1", nil); err != nil {
@@ -534,6 +536,7 @@ func TestFlushAudioClosesTheTurn(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 
 	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
@@ -564,6 +567,7 @@ func TestInterruptionCancelsTheContext(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 
 	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
@@ -590,6 +594,7 @@ func TestAudioForAClosedContextIsDropped(t *testing.T) {
 	host.RemoveAudioContext("c1") // the context is gone before any audio lands
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 
 	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
@@ -612,6 +617,7 @@ func TestRunTTSServerError(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
@@ -649,6 +655,7 @@ func TestUnknownMessageTypeIsReported(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 	if err := s.RunTTS(t.Context(), "hi", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)
 	}
@@ -674,6 +681,7 @@ func TestRunTTSDialError(t *testing.T) {
 
 	s := newSynthesizer(ttsConfig("ws" + strings.TrimPrefix(srv.URL, "http")))
 	s.SetAudioContextHost(&ttsHost{})
+	s.Connect(t.Context())
 	var yielded []frames.Frame
 	if err := s.RunTTS(t.Context(), "hi", "c1", func(f frames.Frame) error {
 		yielded = append(yielded, f)
@@ -748,6 +756,7 @@ func TestRunTTSRequestsTimestamps(t *testing.T) {
 	host := &ttsHost{}
 	s.SetAudioContextHost(host)
 	t.Cleanup(func() { s.Disconnect(context.Background()) })
+	s.Connect(t.Context())
 
 	if err := s.RunTTS(t.Context(), "Hello world", "c1", nil); err != nil {
 		t.Fatalf("RunTTS: %v", err)

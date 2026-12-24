@@ -352,6 +352,52 @@ func TestDialFailureLeavesTheQueryOut(t *testing.T) {
 	}
 }
 
+// silentServer accepts connections and never answers their handshake.
+func silentServer(t *testing.T) string {
+	t.Helper()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	return wsURL(srv)
+}
+
+// A server that takes the connection and never answers fails the dial once the
+// open timeout runs out, which is not the caller giving up.
+func TestDialGivesUpAtTheOpenTimeout(t *testing.T) {
+	t.Parallel()
+	ctx := wsutil.WithOpenTimeout(t.Context(), 50*time.Millisecond)
+	_, err := wsutil.Dial(ctx, silentServer(t), nil, 0)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the open timeout", err)
+	}
+	if ctx.Err() != nil {
+		t.Errorf("the caller's context ended: %v", ctx.Err())
+	}
+}
+
+// The open timeout bounds the handshake alone: the connection outlives it.
+func TestTheConnectionOutlivesTheOpenTimeout(t *testing.T) {
+	t.Parallel()
+	const timeout = 200 * time.Millisecond
+	conn, err := wsutil.Dial(wsutil.WithOpenTimeout(t.Context(), timeout), wsURL(echoServer(t, nil)), nil, 0)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.CloseNow() }()
+	time.Sleep(timeout + 50*time.Millisecond)
+	if err := conn.Write(t.Context(), websocket.MessageText, []byte("hi")); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if _, data, err := conn.Read(t.Context()); err != nil || string(data) != "hi" {
+		t.Errorf("read = %q, %v, want the echo", data, err)
+	}
+}
+
 // Redacting the URL keeps the cause, so a caller can still tell a dial that
 // was canceled from one that failed.
 func TestDialFailureKeepsItsCause(t *testing.T) {

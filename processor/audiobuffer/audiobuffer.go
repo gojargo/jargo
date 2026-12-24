@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -107,8 +108,8 @@ type Config struct {
 	// NumChannels is 1 for a mono mix of user and bot, or 2 for stereo with the
 	// user on the left and the bot on the right; 0 uses 1.
 	NumChannels int
-	// BufferSize is the byte threshold at which EventAudioData and
-	// EventTrackAudioData fire with the audio accumulated so far; 0 emits only
+	// BufferSize is how many bytes both tracks must reach for EventAudioData and
+	// EventTrackAudioData to fire with the audio accumulated so far; 0 emits only
 	// when recording stops, or every 30 seconds of audio when Storage is set.
 	BufferSize int
 	// AutoStart begins recording as soon as the pipeline starts.
@@ -466,7 +467,7 @@ func (p *Processor) stopRecording(ctx context.Context) error {
 }
 
 // record buffers one frame's audio when recording, keeping the user and bot
-// tracks time-aligned, and flushes when a buffer reaches BufferSize. It runs
+// tracks time-aligned, and flushes once both have reached BufferSize. It runs
 // under the lock; the events are raised after it is released.
 func (p *Processor) record(ctx context.Context, f frames.Frame) error {
 	p.mu.Lock()
@@ -498,15 +499,12 @@ func (p *Processor) record(ctx context.Context, f frames.Frame) error {
 		return err
 	}
 
-	var snap *audioSnapshot
-	if p.bufSize > 0 && (len(p.userBuf) >= p.bufSize || len(p.botBuf) >= p.bufSize) {
-		if snap, err = p.snapshot(); err != nil {
-			p.mu.Unlock()
-			return err
-		}
-		p.writeToStorage(snap)
-		p.resetPrimary()
+	snap, err := p.takeFullBuffers()
+	if err != nil {
+		p.mu.Unlock()
+		return err
 	}
+	p.writeToStorage(snap)
 
 	var turn *turnRecording
 	if p.cfg.EnableTurnAudio {
@@ -726,6 +724,28 @@ func (p *Processor) snapshot() (*audioSnapshot, error) {
 	return &audioSnapshot{merged: merged, user: user, bot: bot, sampleRate: p.sampleRate, channels: p.channels}, nil
 }
 
+// takeFullBuffers takes the buffered audio once both tracks have reached the
+// buffer size, and returns nil until then.
+//
+// The tracks fill up in turns, so one is usually a frame or so behind the other.
+// Padding it here would put silence in the middle of its audio, so both are cut
+// where the shorter one ends, and what the longer one has beyond that is kept
+// for next time. A speaker who is quiet doesn't hold the audio back, since their
+// track is kept in sync with silence.
+//
+// It must be called with the lock held.
+func (p *Processor) takeFullBuffers() (*audioSnapshot, error) {
+	end := min(len(p.userBuf), len(p.botBuf))
+	if p.bufSize <= 0 || end < p.bufSize {
+		return nil, nil //nolint:nilnil // the tracks are not full, so there is nothing to hand over
+	}
+	userRest, botRest := slices.Clone(p.userBuf[end:]), slices.Clone(p.botBuf[end:])
+	p.userBuf, p.botBuf = p.userBuf[:end], p.botBuf[:end]
+	snap, err := p.snapshot()
+	p.userBuf, p.botBuf = userRest, botRest
+	return snap, err
+}
+
 // resetRecording clears the session tracks and forgets when each was last
 // written, so the first audio of the next recording injects no silence in front
 // of itself. clearTurnAudio says whether the turn buffers go with them.
@@ -737,23 +757,13 @@ func (p *Processor) snapshot() (*audioSnapshot, error) {
 //
 // It must be called with the lock held.
 func (p *Processor) resetRecording(clearTurnAudio bool) {
-	p.resetPrimary()
+	p.userBuf = nil
+	p.botBuf = nil
 	if clearTurnAudio {
 		p.resetTurnAudio()
 	}
 	p.lastUser = nil
 	p.lastBot = nil
-}
-
-// resetPrimary clears the session tracks after a flush and re-bases the
-// timestamps to now, so the next audio measures its gap from the flush point. It
-// must be called with the lock held.
-func (p *Processor) resetPrimary() {
-	now := time.Now()
-	p.userBuf = nil
-	p.botBuf = nil
-	p.lastUser = new(now)
-	p.lastBot = new(now)
 }
 
 // resetTurnAudio clears both the run of speech in progress and everything each
