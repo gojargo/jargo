@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An interruption that arrives while a WebSocket TTS service is reconnecting no longer opens another connection beside it.
 - Cartesia TTS goes through the usual reconnection when the server closes an idle connection, so a server that keeps closing it is no longer redialed without end.
 - The `text` of a TTS span reads as it was spoken when tokens are streamed to the provider. The tokens were joined with spaces, which split words in two.
+- A recording made with a `BufferSize`, or with a `Storage`, has no silence added in the middle of a speaker's audio. Each time one track filled up, the other was padded to its length. The audio events now fire once both tracks have reached `BufferSize`, and what the longer one has beyond the other is kept for the next event.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.

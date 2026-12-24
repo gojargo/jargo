@@ -145,6 +145,9 @@ func TestFlushUserAudioPadsBotTrack(t *testing.T) {
 	p := newProc(t, Config{BufferSize: 4}, got, true)
 
 	user := []byte{0xe8, 0x03, 0x18, 0xfc}
+	// The second frame pads the other track up to where it starts, which fills
+	// the buffer. The frame itself is kept for the next one.
+	userAudio(t, p, user)
 	userAudio(t, p, user)
 
 	gotUser, gotBot := got.tracks()
@@ -168,8 +171,8 @@ func TestFlushUserAudioPadsBotTrack(t *testing.T) {
 		!bytes.Equal(got.merged[4:6], user[2:4]) || !bytes.Equal(got.merged[6:8], []byte{0, 0}) {
 		t.Fatalf("merged = %x, want the user on the left and silence on the right", got.merged)
 	}
-	if len(p.userBuf) != 0 || len(p.botBuf) != 0 {
-		t.Fatalf("buffers held %d/%d bytes after the flush, want them emptied",
+	if len(p.userBuf) != len(user) || len(p.botBuf) != 0 {
+		t.Fatalf("buffers held %d/%d bytes after the flush, want the second frame alone",
 			len(p.userBuf), len(p.botBuf))
 	}
 }
@@ -180,6 +183,7 @@ func TestFlushBotAudioPadsUserTrack(t *testing.T) {
 	p := newProc(t, Config{BufferSize: 4}, got, true)
 
 	bot := []byte{0xe0, 0xfc, 0x90, 0x01}
+	botAudio(t, p, bot)
 	botAudio(t, p, bot)
 
 	gotUser, gotBot := got.tracks()
@@ -204,6 +208,9 @@ func TestStereoUserAudioIsDownmixedBeforeRecording(t *testing.T) {
 	p := newProc(t, Config{BufferSize: 4}, got, true)
 
 	send(t, p, frames.NewInputAudioRawFrame(pcm16(1000, 3000, -1000, 1000), testRate, 2))
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	if gotUser, _ := got.tracks(); !bytes.Equal(gotUser, pcm16(2000, 0)) {
 		t.Fatalf("user track = %x, want %x", gotUser, pcm16(2000, 0))
@@ -216,6 +223,9 @@ func TestStereoBotAudioIsDownmixedBeforeRecording(t *testing.T) {
 	p := newProc(t, Config{BufferSize: 4}, got, true)
 
 	send(t, p, frames.NewOutputAudioRawFrame(pcm16(1000, 3000, -4000, 1000), testRate, 2))
+	if err := p.StopRecording(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
 	got.lock()
 	defer got.mu.Unlock()
@@ -530,28 +540,6 @@ func TestStoppingClearsTheTimestamps(t *testing.T) {
 	defer p.mu.Unlock()
 	if p.lastUser != nil || p.lastBot != nil {
 		t.Fatal("the timestamps survived the stop, so the next recording would open with silence")
-	}
-}
-
-// A flush re-bases the timestamps to the moment it happened, so the next audio
-// measures its gap from there rather than from a point before the flush.
-func TestAFlushRebasesTheTimestamps(t *testing.T) {
-	got := &capture{}
-	audio := []byte{1, 2, 3, 4, 5, 6, 7, 8}
-	p := newProc(t, Config{BufferSize: len(audio)}, got, true)
-
-	p.mu.Lock()
-	p.lastUser = ago(5 * time.Second)
-	p.mu.Unlock()
-	userAudio(t, p, audio)
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.lastUser == nil {
-		t.Fatal("the flush left no timestamp, so the next audio would measure no gap at all")
-	}
-	if since := time.Since(*p.lastUser); since > time.Second {
-		t.Fatalf("the timestamp is %v old, want it re-based to the flush", since)
 	}
 }
 
