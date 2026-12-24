@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -34,7 +35,22 @@ import (
 
 // DefaultMaxRetries is how many times the base redials before it reports the
 // connection lost.
-const DefaultMaxRetries = 3
+const DefaultMaxRetries = 5
+
+const (
+	// DefaultReconnectBackoffMinWait is the wait after the first failed
+	// reconnection attempt, when the configuration names none.
+	DefaultReconnectBackoffMinWait = 500 * time.Millisecond
+	// ReconnectOpenTimeout bounds opening a connection while reconnecting, from
+	// the DNS lookup to the end of the handshake. A stalled network costs each
+	// attempt this much, and a live conversation is silent meanwhile. A first
+	// connection gets the longer wsutil.DefaultOpenTimeout, since its server may
+	// still be starting up.
+	ReconnectOpenTimeout = 5 * time.Second
+)
+
+// maxJitter is the largest part of a reconnect's backoff added to it at random.
+const maxJitter = 0.5
 
 // ErrVerification is returned by a reconnect attempt that redialed without an
 // error but did not leave a live connection behind.
@@ -118,8 +134,10 @@ type Config struct {
 	ReconnectOnError *bool
 	// MaxRetries is how many times a reconnect redials before giving up.
 	MaxRetries int
-	// ReconnectBackoffMinWait is the shortest wait between two reconnection
-	// attempts; zero uses four seconds.
+	// ReconnectBackoffMinWait is the wait after the first failed reconnection
+	// attempt; zero uses half a second. The wait doubles after each later one,
+	// and up to half of it is added at random so that sessions dropped together
+	// do not reconnect together.
 	ReconnectBackoffMinWait time.Duration
 	// ReconnectBackoffMaxWait is the longest wait between two reconnection
 	// attempts; zero uses ten seconds. A provider that refuses a burst of
@@ -146,15 +164,23 @@ type Base struct {
 	disconnecting       bool
 	reconnectInProgress bool
 	lastConnect         time.Time
+	// receiveLoopActive is true while the receive loop runs. The loop owns the
+	// connection then: a dropped one is the loop's to reopen.
+	receiveLoopActive bool
 	// handshakeFailures are the failed handshakes in a row, and
 	// handshakeNotBefore the time before which no other handshake starts.
 	handshakeFailures  int
 	handshakeNotBefore time.Time
 
+	// receiveLoopSettled is set when the receive loop finishes a reconnect or
+	// exits, and when the connection is replaced.
+	receiveLoopSettled tasks.Event
+
 	// now and sleep are the clock, replaced in tests so a backoff does not cost
-	// the wall-clock time it asks for.
-	now   func() time.Time
-	sleep func(ctx context.Context, d time.Duration)
+	// the wall-clock time it asks for, and random draws a jitter from 0 to 1.
+	now    func() time.Time
+	sleep  func(ctx context.Context, d time.Duration)
+	random func() float64
 }
 
 // New builds a Base driving handler.
@@ -168,12 +194,13 @@ func New(handler Handler, cfg Config) *Base {
 		tracker:          retry.NewQuickFailureTracker(cfg.QuickFailure),
 		now:              time.Now,
 		sleep:            sleepContext,
+		random:           rand.Float64,
 	}
 	if b.maxRetries <= 0 {
 		b.maxRetries = DefaultMaxRetries
 	}
 	if b.minWait <= 0 {
-		b.minWait = retry.DefaultMinWait
+		b.minWait = DefaultReconnectBackoffMinWait
 	}
 	if b.maxWait <= 0 {
 		b.maxWait = retry.DefaultMaxWait
@@ -208,6 +235,10 @@ func (b *Base) SetWebsocket(conn Connection) {
 	previous := b.conn
 	b.conn = conn
 	b.mu.Unlock()
+	if previous != conn {
+		// Whoever waits for the receive loop checks the new connection.
+		b.receiveLoopSettled.Set()
+	}
 	old, ok := previous.(*wsutil.Conn)
 	if !ok {
 		return
@@ -252,6 +283,11 @@ func (b *Base) Disconnecting() bool {
 // session's loop, and the handler's I/O is what lets go of it (a wsutil
 // connection does so on its own), as does the backoff between two attempts.
 func (b *Base) ReceiveTaskHandler(ctx context.Context, report ReportError) {
+	b.setReceiveLoopActive(true)
+	defer func() {
+		b.setReceiveLoopActive(false)
+		b.receiveLoopSettled.Set()
+	}()
 	for {
 		b.setLastConnect(b.now())
 
@@ -385,8 +421,13 @@ func (b *Base) TryReconnect(ctx context.Context, report ReportError) bool {
 			b.setLastConnect(b.now())
 			return true
 		}
-		b.sleep(ctx, retry.ExponentialBackoffTime(attempt,
-			b.minWait, b.maxWait, retry.DefaultMultiplier))
+		if attempt == b.maxRetries {
+			// Nothing follows the last attempt, so its failure is reported at once.
+			break
+		}
+		// Sessions dropped by the same outage spread out their attempts.
+		wait := time.Duration(float64(b.reconnectBackoff(attempt)) * (1 + maxJitter*b.random()))
+		b.sleep(ctx, min(wait, b.maxWait))
 		if ctx.Err() != nil {
 			// Stopped while waiting out the backoff.
 			slog.Debug("websocket reconnection stopped with the session", "attempt", attempt)
@@ -403,6 +444,12 @@ func (b *Base) TryReconnect(ctx context.Context, report ReportError) bool {
 	// changes, whatever the last failure was.
 	reportError(ctx, report, frames.NewErrorFrame(message), lastErr, true)
 	return false
+}
+
+// reconnectBackoff is how long to wait after failures failed attempts in a row,
+// before any jitter.
+func (b *Base) reconnectBackoff(failures int) time.Duration {
+	return retry.ExponentialBackoffTime(failures, b.minWait, b.maxWait, b.minWait.Seconds())
 }
 
 // reportError hands ef to report, if there is one, carrying the error behind it
@@ -470,8 +517,36 @@ func (b *Base) beginReconnect() bool {
 
 func (b *Base) endReconnect() {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.reconnectInProgress = false
+	b.mu.Unlock()
+	b.receiveLoopSettled.Set()
+}
+
+// ReceiveLoopActive reports whether the receive loop runs. It owns the
+// connection then: one that dropped is the loop's to reopen.
+func (b *Base) ReceiveLoopActive() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.receiveLoopActive
+}
+
+func (b *Base) setReceiveLoopActive(active bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.receiveLoopActive = active
+}
+
+// WaitForReceiveLoop waits while the receive loop still owns a connection that
+// is not open. A connection opened meanwhile would replace the loop's, or be
+// replaced by it. It reports false when the caller was canceled first.
+func (b *Base) WaitForReceiveLoop(ctx context.Context) bool {
+	for b.ReceiveLoopActive() && !b.Disconnecting() && (b.ReconnectInProgress() || !b.handler.Connected()) {
+		b.receiveLoopSettled.Clear()
+		if !b.receiveLoopSettled.Wait(ctx, tasks.Current()) {
+			return false
+		}
+	}
+	return ctx.Err() == nil
 }
 
 func (b *Base) setLastConnect(t time.Time) {

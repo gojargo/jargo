@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/retry"
 	"github.com/gojargo/jargo/service/wsutil"
 )
 
@@ -27,8 +26,9 @@ import (
 // held back, but their failures count toward the same limit.
 const (
 	// ConnectMaxFailures is how many failed handshakes in a row make the
-	// service stop connecting.
-	ConnectMaxFailures = 4
+	// service stop connecting: a first connect, then the five attempts to
+	// reconnect.
+	ConnectMaxFailures = 6
 	// ConnectMaxRetryAfter is the longest wait a refused handshake's
 	// Retry-After gets.
 	ConnectMaxRetryAfter = 30 * time.Second
@@ -47,14 +47,21 @@ var ErrConnectDeferred = errors.New("wsservice: connection held back after faile
 // canceled did not fail, and is not counted. report hears the failure that makes the
 // service give up, as permanent; nil logs it instead.
 //
+// A reconnect gets ReconnectOpenTimeout to open the connection, unless ctx
+// carries an open timeout of its own (see wsutil.WithOpenTimeout).
+//
 // It fails with ErrConnectDeferred, without calling dial, while failed
 // handshakes hold this one back.
 func (b *Base) WebsocketConnect(ctx context.Context, report ReportError, dial func(ctx context.Context) error) error {
 	if err := b.checkConnectAllowed(); err != nil {
 		return err
 	}
+	dialCtx := ctx
+	if _, given := wsutil.OpenTimeout(ctx); !given && b.ReconnectInProgress() {
+		dialCtx = wsutil.WithOpenTimeout(ctx, ReconnectOpenTimeout)
+	}
 	// The dial goes through no other gate: this handshake is counted here.
-	if err := dial(context.WithValue(ctx, gateKey{}, nil)); err != nil {
+	if err := dial(context.WithValue(dialCtx, gateKey{}, nil)); err != nil {
 		// Canceled by the caller, an interrupted turn say, which tells nothing
 		// about the server. A handshake that ran out of time did fail.
 		if !errors.Is(ctx.Err(), context.Canceled) {
@@ -141,7 +148,7 @@ func (b *Base) recordConnectFailure(ctx context.Context, err error, report Repor
 
 	var wait time.Duration
 	if failures > 1 {
-		wait = retry.ExponentialBackoffTime(failures-1, b.minWait, b.maxWait, retry.DefaultMultiplier)
+		wait = b.reconnectBackoff(failures - 1)
 	}
 	if retryAfter, ok := retryAfter(err); ok {
 		wait = max(wait, min(retryAfter, ConnectMaxRetryAfter))

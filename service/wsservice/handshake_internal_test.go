@@ -137,7 +137,7 @@ func TestHandshakesStopAfterTheMaximumFailuresInARow(t *testing.T) {
 	if !permanent {
 		t.Error("giving up was not reported as permanent")
 	}
-	if last := e.rec.last(); !strings.Contains(last, "failed to connect 4 times in a row") {
+	if last := e.rec.last(); !strings.Contains(last, "failed to connect 6 times in a row") {
 		t.Errorf("reported %q, want the give-up", last)
 	}
 }
@@ -240,7 +240,7 @@ func TestConnectHeldBackFollowsTheGate(t *testing.T) {
 	e.clk.advance(backoffWait)
 	check("after the backoff", false)
 
-	for range 2 {
+	for range ConnectMaxFailures - 2 {
 		_ = e.tryConnect(t)
 		e.clk.advance(backoffWait)
 	}
@@ -330,7 +330,8 @@ func TestReceiveLoopReconnectsCountTowardTheLimit(t *testing.T) {
 	}
 	want := []string{
 		"reconnection attempt 1 failed", "reconnection attempt 2 failed",
-		"failed to connect 4 times in a row", "reconnection attempt 3 failed",
+		"reconnection attempt 3 failed", "reconnection attempt 4 failed",
+		"failed to connect 6 times in a row", "reconnection attempt 5 failed",
 	}
 	got := e.rec.all()
 	if len(got) != len(want) {

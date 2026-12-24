@@ -151,7 +151,7 @@ func TestConnectThatKeepsFailingGivesUpAsPermanent(t *testing.T) {
 		if len(errs) == 0 {
 			t.Fatal("no error was reported")
 		}
-		if last := errs[len(errs)-1].Error; !strings.Contains(last, "failed to reconnect after 3 attempts") {
+		if last := errs[len(errs)-1].Error; !strings.Contains(last, "failed to reconnect after 5 attempts") {
 			t.Errorf("last error %q does not say the reconnecting gave up", last)
 		}
 	})

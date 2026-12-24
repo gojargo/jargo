@@ -10,8 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `wsutil.WithOpenTimeout` sets how long opening a WebSocket connection may take, for the connections dialed with the context it returns.
+
+### Changed
+
+- A WebSocket service makes 5 attempts to reconnect instead of 3, and waits half a second after the first failed one instead of 4 seconds. The wait doubles after each later attempt, up to half of it more is added at random so that sessions dropped together do not reconnect together, and the last failure is reported at once instead of after another wait. `ReconnectBackoffMinWait` and `ReconnectBackoffMaxWait` still set the bounds.
+- A WebSocket service gives up after 6 failed handshakes in a row instead of 4.
+
 ### Fixed
 
+- Opening a WebSocket connection times out: after 10 seconds, or 5 while reconnecting. A server that accepted the connection and never answered the handshake held the service up without end.
 - A conversation whose `ToolsSchema` holds only custom tools, such as Gemini's `google_search`, sends them. They were left out of the request unless a standard tool was advertised beside them.
 - Canceling several function calls settles them one at a time. A call that reports its result while the handler of another is still being canceled keeps that result, where it was marked canceled and its result dropped.
 - An `LLMMessagesTransformFrame` on a speech-to-speech service gets a deep copy of the messages, provider-specific ones included. Editing such a message in place changed it in the context at once, and the provider's conversation never got the change.
