@@ -133,7 +133,8 @@ Pick any per category; each is a small `Config` + constructor.
   [DeepSeek](https://www.deepseek.com/), [Fireworks](https://fireworks.ai/),
   Google Gemini ([direct](https://aistudio.google.com/docs) +
   [Vertex](https://cloud.google.com/gemini/platform)), [Groq](https://groq.com/),
-  [Mistral](https://mistral.ai/), [Nebius](https://nebius.com/),
+  [Mistral](https://mistral.ai/), [Modal](https://modal.com/),
+  [Nebius](https://nebius.com/),
   [Novita](https://novita.ai/), [NVIDIA](https://build.nvidia.com/),
   [Ollama](https://ollama.com/), [OpenAI](https://openai.com/) (chat +
   Responses), [OpenRouter](https://openrouter.ai/),

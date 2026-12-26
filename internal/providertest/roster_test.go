@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/provider/fireworks"
 	"github.com/gojargo/jargo/provider/groq"
 	"github.com/gojargo/jargo/provider/mistral"
+	"github.com/gojargo/jargo/provider/modal"
 	"github.com/gojargo/jargo/provider/nebius"
 	"github.com/gojargo/jargo/provider/novita"
 	"github.com/gojargo/jargo/provider/nvidia"
@@ -50,6 +51,7 @@ func TestDeveloperRoleRoster(t *testing.T) {
 		{"crusoe", Builder(crusoe.NewLLM), chat.RoleUser},
 		{"deepseek", Builder(deepseekLLM), chat.RoleUser},
 		{"mistral", Builder(mistralLLM), chat.RoleUser},
+		{"modal", Builder(modalLLM), chat.RoleUser},
 		{"nebius", Builder(nebius.NewLLM), chat.RoleUser},
 		{"ollama", Builder(ollama.NewLLM), chat.RoleUser},
 		{"openrouter", Builder(openrouter.NewLLM), chat.RoleUser},
@@ -154,6 +156,12 @@ func deepseekLLM(cfg chat.LLMConfig) *deepseek.LLMService {
 // roster sends every provider the same one and Mistral's own config wraps it.
 func mistralLLM(cfg chat.LLMConfig) *mistral.LLMService {
 	return mistral.NewLLM(mistral.LLMConfig{LLMConfig: cfg})
+}
+
+// modalLLM builds a Modal service from the shared config alone, since the
+// roster sends every provider the same one and Modal's own config wraps it.
+func modalLLM(cfg chat.LLMConfig) *modal.LLMService {
+	return modal.NewLLM(modal.LLMConfig{LLMConfig: cfg})
 }
 
 // sarvamLLM builds a Sarvam service from the shared config alone, since the

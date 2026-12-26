@@ -125,6 +125,8 @@ type LLMService struct {
 	newStreamFilter func(*LLMService) StreamFilter
 	// tokenUsage adjusts the reported usage, or is nil to take it as converted.
 	tokenUsage func(frames.LLMTokenUsage) frames.LLMTokenUsage
+	// topLevelReasoning reads reasoning tokens from the top of the usage too.
+	topLevelReasoning bool
 	// store is what an update is merged into: live itself, or the endpoint's
 	// own settings that embed it.
 	store any
@@ -208,6 +210,10 @@ type Compat struct {
 	// field. The config's MaxCompletionTokens is not sent to it, and the bound an
 	// inference is given goes in max_tokens instead.
 	NoMaxCompletionTokens bool
+	// TopLevelReasoningTokens marks an endpoint that may report reasoning
+	// tokens in a reasoning_tokens field of the usage itself, rather than under
+	// completion_tokens_details.
+	TopLevelReasoningTokens bool
 	// TokenUsage, when set, adjusts the token usage converted from what the
 	// endpoint reported, for one that counts differently from OpenAI.
 	TokenUsage func(frames.LLMTokenUsage) frames.LLMTokenUsage
@@ -283,20 +289,21 @@ func NewCompatLLM(c Compat, cfg LLMConfig, opts ...llm.Option) *LLMService {
 		live, store = embedded, c.Settings
 	}
 	s := &LLMService{
-		cfg:              cfg,
-		live:             live,
-		store:            store,
-		http:             &http.Client{},
-		shaper:           shaper,
-		adapter:          a,
-		noDeveloperRole:  c.NoDeveloperRole,
-		noResponseSchema: c.NoResponseSchema,
-		noMaxCompletion:  c.NoMaxCompletionTokens,
-		newStreamFilter:  c.StreamFilter,
-		tokenUsage:       c.TokenUsage,
-		checkRequest:     c.CheckRequest,
-		editRequest:      c.Request,
-		thinkingDefault:  c.ThinkingDefault,
+		cfg:               cfg,
+		live:              live,
+		store:             store,
+		http:              &http.Client{},
+		shaper:            shaper,
+		adapter:           a,
+		noDeveloperRole:   c.NoDeveloperRole,
+		noResponseSchema:  c.NoResponseSchema,
+		noMaxCompletion:   c.NoMaxCompletionTokens,
+		newStreamFilter:   c.StreamFilter,
+		tokenUsage:        c.TokenUsage,
+		topLevelReasoning: c.TopLevelReasoningTokens,
+		checkRequest:      c.CheckRequest,
+		editRequest:       c.Request,
+		thinkingDefault:   c.ThinkingDefault,
 	}
 	s.Base = llm.New(c.Name, s, append(slices.Clone(c.Base), opts...)...)
 	s.Base.SetModel(cfg.Model)
@@ -422,6 +429,9 @@ type chatUsage struct {
 	CompletionTokensDetails *struct {
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
+	// ReasoningTokens is where some endpoints report them instead. It is read
+	// only for a service built with TopLevelReasoningTokens.
+	ReasoningTokens *int64 `json:"reasoning_tokens"`
 }
 
 // tokenUsage converts the reported counts into the shape the pipeline carries.
@@ -610,6 +620,10 @@ func (s *LLMService) consume(ctx context.Context, body io.Reader, sink llm.Sink)
 // adjusted for an endpoint that counts differently.
 func (s *LLMService) convertUsage(u chatUsage) frames.LLMTokenUsage {
 	out := u.tokenUsage()
+	if s.topLevelReasoning && u.ReasoningTokens != nil &&
+		(out.ReasoningTokens == nil || *out.ReasoningTokens == 0) {
+		out.ReasoningTokens = u.ReasoningTokens
+	}
 	if s.tokenUsage != nil {
 		out = s.tokenUsage(out)
 	}
