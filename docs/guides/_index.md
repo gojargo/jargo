@@ -12,6 +12,8 @@ Task-oriented pages for the subsystems around the core engine.
   bot feels good.
 - **[Services](services.md)**: swapping STT/LLM/TTS providers, tool calling, and
   speech-to-speech.
+- **[MCP](mcp.md)**: use the tools of Model Context Protocol servers, local over
+  stdio or remote over HTTP, one or several at once.
 - **[Audio](audio.md)**: codecs, sample rates, noise reduction, background
   mixing, recording.
 - **[Telephony](telephony.md)**: phone calls over Twilio, Telnyx, Plivo,
