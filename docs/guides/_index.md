@@ -21,6 +21,8 @@ Task-oriented pages for the subsystems around the core engine.
   and speaking state.
 - **[Observability](observability.md)**: observers, metrics and tracing, and which
   numbers actually matter for a voice agent.
+- **[Evals](evals.md)** let you test a voice agent's replies and tool calls
+  from the command line or a Go test.
 - **[Expressive conversation](expressive-conversation.md)** (alpha): the LLM hears
   how the user spoke and writes expression into its reply as tags, and the TTS
   performs them.
