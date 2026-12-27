@@ -103,6 +103,7 @@ VAD. They need the ONNX Runtime, like the getting-started voice agents.
 | [`voice-together`](voice/voice-together) | Together AI speech-to-text, LLM and text-to-speech. |
 | [`voice-xai`](voice/voice-xai) | XAI speech-to-text, Grok and xAI text- to-speech. |
 | [`voice-xai-http`](voice/voice-xai-http) | Deepgram speech-to-text, Grok and xAI text-to-speech over HTTP. |
+| [`voice-zoom-ai`](voice/voice-zoom-ai) | Deepgram speech-to-text, an OpenAI LLM and Zoom AI text-to-speech over HTTP. |
 
 ## Function calling
 
