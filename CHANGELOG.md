@@ -23,6 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An output audio filter that has nothing to emit yet may return a nil slice: the chunk is skipped. It was written to the transport empty.
+- Output audio at a sample rate that cannot be converted to the transport's is no longer sent. It went out as it came, at the wrong speed.
 - Live video keeps its frame rate after an image that was sent late. The images queued behind it were all sent at once.
 - `text.ExpandUnits` reads a duration: "1h 30m" is "1 hour 30 minutes" and "5m 30s" is "5 minutes 30 seconds", where the "m" was read as meters.
 - `text.ExpandUnits` leaves "5m" and "5g" as written before a word that makes them million or the network generation ("5m users", "5g networks").

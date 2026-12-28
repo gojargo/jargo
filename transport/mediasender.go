@@ -460,9 +460,7 @@ func (s *mediaSender) resample(pcm []byte, sampleRate, channels int) ([]byte, er
 		r, err := resample.NewWithConfig(sampleRate, s.sampleRate, channels,
 			resample.Config{ClearAfter: resample.NeverClear})
 		if err != nil {
-			slog.Error("transport: create resampler",
-				"from", sampleRate, "to", s.sampleRate, "destination", s.destination, "err", err)
-			return pcm, nil
+			return nil, err
 		}
 		s.resampler = r
 		s.resampleIn = sampleRate
@@ -762,10 +760,10 @@ func (s *mediaSender) filterAudio(ctx context.Context, f frames.Frame) {
 	if s.filter == nil {
 		return
 	}
-	pcm, _, _ := outputAudio(f)
-	if pcm == nil {
+	if !isOutputAudio(f) {
 		return
 	}
+	pcm, _, _ := outputAudio(f)
 	filtered, err := s.filter.Filter(ctx, pcm)
 	if err != nil {
 		// The frame keeps its original audio. Audio the filter was still
@@ -785,7 +783,7 @@ func (s *mediaSender) applyVolume(f frames.Frame) error {
 	if volume == 1.0 {
 		return nil
 	}
-	if pcm, _, _ := outputAudio(f); pcm != nil {
+	if pcm, _, _ := outputAudio(f); isOutputAudio(f) {
 		scaled, err := audio.ScaleAudio(pcm, volume)
 		if err != nil {
 			return err
@@ -827,10 +825,10 @@ func (s *mediaSender) prepareMixed(ctx context.Context, f frames.Frame) (bool, e
 // when audio last flowed. A mix that fails returns its error, which ends the
 // audio task.
 func (s *mediaSender) blendMixer(ctx context.Context, f frames.Frame) (bool, error) {
-	pcm, _, _ := outputAudio(f)
-	if pcm == nil {
+	if !isOutputAudio(f) {
 		return false, nil
 	}
+	pcm, _, _ := outputAudio(f)
 	mixed, err := s.mixer.Mix(ctx, pcm)
 	if err != nil {
 		return false, err
@@ -940,7 +938,7 @@ func (s *mediaSender) setVolume(f frames.Frame) {
 func (s *mediaSender) handleQueuedFrame(ctx context.Context, f frames.Frame) bool {
 	// A frame left with no audio (a filter buffering it, say) has nothing to
 	// write.
-	if pcm, _, _ := outputAudio(f); pcm != nil && len(pcm) == 0 {
+	if pcm, _, _ := outputAudio(f); isOutputAudio(f) && len(pcm) == 0 {
 		return true
 	}
 
