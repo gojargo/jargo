@@ -437,15 +437,6 @@ func (c *sttConnector) reportError(ctx context.Context, err error) {
 	c.svc.PushError(ctx, msg, err, processor.WithErrorCategory(category))
 }
 
-// frameLanguage is the language a transcript is labeled with: tag when it
-// names a language jargo knows, and none otherwise.
-func frameLanguage(tag string) string {
-	if slices.Contains(language.All(), language.Language(tag)) {
-		return tag
-	}
-	return ""
-}
-
 // segment is one VAD speech segment and the stream that transcribes it.
 type segment struct {
 	// number is the segment's position in the user's speech, from 1.
@@ -681,7 +672,7 @@ func (s *sttSession) transcribe(seg *segment) {
 	}()
 
 	segmentSettings := &seg.settings
-	interimLanguage := frameLanguage(segmentSettings.Language.Or(""))
+	interimLanguage := stt.FrameLanguage(segmentSettings.Language.Or(""))
 	text := ""
 	final, err := s.client.stream(s.ctx, segmentSettings.streamOptions(s.sendRate), seg.audio,
 		func(update transcriptUpdate) {
@@ -729,7 +720,7 @@ func (s *sttSession) pushFinal(seg *segment, final transcriptFinal) {
 	s.enqueue(sessionItem{result: stt.Result{
 		Text:         final.text,
 		Final:        true,
-		Language:     frameLanguage(final.language),
+		Language:     stt.FrameLanguage(final.language),
 		FromFinalize: fromFinalize,
 		KeepEmpty:    true,
 		Raw:          final.raw,

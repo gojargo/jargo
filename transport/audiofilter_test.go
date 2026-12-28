@@ -40,6 +40,9 @@ type invertingFilter struct {
 	stops atomic.Int32
 	// empties makes Filter return no audio, as a filter still buffering does.
 	empties bool
+	// nils makes Filter return a nil slice for it, as a Go filter with nothing
+	// to emit yet naturally does.
+	nils bool
 
 	mu    sync.Mutex
 	calls []string
@@ -62,6 +65,9 @@ func (f *invertingFilter) ProcessFrame(_ context.Context, fr frames.FilterContro
 
 func (f *invertingFilter) Filter(_ context.Context, pcm []byte) ([]byte, error) {
 	f.record(fingerprint(pcm))
+	if f.nils {
+		return nil, nil
+	}
 	if f.empties {
 		return []byte{}, nil
 	}
@@ -162,6 +168,54 @@ func TestBaseOutputSkipsAChunkTheFilterEmpties(t *testing.T) {
 		select {
 		case got := <-o.writes:
 			t.Errorf("a chunk the filter emptied was written: %s", fingerprint(got))
+		default:
+		}
+	})
+}
+
+// A filter with nothing to emit yet may say so with a nil slice. The chunk is
+// skipped all the same.
+func TestBaseOutputSkipsAChunkTheFilterReturnsNilFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		filter := &invertingFilter{nils: true}
+		o := newFakeOutput(filterParams(filter))
+		task, stop := runOutput(t, o)
+		defer stop()
+
+		pcm := make([]byte, filterChunk)
+		for i := range pcm {
+			pcm[i] = 1
+		}
+		task.QueueFrame(frames.NewTTSAudioRawFrame(pcm, filterTestRate, 1))
+		time.Sleep(100 * time.Millisecond)
+
+		if got := len(filter.recorded()); got != 1 {
+			t.Errorf("filter called %d times, want once", got)
+		}
+		select {
+		case got := <-o.writes:
+			t.Errorf("a chunk the filter emptied was written: %s", fingerprint(got))
+		default:
+		}
+	})
+}
+
+// Audio at a rate that cannot be converted to the output rate is not written
+// as it came, which would play it at the wrong speed.
+func TestBaseOutputDoesNotWriteAudioItCannotResample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		params := transport.DefaultParams()
+		params.AudioOutSampleRate = filterTestRate
+		o := newFakeOutput(params)
+		task, stop := runOutput(t, o)
+		defer stop()
+
+		task.QueueFrame(frames.NewOutputAudioRawFrame(bytes.Repeat([]byte{1}, filterChunk), 0, 1))
+		time.Sleep(100 * time.Millisecond)
+
+		select {
+		case got := <-o.writes:
+			t.Errorf("audio that could not be resampled was written: %s", fingerprint(got))
 		default:
 		}
 	})

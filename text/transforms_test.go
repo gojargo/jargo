@@ -840,6 +840,70 @@ func TestExpandUnits(t *testing.T) {
 	}
 }
 
+// After hours or before seconds, "m" is minutes rather than meters.
+func TestExpandUnitsDuration(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"It takes 1h 30m":           "It takes 1 hour 30 minutes",
+		"The call took 5m 30sec":    "The call took 5 minutes 30 seconds",
+		"Your flight takes 1h 30m.": "Your flight takes 1 hour 30 minutes.",
+		"a 1h30m flight":            "a 1 hour 30 minutes flight",
+		"about 1 h 30 m":            "about 1 hour 30 minutes",
+		"1h 30min":                  "1 hour 30 minutes",
+		"1hr 1m or 2 Hours 5m":      "1 hour 1 minute or 2 hours 5 minutes",
+		"Uptime is 1,234h 56m":      "Uptime is 1,234 hours 56 minutes",
+		"He finished in 2h 0m 35s":  "He finished in 2 hours 0 minutes 35 seconds",
+		"a 3m12.5s song":            "a 3 minutes 12.5 seconds song",
+		"Hold for 5m 30 seconds":    "Hold for 5 minutes 30 seconds",
+		"a 5m 1 Second delay":       "a 5 minutes 1 Second delay",
+		"Hold it for 1 min 30 s":    "Hold it for 1 minute 30 seconds",
+		"1h 15m – 1h 30m":           "1 hour 15 minutes to 1 hour 30 minutes",
+		"a pace of 4m 30s/km":       "a pace of 4 minutes 30 seconds/km",
+	})
+}
+
+// Anywhere else "m" is meters, and a lone "2h" or "90s" is left as written.
+func TestExpandUnitsDurationLookalikes(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"The pool is 45m long":             "The pool is 45 meters long",
+		"Sprint 100m 12s flat":             "Sprint 100 meters 12s flat",
+		"Swim 50m 90s rest":                "Swim 50 meters 90s rest",
+		"Walk 1 hour 500m north":           "Walk 1 hour 500 meters north",
+		"It climbs 2.5m 10s after takeoff": "It climbs 2.5 meters 10s after takeoff",
+		"In 24h 30mm of rain fell":         "In 24h 30 millimeters of rain fell",
+		"After 1h 5m/s winds":              "After 1h 5 meters per second winds",
+		"In 24h 10m users joined":          "In 24h 10m users joined",
+		"In 2H 30M units shipped":          "In 2H 30M units shipped",
+		"2h-3h, 90s, 1h/day":               "2h-3h, 90s, 1h/day",
+		"Team 5 HR 30m budget":             "Team 5 HR 30 meters budget",
+		"a 1 hour 30 minute flight":        "a 1 hour 30 minute flight",
+		"Run 30m 90 seconds apart":         "Run 30 meters 90 seconds apart",
+	})
+}
+
+// "5m" and "5g" are left as written before a word that makes them million or
+// the network generation.
+func TestExpandUnitsLeavesMillionsAndNetworkGenerations(t *testing.T) {
+	assertTransform(t, "ExpandUnits", ExpandUnits, map[string]string{
+		"It has 5m users":                  "It has 5m users",
+		"It is 5m-10m wide":                "It is 5 meters to 10 meters wide",
+		"Rolling out 5g networks":          "Rolling out 5g networks",
+		"Add 2g of salt":                   "Add 2 grams of salt",
+		"We have 5m users on 5g networks.": "We have 5m users on 5g networks.",
+	})
+	f, err := NewVoiceFormatter(DefaultFormatterOptions())
+	if err != nil {
+		t.Fatalf("NewVoiceFormatter: %v", err)
+	}
+	for in, want := range map[string]string{
+		"We have 5m users on 5g networks.": "We have 5m users on 5g networks.",
+		"Your flight takes 1h 30m.":        "Your flight takes 1 hour 30 minutes.",
+	} {
+		if got := format(t, f, in); got != want {
+			t.Errorf("VoiceFormatter(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // A unit that is also an English word is not expanded when it reads as the
 // word: "in" as a preposition or in a ratio, a "g" standing apart from the
 // number, and an uppercase "M" or "G" (a million, the network).

@@ -1831,6 +1831,11 @@ func longestFirstList(words []string) []string {
 // reads "minus" ("-5°C" → "minus 5 degrees Celsius"). A time unit written in
 // capitals is left alone, since it reads as an acronym ("the Q3 HR report").
 //
+// "m" is minutes in a duration ("1h 30m" → "1 hour 30 minutes", "5m 30s" → "5
+// minutes 30 seconds") and meters anywhere else. "5m" and "5g" are left as
+// written before a word that makes them million or the network generation
+// ("5m users", "5g networks").
+//
 // Units match in any case, with Python's rules for which letters are the same
 // ignoring case. A look-alike letter that matches but has no spoken form
 // ("5 ſec", with a long s) fails the transform.
@@ -1840,6 +1845,7 @@ func ExpandUnits(_ context.Context, text string, _ frames.TextType) (string, err
 
 // expandUnits is the rewrite ExpandUnits applies.
 func expandUnits(text string) (string, error) {
+	text, _ = substitute(text, sayDuration)
 	text = insertMissingZeros(text, func(text string, i int) bool {
 		return len(attachedUnitEnds(text, i)) > 0
 	})
@@ -1851,15 +1857,15 @@ func expandUnits(text string) (string, error) {
 		}
 		return unitQuantityAt(text, i+signLen(text, i))
 	})
-	text, _ = substitute(text, matchDegrees)
-	text, err := substitute(text, matchRate)
+	text, _ = substitute(text, onlySure(matchDegrees))
+	text, err := substitute(text, onlySure(matchRate))
 	if err != nil {
 		return "", err
 	}
-	if text, err = substitute(text, matchUnit); err != nil {
+	if text, err = substitute(text, onlySure(matchUnit)); err != nil {
 		return "", err
 	}
-	return substitute(text, matchAmbiguousUnit)
+	return substitute(text, onlySure(matchAmbiguousUnit))
 }
 
 // unitMatcher reports whether a match starts at text[i], where it ends and
@@ -2042,6 +2048,23 @@ func sayUnitRanges(text string) string {
 // dash, and an optional minus sign, with a unit quantity following. It returns
 // where the match ends and what it reads as.
 func matchUnitRange(text string, i int) (end int, spoken string, ok bool) {
+	end, spoken, ok = matchUnitRangeSpoken(text, i)
+	if !ok {
+		return 0, "", false
+	}
+	// The range is judged up to the end of its second quantity.
+	second := end
+	if ends := attachedUnitEnds(text, scanNumber(text, end)); len(ends) > 0 {
+		second = ends[0]
+	}
+	if !unitSureAt(text, i, second) {
+		return end, text[i:end], true
+	}
+	return end, spoken, true
+}
+
+// matchUnitRangeSpoken is matchUnitRange for a range that is surely one.
+func matchUnitRangeSpoken(text string, i int) (end int, spoken string, ok bool) {
 	if r, _ := utf8.DecodeLastRuneInString(text[:i]); i > 0 && (isWordRune(r) || strings.ContainsRune(".,-–−", r)) {
 		return 0, "", false
 	}

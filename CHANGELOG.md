@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Modal LLM service in `provider/modal` (`modal.NewLLM`). It needs a model, the endpoint hostname, and a proxy token as the API key.
+- `stt.FrameLanguage` gives the language a transcription frame carries for a language code, or none for a code that names no known language.
 - `wsutil.WithOpenTimeout` sets how long opening a WebSocket connection may take, for the connections dialed with the context it returns.
 - `frames.ClientDisconnectedFrame`, which the WebRTC, WhatsApp and LiveKit transports broadcast when a client leaves. On LiveKit its `ClientID` names the participant.
 
@@ -23,6 +24,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An output audio filter that has nothing to emit yet may return a nil slice: the chunk is skipped. It was written to the transport empty.
+- Output audio at a sample rate that cannot be converted to the transport's is no longer sent. It went out as it came, at the wrong speed.
+- Live video keeps its frame rate after an image that was sent late. The images queued behind it were all sent at once.
+- `text.ExpandUnits` reads a duration: "1h 30m" is "1 hour 30 minutes" and "5m 30s" is "5 minutes 30 seconds", where the "m" was read as meters.
+- `text.ExpandUnits` leaves "5m" and "5g" as written before a word that makes them million or the network generation ("5m users", "5g networks").
 - Opening a WebSocket connection times out: after 10 seconds, or 5 while reconnecting. A server that accepted the connection and never answered the handshake held the service up without end.
 - Text that reaches a WebSocket TTS service while its connection is being restored waits for it and is spoken on the new connection. It was lost, or it opened a second connection that replaced the one being restored. The base now connects on demand for every WebSocket TTS service, so a provider's `RunTTS` only sends.
 - An interruption that arrives while a WebSocket TTS service is reconnecting no longer opens another connection beside it.
@@ -43,6 +49,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A TTS service that reconnects ends the audio contexts of the lost connection right away. When a refused handshake asked for a wait, they stayed open through it. New optional `wsservice.ReconnectPreparer`.
 - An interruption arriving while a service connects or sends text to a TTS provider is no longer taken for a failed connection: it is not counted toward giving up, not reported as an error, and does not make the service drop the connection along with its other contexts. (A message cut off halfway through still closes the connection, which is then dialed again.)
 - A TTS failure is reported in its place in the speech, after the audio ahead of it, instead of at once. The WebSocket TTS services report text they could not send before they drop the connection.
+- The Kyutai services no longer reserve gigabytes of memory for a short message that claims to hold a very long list. A faulty or hostile server could crash the process with one.
 
 ## [1.10.0] - 2026-12-22
 

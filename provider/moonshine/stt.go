@@ -159,10 +159,7 @@ func languageToMoonshineLanguage(l language.Language) string {
 // with: the Moonshine code when it names a language jargo knows, and none
 // otherwise.
 func moonshineLanguageToFrameLanguage(code string) string {
-	if code != "" && slices.Contains(language.All(), language.Language(code)) {
-		return code
-	}
-	return ""
+	return stt.FrameLanguage(code)
 }
 
 // transcriber is a model loaded into the library.
