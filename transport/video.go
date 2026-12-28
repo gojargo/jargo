@@ -182,8 +182,10 @@ func (p *videoPacing) wait(ctx context.Context) bool {
 	case delay > p.reset || delay < -p.reset:
 		p.start = time.Now()
 		p.index = 0
-	case delay > 0:
-		if tasks.Sleep(ctx, delay) != nil {
+	default:
+		// A late image is sent right away but still takes its slot, so the
+		// images after it keep to the frame rate.
+		if delay > 0 && tasks.Sleep(ctx, delay) != nil {
 			return false
 		}
 		p.index++

@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/workers"
 )
@@ -277,6 +278,8 @@ var errVideoBufferFull = errors.New("video buffer full")
 type videoOutput struct {
 	*transport.BaseOutput
 	videos chan *frames.OutputImageRawFrame
+	// onWrite, when set, runs as each video frame is written.
+	onWrite func(ctx context.Context)
 }
 
 func newVideoOutput(p transport.Params) *videoOutput {
@@ -289,6 +292,9 @@ func (o *videoOutput) WriteFrame(ctx context.Context, fr frames.Frame) (bool, er
 	f, ok := fr.(*frames.OutputImageRawFrame)
 	if !ok {
 		return false, nil
+	}
+	if o.onWrite != nil {
+		o.onWrite(ctx)
 	}
 	select {
 	case o.videos <- f:
@@ -400,6 +406,52 @@ func TestBaseOutputSendsLiveImagesInOrder(t *testing.T) {
 		case <-o.videos:
 			t.Error("a live image was sent twice")
 		case <-time.After(100 * time.Millisecond):
+		}
+	})
+}
+
+// A live image sent late does not let the ones queued behind it out at once.
+func TestBaseOutputKeepsTheFrameRateAfterALateLiveImage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const (
+			framerate = 20
+			images    = 12
+		)
+		p := videoParams()
+		p.VideoOutIsLive = true
+		p.VideoOutFramerate = framerate
+		o := newVideoOutput(p)
+		var (
+			mu     sync.Mutex
+			writes []time.Time
+		)
+		o.onWrite = func(ctx context.Context) {
+			mu.Lock()
+			writes = append(writes, time.Now())
+			third := len(writes) == 3
+			mu.Unlock()
+			// The third image takes longer than a frame to send.
+			if third {
+				_ = tasks.Sleep(ctx, 16*time.Second/(10*framerate))
+			}
+		}
+		task, _, stop := runVideoOutput(t, o)
+		defer stop()
+
+		// Every image is queued at once, as from a source that runs ahead.
+		for range images {
+			task.QueueFrame(frames.NewOutputImageRawFrame(make([]byte, 4*2*3), 4, 2, "RGB"))
+		}
+		time.Sleep(5 * time.Second)
+
+		mu.Lock()
+		defer mu.Unlock()
+		if len(writes) != images {
+			t.Fatalf("%d images were sent, want %d", len(writes), images)
+		}
+		elapsed := writes[len(writes)-1].Sub(writes[0])
+		if least := (images - 2) * time.Second / framerate; elapsed < least {
+			t.Errorf("the images were sent in %v, want at least %v", elapsed, least)
 		}
 	})
 }
