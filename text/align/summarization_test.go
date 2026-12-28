@@ -429,6 +429,20 @@ func TestFunctionCallFormattingInTranscript(t *testing.T) {
 	}
 }
 
+// A message that only makes a tool call adds its tool call and nothing else.
+func TestToolCallWithoutContentIsLeftOutOfTranscript(t *testing.T) {
+	got := FormatMessagesForSummary([]frames.Message{
+		userMsg("What time is it?"),
+		toolCallMsg(frames.ToolCall{ID: "call_123", Name: "get_time", Args: []byte("{}")}),
+		toolResultMsg("call_123", "10:30 AM"),
+	})
+
+	want := "USER: What time is it?\n\nTOOL_CALL: get_time({})\n\nTOOL_RESULT[call_123]: 10:30 AM"
+	if got != want {
+		t.Errorf("FormatMessagesForSummary =\n%q\nwant\n%q", got, want)
+	}
+}
+
 // A result that lands among the messages being kept leaves its call unanswered
 // as far as the summary is concerned, so the summary stops before the call.
 func TestToolResponseInKeptRangeIsTreatedAsOrphan(t *testing.T) {
