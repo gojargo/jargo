@@ -286,7 +286,13 @@ func (p *observerProxy) OnPushFrame(data processor.FramePushed) {
 	data.FirstPush = !seen
 	if data.FirstPush {
 		p.framesPushed[key] = struct{}{}
-		runtime.AddCleanup(base, p.forget, key)
+		// An observer can hold the frame, so its cleanup must not keep the proxy alive.
+		proxy := weak.Make(p)
+		runtime.AddCleanup(base, func(k weak.Pointer[frames.BaseFrame]) {
+			if owner := proxy.Value(); owner != nil {
+				owner.forget(k)
+			}
+		}, key)
 	}
 	p.mu.Unlock()
 

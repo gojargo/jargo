@@ -5,6 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"weak"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
@@ -52,6 +53,30 @@ func TestAFrameIsForgottenOnceThePipelineLetsGoOfIt(t *testing.T) {
 		}
 		runtime.KeepAlive(kept)
 	})
+}
+
+func TestAFrameCanOutliveItsObserverProxy(t *testing.T) {
+	f := frames.NewTextFrame("kept")
+	proxy := func() weak.Pointer[observerProxy] {
+		o := &countingObserver{pushes: make(chan struct{}, 1)}
+		p := newObserverProxy([]processor.Observer{o})
+		p.start(nil)
+		p.OnPushFrame(processor.FramePushed{Frame: f, Direction: processor.Downstream})
+		<-o.pushes
+		p.stop()
+		return weak.Make(p)
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.GC()
+		if proxy.Value() == nil {
+			runtime.KeepAlive(f)
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("a live frame kept its stopped observer proxy reachable")
 }
 
 // firstPushObserver reports whether each push it is told about is the frame's
