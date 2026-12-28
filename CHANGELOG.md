@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Modal LLM service in `provider/modal` (`modal.NewLLM`). It needs a model, the endpoint hostname, and a proxy token as the API key.
 - `stt.FrameLanguage` gives the language a transcription frame carries for a language code, or none for a code that names no known language.
 - `wsutil.WithOpenTimeout` sets how long opening a WebSocket connection may take, for the connections dialed with the context it returns.
 - `frames.ClientDisconnectedFrame`, which the WebRTC, WhatsApp and LiveKit transports broadcast when a client leaves. On LiveKit its `ClientID` names the participant.

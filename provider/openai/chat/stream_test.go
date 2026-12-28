@@ -597,3 +597,25 @@ func TestRetriesAServerErrorAsTheSDKDoes(t *testing.T) {
 		t.Errorf("answer = (%q, %v) after %d requests, want ok after a retry", got, err, requests)
 	}
 }
+
+// TestTopLevelReasoningTokens checks reasoning tokens at the top of the usage
+// are read only for an endpoint that reports them there, including when its
+// completion_tokens_details leaves the count out.
+func TestTopLevelReasoningTokens(t *testing.T) {
+	t.Parallel()
+	var u chatUsage
+	if err := json.Unmarshal([]byte(`{"completion_tokens_details":{},"reasoning_tokens":43}`), &u); err != nil {
+		t.Fatalf("decoding the usage: %v", err)
+	}
+
+	for _, topLevel := range []bool{true, false} {
+		svc := NewCompatLLM(Compat{Name: "LLM", TopLevelReasoningTokens: topLevel}, LLMConfig{})
+		want := int64(0)
+		if topLevel {
+			want = 43
+		}
+		if n, ok := frames.TokenCount(svc.convertUsage(u).ReasoningTokens); !ok || n != want {
+			t.Errorf("TopLevelReasoningTokens %t: reasoning tokens = %d (reported: %v), want %d", topLevel, n, ok, want)
+		}
+	}
+}
