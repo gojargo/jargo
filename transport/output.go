@@ -604,6 +604,13 @@ func outputAudio(f frames.Frame) (pcm []byte, sampleRate, channels int) {
 	return nil, 0, 0
 }
 
+// isOutputAudio reports whether f is a bot audio frame, whatever audio it
+// carries: a filter still buffering leaves it with none.
+func isOutputAudio(f frames.Frame) bool {
+	_, ok := f.(frames.OutputAudioFrame)
+	return ok
+}
+
 // setOutputAudio replaces the PCM a bot audio frame carries, leaving everything
 // else about the frame alone.
 func setOutputAudio(f frames.Frame, pcm []byte) {
