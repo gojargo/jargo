@@ -541,6 +541,21 @@ func (c *Connection) PCID() string {
 	return c.pcID
 }
 
+// PC returns the peer connection behind the Connection, for what the
+// Connection does not offer itself (statistics, the negotiated descriptions,
+// the transceivers). A restart replaces it, so do not hold on to it across one:
+// PCID changes when it does.
+//
+// The Connection has its own handlers set on the peer connection, and Pion
+// keeps one handler for each event: setting another (OnDataChannel, OnTrack,
+// OnConnectionStateChange and the like) takes the Connection's away. Use the
+// Connection's own events for those.
+func (c *Connection) PC() *webrtc.PeerConnection {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pc
+}
+
 // Initialize applies the client's offer and prepares the answer, which
 // GetAnswer then returns.
 func (c *Connection) Initialize(offer webrtc.SessionDescription) error {
@@ -1538,6 +1553,7 @@ func (c *Connection) Close() error {
 	c.endTracksLocked()
 	c.outgoing = nil
 	c.pendingApp = nil
+	c.dataChannelEnabled = true
 	c.mu.Unlock()
 	err := pc.Close()
 	c.markClosed()
