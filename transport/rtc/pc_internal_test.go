@@ -1,6 +1,9 @@
 package rtc
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 // PC is the peer connection in use now: a restart replaces it, along with the
 // pc_id.
@@ -33,6 +36,27 @@ func TestPCIsTheCurrentPeerConnection(t *testing.T) {
 	}
 	if conn.PCID() == firstID {
 		t.Fatal("the pc_id did not change with the peer connection")
+	}
+}
+
+// ConnectionTimeout is the timeout the connection was made with.
+func TestConnectionTimeoutIsTheOneGiven(t *testing.T) {
+	conn, err := NewConnection(WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ConnectionTimeout(); got != defaultConnectionTimeout {
+		t.Fatalf("default timeout is %v, want %v", got, defaultConnectionTimeout)
+	}
+
+	conn, err = NewConnection(WithICEServers(), WithConnectionTimeout(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if got := conn.ConnectionTimeout(); got != 5*time.Second {
+		t.Fatalf("timeout is %v, want 5s", got)
 	}
 }
 

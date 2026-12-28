@@ -1464,6 +1464,10 @@ func (c *Connection) dataChannelOpenLocked() bool {
 	return c.dc != nil && c.dc.ReadyState() == webrtc.DataChannelStateOpen
 }
 
+// ConnectionTimeout returns how long the connection may take to connect to the
+// peer before it gives up.
+func (c *Connection) ConnectionTimeout() time.Duration { return c.connectionTimeout }
+
 // ICEServers returns the STUN and TURN servers the connection uses.
 func (c *Connection) ICEServers() []webrtc.ICEServer {
 	return slices.Clone(c.iceServers)
