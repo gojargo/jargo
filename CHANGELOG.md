@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `aggregators.NewUserAggregator` and `aggregators.NewAssistantAggregator` build one half of the pair alone. Both halves expose the conversation (`Context`, `Messages`, `AddMessages`, `SetMessages`, `TransformMessages`, `SetTools`, `SetToolChoice`), `PushContextFrame`, `PushAggregation`, `AggregationString`, `Role` and `Reset`.
+- An LLM extension has a `Name`, an `ID`, and `CreateTask` and `CancelTask` that run its work on the session's task manager. An extension with a `Setup` of its own calls `BaseExtension.Setup` first.
+- `llm.Base.CreateLLMSpecificMessage` writes a conversation message in the service's provider's own format.
+- `tts.WordTimestampTracker` and `tts.WordTimestamp` are the timing of spoken words as a type of their own.
 - `opus.FullbandEncoder` encodes PCM of any rate as fullband stereo Opus at 48 kHz, in pure Go.
 - `rtc.Connection.PC` returns the Pion peer connection behind a WebRTC connection, for statistics and whatever else the connection does not offer itself.
 - `rtc.Connection.ConnectionTimeout` returns how long a WebRTC connection may take to connect.
@@ -27,11 +31,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The WebRTC transport no longer queues the bot's audio 160 ms ahead of what is sent: a write returns once its audio was taken to be sent, so the pipeline follows the playback more closely.
 - The WebRTC transport sends the bot's audio as fullband stereo Opus at 96 kbps, where it sent 16 kHz wideband speech at 24 kbps: a voice synthesized above 16 kHz keeps its high frequencies. Set `AudioOutBitrate` to send at a lower bitrate.
 - **Breaking:** `rtc.Track.Recv` returns an `rtc.Frame`, which is an `*rtc.AudioFrame` from an audio track and an `*rtc.VideoFrame` from a video one. Assert the type the track hands out.
+- The WebRTC transport's input and output share the connection: it closes once the last of them has stopped. A connection whose client stopped answering is left to fail on its own instead of being closed by the bot.
+- **Breaking:** a bridged pipeline worker takes the frames arriving from the bus itself, from the moment it is attached. `bus.EdgeProcessor` only publishes: `bus.EdgeConfig.Bridges` and the `Active` and `QueueFrame` methods of `bus.BridgedWorker` are removed.
+- **Breaking:** `dtmf.Tone` is replaced by `dtmf.LoadAudio`, which returns the recorded tone of a key converted to the rate asked for (8 kHz for a rate of 0) instead of a synthesized one.
 - A WebSocket service makes 5 attempts to reconnect instead of 3, and waits half a second after the first failed one instead of 4 seconds. The wait doubles after each later attempt, up to half of it more is added at random so that sessions dropped together do not reconnect together, and the last failure is reported at once instead of after another wait. `ReconnectBackoffMinWait` and `ReconnectBackoffMaxWait` still set the bounds.
 - A WebSocket service gives up after 6 failed handshakes in a row instead of 4.
 
 ### Fixed
 
+- The WebRTC transport raises its client-connected and app-message events in a pipeline that has only its output. They were raised only while the input was reading.
 - A frame kept after a session ends no longer keeps the observer proxy and its observers alive.
 - An output audio filter that has nothing to emit yet may return a nil slice: the chunk is skipped. It was written to the transport empty.
 - Output audio at a sample rate that cannot be converted to the transport's is no longer sent. It went out as it came, at the wrong speed.

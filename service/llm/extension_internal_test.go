@@ -11,6 +11,7 @@ import (
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // How an LLM service attaches, wires and composes its extensions. The tests
@@ -358,4 +359,36 @@ func TestTheSettingsHoldTheExtensions(t *testing.T) {
 			t.Errorf("the settings hold %v, want the async-tool extension then the one attached", held)
 		}
 	})
+}
+
+type namedExtension struct{ BaseExtension }
+
+// An extension is named after its type once a service takes it, keeps a name
+// it was given, and runs its tasks on the task manager it was set up with.
+func TestAnExtensionHasANameAnIDAndTrackedTasks(t *testing.T) {
+	first, second := &namedExtension{}, &namedExtension{}
+	first.nameAfter(first)
+	second.SetName("mine")
+	second.nameAfter(second)
+	if got := first.Name(); !strings.HasPrefix(got, "namedExtension#") {
+		t.Errorf("Name = %q, want the type and a count", got)
+	}
+	if got := second.Name(); got != "mine" {
+		t.Errorf("Name = %q, want the name given", got)
+	}
+	id := first.ID()
+	if id == second.ID() || id != first.ID() {
+		t.Error("ids are not unique and stable")
+	}
+
+	tm := tasks.NewManager(nil)
+	if err := first.Setup(context.Background(), processor.Setup{TaskManager: tm}); err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan struct{})
+	task := first.CreateTask(context.Background(), "work", func(context.Context) { close(ran) })
+	<-ran
+	if err := first.CancelTask(context.Background(), task, processor.DefaultCancelTaskTimeout); err != nil {
+		t.Fatal(err)
+	}
 }

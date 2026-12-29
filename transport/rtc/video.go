@@ -16,6 +16,7 @@ import (
 	"github.com/gojargo/jargo/audio/opus"
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/shared"
 	"github.com/gojargo/jargo/internal/videocodec"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
@@ -284,27 +285,26 @@ type client struct {
 	// clientConnected is set once the client first connects. A restart moves
 	// the media to a new peer connection, but it is still the same client.
 	clientConnected bool
-	disconnectOnce  sync.Once
+	// connection counts the input and the output, which share the client:
+	// the first to connect connects it, the last to disconnect disconnects it.
+	connection shared.Resource
 }
 
 // disconnect tells the client the bot has left and closes the connection,
-// once. The output calls it when the pipeline ends or is canceled, and both
-// processors again at cleanup, for a pipeline torn down without an end or cancel frame
-// reaching the output.
+// once the last of the input and the output has let go of it. Each calls it
+// when it stops or is canceled, and again at cleanup, which a release no
+// connect matches makes harmless.
 //
 // Closing the connection waits off the loop.
 func (c *client) disconnect() {
-	c.disconnectOnce.Do(func() {
-		select {
-		case <-c.conn.Done():
-			// The client is already gone.
-			return
-		default:
+	_ = c.connection.Release(func() error {
+		if c.conn.IsConnected() && !c.closing.Load() {
+			slog.Info("rtc: disconnecting from the peer")
+			c.closing.Store(true)
+			tasks.Await(func() { _ = c.conn.Disconnect() })
+			c.handlePeerDisconnected()
 		}
-		slog.Info("rtc: disconnecting from the peer")
-		c.closing.Store(true)
-		tasks.Await(func() { _ = c.conn.Disconnect() })
-		c.handlePeerDisconnected()
+		return nil
 	})
 }
 
@@ -313,11 +313,14 @@ func (c *client) disconnect() {
 // is connected, or when it connects, and the client's messages held until
 // then are released.
 func (c *client) connect() {
-	if c.conn.IsConnected() {
-		return
-	}
-	slog.Info("rtc: connecting to the client")
-	c.conn.Connect()
+	_ = c.connection.Acquire(func() error {
+		if c.conn.IsConnected() {
+			return nil
+		}
+		slog.Info("rtc: connecting to the client")
+		c.conn.Connect()
+		return nil
+	})
 }
 
 // track is the input track of a video source.

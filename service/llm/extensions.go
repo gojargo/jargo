@@ -300,6 +300,7 @@ func (b *Base) wireExtension(ctx context.Context, extension Extension) error {
 	}
 	b.extensionsMu.RUnlock()
 
+	base.nameAfter(extension)
 	if err := extension.Setup(ctx, setup); err != nil {
 		return err
 	}

@@ -182,7 +182,7 @@ func (bo *BaseOutput) writeDTMFNative(ctx context.Context, f frames.DTMFOutput) 
 // audio, which is how a keypress reaches a call that has only an audio path.
 func (bo *BaseOutput) writeDTMFAudio(ctx context.Context, f frames.DTMFOutput) error {
 	for _, button := range f.Keys() {
-		pcm, err := dtmf.Tone(button, bo.sampleRate)
+		pcm, err := dtmf.LoadAudio(button, bo.sampleRate)
 		if err != nil {
 			return err
 		}

@@ -751,6 +751,8 @@ func (t *Worker) onBusMessage(ctx context.Context, m bus.Message) {
 	}
 
 	switch msg := m.(type) {
+	case *bus.FrameMessage:
+		t.queueBridgedFrame(msg)
 	case *bus.TTSSpeakMessage:
 		f := frames.NewTTSSpeakFrame(msg.Text)
 		f.AppendToContext = msg.AppendToContext == nil || *msg.AppendToContext
@@ -764,6 +766,21 @@ func (t *Worker) onBusMessage(ctx context.Context, m bus.Message) {
 		}
 		t.flushMu.Unlock()
 	}
+}
+
+// queueBridgedFrame queues a frame that reached this worker over the bus.
+//
+// It is queued rather than pushed from the edge that captured the outbound
+// direction, so what arrives from the bus is ordered with the frames this
+// worker queues itself.
+func (t *Worker) queueBridgedFrame(m *bus.FrameMessage) {
+	if t.cfg.Bridged == nil || m.Source() == t.Name() {
+		return
+	}
+	if len(t.cfg.Bridged) > 0 && !slices.Contains(t.cfg.Bridged, m.Bridge) {
+		return
+	}
+	t.QueueFrame(m.Frame, m.Direction)
 }
 
 // HandleWorkerEnd ends the pipeline once the children have ended.
@@ -1932,7 +1949,6 @@ func (t *Worker) bridge(pipe processor.Processor) processor.Processor {
 		return bus.NewEdgeProcessor(bus.EdgeConfig{
 			Worker:        t,
 			Direction:     dir,
-			Bridges:       t.cfg.Bridged,
 			ExcludeFrames: t.cfg.ExcludeFrames,
 		})
 	}

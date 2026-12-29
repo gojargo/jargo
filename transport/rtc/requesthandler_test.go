@@ -13,6 +13,7 @@ import (
 
 	"github.com/gojargo/jargo/audio/opus"
 	"github.com/gojargo/jargo/pipeline"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/gojargo/jargo/transport/rtc"
 	"github.com/gojargo/jargo/workers"
@@ -444,16 +445,20 @@ func TestAMessageAfterTheClientClosedTheChannelIsNotAnError(t *testing.T) {
 // cleanup of either processor tells the client and closes the connection.
 func TestCleanupDisconnectsThePeer(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		cleanup func(*rtc.Transport) error
+		name string
+		proc func(*rtc.Transport) processor.Processor
 	}{
-		{"input", func(tr *rtc.Transport) error { return tr.Input().Cleanup(context.Background()) }},
-		{"output", func(tr *rtc.Transport) error { return tr.Output().Cleanup(context.Background()) }},
+		{"input", func(tr *rtc.Transport) processor.Processor { return tr.Input() }},
+		{"output", func(tr *rtc.Transport) processor.Processor { return tr.Output() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, _ := connectedPair(t, nil, nil)
 			tr := rtc.NewTransport(conn, transport.DefaultParams())
-			if err := tc.cleanup(tr); err != nil {
+			p := tc.proc(tr)
+			if err := p.Setup(context.Background(), processor.Setup{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.Cleanup(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			waitFor(t, conn.Done(), "the connection to close")

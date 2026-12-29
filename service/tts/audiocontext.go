@@ -14,7 +14,6 @@ import (
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/expressive/spoken"
 	"github.com/gojargo/jargo/frames"
-	"github.com/gojargo/jargo/internal/timeutil"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/tasks"
@@ -243,23 +242,13 @@ type audioContext struct {
 	// lands on the span that covered it.
 	spanCtx context.Context //nolint:containedctx // the span outlives the call that opened it
 
-	// initialWordTimestamp is the clock reading the context's words are timed
-	// from, fixed on its first chunk of audio. Negative until then.
-	initialWordTimestamp time.Duration
-	// pendingWords holds words that arrived before any audio did, so there was
-	// no baseline yet to time them against.
-	pendingWords []ctxItem
 	// ended is set once the context's end is queued: it still plays out what it
 	// holds, but no more audio is coming for it.
 	ended bool
 }
 
 func newAudioContext(spanCtx context.Context, span trace.Span) *audioContext {
-	return &audioContext{
-		span:                 span,
-		spanCtx:              spanCtx,
-		initialWordTimestamp: -1,
-	}
+	return &audioContext{span: span, spanCtx: spanCtx}
 }
 
 // addText records a sentence sent on this context, and the characters it cost,
@@ -307,41 +296,6 @@ func (c *audioContext) recordMetrics(name string, f *frames.MetricsFrame) {
 			}
 		}
 	}
-}
-
-// startWordTimestamps fixes the point the context's words are timed from, on the
-// first chunk of its audio, and returns the words that were waiting for it.
-// baseline is that point: see Base.wordTimingBaseline.
-func (c *audioContext) startWordTimestamps(baseline time.Duration) []ctxItem {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.initialWordTimestamp >= 0 {
-		return nil
-	}
-	c.initialWordTimestamp = baseline
-	waiting := c.pendingWords
-	c.pendingWords = nil
-	return waiting
-}
-
-// wordPTS reports when a word at offset seconds into the context is spoken. It
-// reports ok=false while no audio has arrived, since there is nothing to time
-// it against yet.
-func (c *audioContext) wordPTS(offset float64) (time.Duration, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.initialWordTimestamp < 0 {
-		return 0, false
-	}
-	return c.initialWordTimestamp + timeutil.SecondsToDuration(offset), true
-}
-
-// holdWord keeps a word that arrived before any audio, to be timed once the
-// baseline is fixed.
-func (c *audioContext) holdWord(it ctxItem) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.pendingWords = append(c.pendingWords, it)
 }
 
 // push appends an item and wakes the audio context task. It never blocks.
@@ -592,8 +546,9 @@ func (b *Base) interruptAudioContexts(ctx context.Context) {
 		// The next words are timed after the uninterruptible ones still to play,
 		// not the end of the words just dropped.
 		b.audioCtxMu.Lock()
-		b.wordLastPTS = b.uninterruptibleLastPTS
-		b.wordLastEndPTS = 0
+		b.wordTimestampTracker.Reset()
+		b.wordTimestampTracker.LastPTS = b.wordTimestampTracker.UninterruptibleLastPTS
+		b.wordTimestampTracker.LastEndPTS = 0
 		b.audioCtxMu.Unlock()
 	}
 
@@ -1185,7 +1140,7 @@ func (b *Base) applyContextInterruptible(f frames.Frame) {
 	if _, word := f.(*frames.TTSTextFrame); word && !frames.Interruptible(f) {
 		if pts, has := f.Base().PTS(); has && pts != 0 {
 			b.audioCtxMu.Lock()
-			b.uninterruptibleLastPTS = time.Duration(pts)
+			b.wordTimestampTracker.UninterruptibleLastPTS = time.Duration(pts)
 			b.audioCtxMu.Unlock()
 		}
 	}
@@ -1456,7 +1411,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 			break
 		}
 		if it.isWord {
-			b.pushWord(ctx, c, contextID, it)
+			b.pushWord(ctx, contextID, it)
 			continue
 		}
 		if ef, ok := it.frame.(frames.ErrorReport); ok {
@@ -1480,7 +1435,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 				fr.AppendToContext = tc.appendToContext
 			}
 		case *frames.TTSAudioRawFrame:
-			if err := b.pushContextAudio(ctx, c, contextID, &rs, fr, !receivedAudio, held); err != nil {
+			if err := b.pushContextAudio(ctx, contextID, &rs, fr, !receivedAudio, held); err != nil {
 				return false, err
 			}
 			receivedAudio = true
@@ -1507,6 +1462,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 		stopped.ContextID = contextID
 		_ = b.PushFrame(ctx, stopped, processor.Downstream)
 	}
+	b.resetWordTimestamps()
 	b.endSpan(c, false)
 	b.recordContextAudioOutcome(ctx, contextID, receivedAudio)
 	return true, nil
@@ -1519,7 +1475,7 @@ func (b *Base) handleAudioContext(ctx context.Context, t *tasks.Task, contextID 
 // scanned for the first audible sample, ahead of the frame itself. It fails,
 // pushing nothing, when the audio cannot be converted.
 func (b *Base) pushContextAudio(
-	ctx context.Context, c *audioContext, contextID string, rs *contextResampler,
+	ctx context.Context, contextID string, rs *contextResampler,
 	f *frames.TTSAudioRawFrame, first bool, held []frames.Frame,
 ) error {
 	if err := b.resampleContextAudio(ctx, contextID, rs, f); err != nil {
@@ -1527,9 +1483,7 @@ func (b *Base) pushContextAudio(
 	}
 	if first {
 		b.StopTTFBMetrics(ctx, time.Time{})
-		for _, w := range c.startWordTimestamps(b.wordTimingBaseline(b.now())) {
-			b.pushWord(ctx, c, contextID, w)
-		}
+		b.startWordTimestamps(ctx)
 		b.pushHeldFrames(ctx, held)
 	}
 	b.ProcessTTFAMetrics(ctx, f)
@@ -1619,16 +1573,16 @@ func (b *Base) stampLLMResponseFrame(f frames.Frame) {
 	switch fr := f.(type) {
 	case frames.AnyLLMFullResponseStartFrame:
 		b.audioCtxMu.Lock()
-		b.replyStartPTS = b.wordLastPTS
+		b.wordTimestampTracker.StartReply()
 		b.audioCtxMu.Unlock()
 	case frames.AnyLLMFullResponseEndFrame:
 		if b.pushTextFrames {
 			return
 		}
 		b.audioCtxMu.Lock()
-		last, start := b.wordLastPTS, b.replyStartPTS
+		last, timed := b.wordTimestampTracker.ReplyLastPTS()
 		b.audioCtxMu.Unlock()
-		if last != start {
+		if timed {
 			fr.LLMFullResponseEnd().SetPTS(int64(last))
 		}
 	}
@@ -1662,18 +1616,46 @@ func (b *Base) endSpan(c *audioContext, interrupted bool) {
 // moment, so an interruption before then leaves the word unspoken. A token
 // arriving before any audio has nothing to be timed against yet and waits for
 // the first chunk.
-func (b *Base) pushWord(ctx context.Context, c *audioContext, contextID string, it ctxItem) {
-	pts, timed := c.wordPTS(it.offset)
-	if !timed {
-		c.holdWord(it)
+func (b *Base) pushWord(ctx context.Context, contextID string, it ctxItem) {
+	b.audioCtxMu.Lock()
+	if !b.wordTimestampTracker.Started() {
+		b.wordTimestampTracker.Cache(WordTimestamp{
+			Word: it.word, Timestamp: it.offset, ContextID: contextID,
+			IncludesInterFrameSpaces: it.includesInterFrame, End: it.wordEnd,
+		})
+		b.audioCtxMu.Unlock()
 		return
 	}
-	out := b.sequencer.ProcessWord(it.word, int64(pts), contextID, it.includesInterFrame)
+	pts := b.wordTimestampTracker.PTS(it.offset)
+	b.audioCtxMu.Unlock()
+	b.pushWordFrames(ctx, b.sequencer.ProcessWord(it.word, int64(pts), contextID, it.includesInterFrame))
 	if it.wordEnd != 0 {
-		end, _ := c.wordPTS(it.wordEnd)
-		b.endWord(end)
+		b.audioCtxMu.Lock()
+		b.wordTimestampTracker.EndWord(it.wordEnd)
+		b.audioCtxMu.Unlock()
 	}
-	b.pushWordFrames(ctx, out)
+}
+
+// startWordTimestamps starts timing words from the current time, on the first
+// chunk of a context's audio, and times the words that were waiting for it.
+func (b *Base) startWordTimestamps(ctx context.Context) {
+	now := b.now()
+	b.audioCtxMu.Lock()
+	cached := b.wordTimestampTracker.Start(now)
+	b.audioCtxMu.Unlock()
+	for _, w := range cached {
+		b.pushWord(ctx, w.ContextID, ctxItem{
+			word: w.Word, offset: w.Timestamp, wordEnd: w.End,
+			includesInterFrame: w.IncludesInterFrameSpaces, isWord: true,
+		})
+	}
+}
+
+// resetWordTimestamps stops timing words, once a context's audio is over.
+func (b *Base) resetWordTimestamps() {
+	b.audioCtxMu.Lock()
+	b.wordTimestampTracker.Reset()
+	b.audioCtxMu.Unlock()
 }
 
 // pushSequencerFrames emits what the sequencer returned for text registered on a
@@ -1735,33 +1717,14 @@ func (b *Base) stampStopFrame(f *frames.TTSStoppedFrame) {
 func (b *Base) lastWordPTS() time.Duration {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
-	return b.wordLastPTS
-}
-
-// wordTimingBaseline is the point the next context's words are timed from: the
-// later of now and where the words before it end. A context's audio is pushed as
-// soon as it arrives, often while the one before it is still playing, so it is
-// the previous words that say when it is heard. Where they end is known as far
-// as the provider reports word ends; otherwise their last word's start stands
-// for it.
-func (b *Base) wordTimingBaseline(now time.Duration) time.Duration {
-	b.audioCtxMu.Lock()
-	defer b.audioCtxMu.Unlock()
-	return max(b.wordLastPTS, b.wordLastEndPTS, now)
-}
-
-// endWord records where a timed word ends.
-func (b *Base) endWord(end time.Duration) {
-	b.audioCtxMu.Lock()
-	defer b.audioCtxMu.Unlock()
-	b.wordLastEndPTS = max(b.wordLastEndPTS, end)
+	return b.wordTimestampTracker.LastPTS
 }
 
 // setLastWordPTS records when the last word pushed was spoken.
 func (b *Base) setLastWordPTS(pts time.Duration) {
 	b.audioCtxMu.Lock()
 	defer b.audioCtxMu.Unlock()
-	b.wordLastPTS = pts
+	b.wordTimestampTracker.LastPTS = pts
 }
 
 // applyForceComplete closes out a context whose audio has ended, emitting the

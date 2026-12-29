@@ -367,6 +367,17 @@ func WithTurns(cfg turns.Config) Option {
 
 // New builds a user/assistant aggregator pair around ctx.
 func New(ctx *frames.LLMContext, opts ...Option) *Pair {
+	user := NewUserAggregator(ctx, opts...)
+	assistant := NewAssistantAggregator(ctx, opts...)
+	// The assistant half needs to know which user half it belongs to, so a
+	// proposal that reaches it can be stopped when that half resolves it.
+	assistant.pairedUser = user
+	return &Pair{context: ctx, user: user, assistant: assistant}
+}
+
+// NewUserAggregator builds the user-side aggregator alone, around ctx. The
+// options that only concern the assistant side are ignored.
+func NewUserAggregator(ctx *frames.LLMContext, opts ...Option) *UserAggregator {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
@@ -375,12 +386,21 @@ func New(ctx *frames.LLMContext, opts ...Option) *Pair {
 	if o.turns != nil && len(o.turns.MuteStrategies) > 0 {
 		mute = append(append([]turns.MuteStrategy(nil), mute...), o.turns.MuteStrategies...)
 	}
-	user := newUser(ctx, o.turns, mute, o.vad, o.toolChangeMessages, o.realtime)
-	assistant := newAssistant(ctx, o.summarize, o.toolChangeMessages, o.realtime)
-	// The assistant half needs to know which user half it belongs to, so a
-	// proposal that reaches it can be stopped when that half resolves it.
-	assistant.pairedUser = user
-	return &Pair{context: ctx, user: user, assistant: assistant}
+	return newUser(ctx, o.turns, mute, o.vad, o.toolChangeMessages, o.realtime)
+}
+
+// NewAssistantAggregator builds the assistant-side aggregator alone, around
+// ctx. The options that only concern the user side are ignored.
+//
+// Built alone it knows no user aggregator, so with a realtime LLM service the
+// user's message is not written when the assistant starts answering: use New
+// for that.
+func NewAssistantAggregator(ctx *frames.LLMContext, opts ...Option) *AssistantAggregator {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return newAssistant(ctx, o.summarize, o.toolChangeMessages, o.realtime)
 }
 
 // User returns the user-side aggregator.
@@ -2812,13 +2832,8 @@ func makesContextPush(f frames.Frame) bool {
 // push. A downstream one, such as the record of a finished assistant turn,
 // leaves a held or owed run in place.
 func (a *AssistantAggregator) pushContextFrame(ctx context.Context, dir processor.Direction) error {
-	if dir == processor.Upstream {
-		a.mu.Lock()
-		a.pushOnBotStopped = false
-		a.contextPushOwed = false
-		a.mu.Unlock()
-	}
-	return a.PushFrame(ctx, frames.NewLLMContextFrame(a.context), dir)
+	_, err := a.PushContextFrame(ctx, dir)
+	return err
 }
 
 // pushDeferredContext runs the generation a tool result deferred while the bot

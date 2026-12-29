@@ -94,14 +94,24 @@ func (t *Transport) GetClientID(client any) string {
 // onAppMessage surfaces a message from the client as a frame in the pipeline,
 // then raises EventAppMessage with the message and the peer connection's id.
 func (t *Transport) onAppMessage(raw []byte) {
-	t.in.EventLoop().Run(func() {
+	t.loop().Run(func() {
 		ctx := t.in.readContext()
-		if ctx == nil {
-			return
+		if ctx != nil {
+			t.in.PushTransportMessage(ctx, raw)
+		} else {
+			ctx = context.Background()
 		}
-		t.in.PushTransportMessage(ctx, raw)
 		t.in.Events().Call(ctx, transport.EventAppMessage, t, json.RawMessage(raw), t.conn.PCID())
 	})
+}
+
+// loop is the loop of the session the transport runs in: the input's, or the
+// output's for a pipeline that has only the output.
+func (t *Transport) loop() *tasks.Loop {
+	if l := t.in.EventLoop(); l != nil {
+		return l
+	}
+	return t.out.EventLoop()
 }
 
 // onClientConnected picks up the client's tracks, captures the video sources
@@ -112,45 +122,54 @@ func (t *Transport) onAppMessage(raw []byte) {
 // The sources are captured before the event handlers run, so a handler that
 // captures a source itself takes precedence.
 func (t *Transport) onClientConnected() {
-	t.in.EventLoop().Run(t.clientConnected)
+	t.loop().Run(t.clientConnected)
 }
 
 func (t *Transport) clientConnected() {
 	// The tracks are the client's business, whether or not the input reads: a
 	// pipeline with only the output still sends. A restart reconnect needs
 	// them picked up again, but it is not a new client.
-	first := t.client.handleClientConnected()
-	ctx := t.in.readContext()
-	if ctx == nil || !first {
+	if !t.client.handleClientConnected() {
 		return
 	}
-	params := t.in.Params()
-	for _, videoSource := range configuredVideoSources(params) {
-		if !t.in.SupportsVideoInSource(videoSource) {
-			continue
+	// The event is raised whether or not the input reads: a pipeline with
+	// only the output has a client too.
+	ctx := t.in.readContext()
+	reading := ctx != nil
+	if !reading {
+		ctx = context.Background()
+	}
+	if reading {
+		params := t.in.Params()
+		for _, videoSource := range configuredVideoSources(params) {
+			if !t.in.SupportsVideoInSource(videoSource) {
+				continue
+			}
+			sourceParams := params.VideoInSources[videoSource]
+			framerate := sourceParams.Rate()
+			if sourceParams.OnRequestOnly {
+				framerate = 0
+			}
+			t.in.captureParticipantMedia(videoSource, framerate)
 		}
-		sourceParams := params.VideoInSources[videoSource]
-		framerate := sourceParams.Rate()
-		if sourceParams.OnRequestOnly {
-			framerate = 0
-		}
-		t.in.captureParticipantMedia(videoSource, framerate)
 	}
 	t.in.Events().Call(ctx, transport.EventClientConnected, t, t.conn)
-	t.in.PushClientConnected(ctx)
+	if reading {
+		t.in.PushClientConnected(ctx)
+	}
 }
 
 // onPeerDisconnected forgets the client's tracks while the peer connection is
 // down. They are picked up again when it reconnects.
 func (t *Transport) onPeerDisconnected() {
-	t.in.EventLoop().Run(t.client.handlePeerDisconnected)
+	t.loop().Run(t.client.handlePeerDisconnected)
 }
 
 // onClientClosed forgets the client's tracks and, when the client went away
 // rather than the bot disconnecting, tells the pipeline, answers the image
 // requests waiting on its video and raises EventClientDisconnected.
 func (t *Transport) onClientClosed() {
-	t.in.EventLoop().Run(t.clientClosed)
+	t.loop().Run(t.clientClosed)
 }
 
 func (t *Transport) clientClosed() {
@@ -175,7 +194,7 @@ func (t *Transport) onTrackStatus(receiverIndex int, enabled bool) {
 	if !ok || source == micAudioSource || enabled {
 		return
 	}
-	t.in.EventLoop().Run(func() {
+	t.loop().Run(func() {
 		ctx := t.in.readContext()
 		if ctx == nil {
 			ctx = context.Background()
@@ -437,20 +456,16 @@ func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFra
 	return in.teardown(ctx)
 }
 
-// Cleanup cleans the input up, then tears it down and disconnects, for a
-// pipeline that never delivered an end or cancel frame (see teardown and
-// client.disconnect).
+// Cleanup cleans the input up, then tears it down, for a pipeline that never
+// delivered an end or cancel frame (see teardown).
 func (in *inputTransport) Cleanup(ctx context.Context) error {
 	err := in.BaseInput.Cleanup(ctx)
-	in.EventLoop().Run(func() {
-		_ = in.teardown(ctx)
-		in.client.disconnect()
-	})
+	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
 	return err
 }
 
-// teardown stops the reading tasks and waits for them. It can be called more
-// than once.
+// teardown stops the reading tasks, waits for them, and lets go of the
+// client (see client.disconnect). It can be called more than once.
 //
 // The audio task is waited for without a bound: its read gives up as soon as
 // it is canceled, and the resampler it uses is closed right after.
@@ -468,6 +483,7 @@ func (in *inputTransport) teardown(ctx context.Context) error {
 	}
 	in.stopReceiveVideo(context.WithoutCancel(ctx))
 	in.client.closeAudioInput()
+	in.client.disconnect()
 	return nil
 }
 
@@ -509,9 +525,9 @@ func (out *outputTransport) Setup(ctx context.Context, s processor.Setup) error 
 	return nil
 }
 
-// StopWriting disconnects, before the base pushes the EndFrame on. The audio
-// the base output wrote has been taken to be sent by then: a write returns
-// only once it has.
+// StopWriting lets go of the client, before the base pushes the EndFrame on.
+// The audio the base output wrote has been taken to be sent by then: a write
+// returns only once it has.
 func (out *outputTransport) StopWriting(ctx context.Context, _ *frames.EndFrame) error {
 	out.disconnect(ctx)
 	return nil
@@ -523,10 +539,9 @@ func (out *outputTransport) CancelWriting(ctx context.Context, _ *frames.CancelF
 	return nil
 }
 
-// disconnect tells the client the bot has left and closes the connection, once
-// (see client.disconnect). It happens on the output rather than on the input,
-// which sees the EndFrame first: closing there would cut off the audio the
-// output is still writing.
+// disconnect lets go of the client (see client.disconnect). The input let go
+// of it when the EndFrame passed it, so in a pipeline with both the connection
+// closes here, once the output has written its audio.
 func (out *outputTransport) disconnect(context.Context) {
 	out.client.disconnect()
 }

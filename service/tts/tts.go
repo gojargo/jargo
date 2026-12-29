@@ -343,10 +343,6 @@ type Base struct {
 	// playingContext is the context the audio context task is playing, or "" between
 	// contexts. An interruption cuts it off only when it is interruptible.
 	playingContext string
-	// uninterruptibleLastPTS is when the last word of uninterruptible speech is
-	// spoken. Those words outlive an interruption, so the next words are timed
-	// after them.
-	uninterruptibleLastPTS time.Duration
 	// stopFrameTimeout is how long a context waits for more audio before it is
 	// taken as finished.
 	stopFrameTimeout time.Duration
@@ -360,15 +356,9 @@ type Base struct {
 	// audio, which is what says who closes the context out.
 	yieldsSync bool
 
-	// wordLastPTS is when the last word pushed downstream was spoken, so a
-	// context starting while another is still playing times its words after it.
-	wordLastPTS time.Duration
-	// wordLastEndPTS is where the words timed so far end, as far as the
-	// provider reports word ends. The next context's words start there.
-	wordLastEndPTS time.Duration
-	// replyStartPTS is what wordLastPTS was when the current model response
-	// started playing, which tells whether the response timed any words.
-	replyStartPTS time.Duration
+	// wordTimestampTracker times the words of the context playing, after the
+	// words before it. Guarded by audioCtxMu.
+	wordTimestampTracker WordTimestampTracker
 
 	// turnContext is the context every sentence of the current turn is sent on,
 	// empty between turns. Reusing it is what keeps the provider from opening a
@@ -1608,7 +1598,11 @@ func (b *Base) stampSegmentAnnouncement(f *frames.AggregatedTextFrame) {
 	if _, has := f.PTS(); has {
 		return
 	}
-	f.SetPTS(int64(b.wordTimingBaseline(b.now())))
+	now := b.now()
+	b.audioCtxMu.Lock()
+	baseline := b.wordTimestampTracker.Baseline(now)
+	b.audioCtxMu.Unlock()
+	f.SetPTS(int64(baseline))
 }
 
 // maybeCloseAssistantTurn tells the aggregator to commit, for a context that
