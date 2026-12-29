@@ -166,6 +166,28 @@ type AdapterHolder interface {
 	LLMAdapter() BuiltinToolHolder
 }
 
+// ErrNoLLMAdapter is returned when a service that converts through no adapter
+// is asked for a message in its provider's own format.
+var ErrNoLLMAdapter = errors.New("the service has no LLM adapter that writes messages of its own")
+
+// CreateLLMSpecificMessage builds a conversation message written in this
+// service's provider's own format, for something the universal conversation
+// has no representation for. Only this service's provider is sent it; every
+// other one leaves it out.
+//
+// native must be the message type the provider's package defines.
+func (b *Base) CreateLLMSpecificMessage(native any) (frames.Message, error) {
+	holder, ok := b.gen.(AdapterHolder)
+	if !ok {
+		return frames.Message{}, fmt.Errorf("%s: %w", b.Name(), ErrNoLLMAdapter)
+	}
+	identifier, ok := holder.LLMAdapter().(adapter.Identifier)
+	if !ok {
+		return frames.Message{}, fmt.Errorf("%s: %w", b.Name(), ErrNoLLMAdapter)
+	}
+	return adapter.CreateLLMSpecificMessage(identifier, native), nil
+}
+
 // builtinLister is implemented by an adapter that can say which tools the service
 // implements itself. adapter.Base satisfies it, so every jargo adapter does.
 type builtinLister interface {
