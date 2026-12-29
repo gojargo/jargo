@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/embeds"
@@ -197,30 +196,22 @@ type BridgedWorker interface {
 	Bus() *Bus
 	// Name is the worker's name, carried as the source of what the edge sends.
 	Name() string
-	// Active reports whether the worker is active. An inactive worker takes no
-	// frames off the bus.
-	Active() bool
-	// QueueFrame hands a frame to the worker's own queue.
-	QueueFrame(f frames.Frame, dir ...processor.Direction)
 }
 
 // EdgeConfig configures an EdgeProcessor.
 type EdgeConfig struct {
 	// Worker is the worker that owns the pipeline. Required.
 	Worker BridgedWorker
-	// Direction is the direction this edge copies to the bus. Frames arriving
-	// from the bus traveling the other way are injected here.
+	// Direction is the direction this edge copies to the bus.
 	Direction processor.Direction
-	// Bridges are the bridge names this edge accepts frames from. Empty accepts
-	// every bridge.
-	Bridges []string
 	// ExcludeFrames are frame types that never cross the bus, on top of the
 	// lifecycle frames.
 	ExcludeFrames []frames.Frame
 }
 
 // EdgeProcessor tees a pipeline's edge onto the bus: frames carry on locally
-// and matching ones are copied across.
+// and matching ones are copied across. The opposite path, a frame arriving from
+// the bus, belongs to the worker, which queues it into the pipeline itself.
 //
 // It is placed by a pipeline worker at the source and sink of a bridged
 // pipeline. It is the worker's own, exported only because the worker lives in
@@ -235,21 +226,6 @@ func NewEdgeProcessor(cfg EdgeConfig) *EdgeProcessor {
 	p := &EdgeProcessor{cfg: cfg}
 	p.Base = processor.New("BusEdge", p)
 	return p
-}
-
-// Setup subscribes the edge to the worker's bus.
-func (p *EdgeProcessor) Setup(ctx context.Context, s processor.Setup) error {
-	if err := p.Base.Setup(ctx, s); err != nil {
-		return err
-	}
-	p.cfg.Worker.Bus().Subscribe(p)
-	return nil
-}
-
-// Cleanup unsubscribes the edge from the worker's bus.
-func (p *EdgeProcessor) Cleanup(ctx context.Context) error {
-	p.cfg.Worker.Bus().Unsubscribe(p)
-	return p.Base.Cleanup(ctx)
 }
 
 // ProcessFrame forwards every frame locally, and copies the ones traveling
@@ -270,33 +246,6 @@ func (p *EdgeProcessor) ProcessFrame(ctx context.Context, f frames.Frame, dir pr
 	m.From = p.cfg.Worker.Name()
 	p.cfg.Worker.Bus().Send(ctx, m)
 	return nil
-}
-
-// OnBusMessage injects a frame arriving from another worker into the pipeline.
-func (p *EdgeProcessor) OnBusMessage(_ context.Context, m Message) {
-	fm, ok := m.(*FrameMessage)
-	if !ok {
-		return
-	}
-	if fm.Source() == p.cfg.Worker.Name() {
-		return
-	}
-	// This edge captures one direction and injects the other.
-	if fm.Direction == p.cfg.Direction {
-		return
-	}
-	if !p.cfg.Worker.Active() {
-		return
-	}
-	if fm.Target() != "" && fm.Target() != p.cfg.Worker.Name() {
-		return
-	}
-	if len(p.cfg.Bridges) > 0 && !slices.Contains(p.cfg.Bridges, fm.Bridge) {
-		return
-	}
-	// Through the worker's own queue rather than pushed from here, so what
-	// arrives from the bus is ordered with the frames the worker queues itself.
-	p.cfg.Worker.QueueFrame(fm.Frame, fm.Direction)
 }
 
 // excluded reports whether f is of the same concrete type as one of the
