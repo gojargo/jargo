@@ -69,9 +69,9 @@ func TestToneCarriesBothFrequencies(t *testing.T) {
 		frames.KeypadPound: {941, 1477},
 	}
 	for button, want := range cases {
-		pcm, err := dtmf.Tone(button, sampleRate)
+		pcm, err := dtmf.LoadAudio(button, sampleRate)
 		if err != nil {
-			t.Fatalf("Tone(%q): %v", button, err)
+			t.Fatalf("LoadAudio(%q): %v", button, err)
 		}
 		tone := sounded(pcm, sampleRate)
 		for _, freq := range want {
@@ -95,9 +95,9 @@ func TestToneCarriesBothFrequencies(t *testing.T) {
 // sampling too short a burst does not hear the key at all.
 func TestToneLength(t *testing.T) {
 	for _, rate := range []int{8000, 16000, 48000} {
-		pcm, err := dtmf.Tone(frames.KeypadSeven, rate)
+		pcm, err := dtmf.LoadAudio(frames.KeypadSeven, rate)
 		if err != nil {
-			t.Fatalf("Tone: %v", err)
+			t.Fatalf("LoadAudio: %v", err)
 		}
 		wantSamples := rate * totalMs / 1000
 		if got := len(pcm) / 2; got != wantSamples {
@@ -111,14 +111,17 @@ func TestToneLength(t *testing.T) {
 // the whole length leaves a sequence of keys sounding like one long key.
 func TestToneEndsWithAPause(t *testing.T) {
 	for _, rate := range []int{8000, 16000, 48000} {
-		pcm, err := dtmf.Tone(frames.KeypadSeven, rate)
+		pcm, err := dtmf.LoadAudio(frames.KeypadSeven, rate)
 		if err != nil {
-			t.Fatalf("Tone: %v", err)
+			t.Fatalf("LoadAudio: %v", err)
 		}
 		if got := peak(sounded(pcm, rate)); got == 0 {
 			t.Errorf("rate %d: the first %dms is silent, so nothing was sounded", rate, soundedMs)
 		}
-		if got := peak(pause(pcm, rate)); got != 0 {
+		// Converting the clip to another rate lets the tone ring a few
+		// milliseconds into the pause.
+		settled := pause(pcm, rate)[rate*10/1000*2:]
+		if got := peak(settled); got != 0 {
 			t.Errorf("rate %d: the pause after the tone peaks at %d, want silence", rate, got)
 		}
 	}
@@ -134,9 +137,9 @@ func TestToneLevel(t *testing.T) {
 	for _, button := range []frames.KeypadEntry{
 		frames.KeypadOne, frames.KeypadFive, frames.KeypadStar, frames.KeypadPound,
 	} {
-		pcm, err := dtmf.Tone(button, sampleRate)
+		pcm, err := dtmf.LoadAudio(button, sampleRate)
 		if err != nil {
-			t.Fatalf("Tone(%q): %v", button, err)
+			t.Fatalf("LoadAudio(%q): %v", button, err)
 		}
 		// The two frequencies do not always crest together within the tone, so
 		// the peak can fall a little short of their sum, never past it.
@@ -150,9 +153,9 @@ func TestToneLevel(t *testing.T) {
 // A tone that clips is distorted, and distortion spreads energy onto
 // frequencies the receiver reads as a different key.
 func TestToneDoesNotClip(t *testing.T) {
-	pcm, err := dtmf.Tone(frames.KeypadFive, sampleRate)
+	pcm, err := dtmf.LoadAudio(frames.KeypadFive, sampleRate)
 	if err != nil {
-		t.Fatalf("Tone: %v", err)
+		t.Fatalf("LoadAudio: %v", err)
 	}
 	for i := range len(pcm) / 2 {
 		v := int16(binary.LittleEndian.Uint16(pcm[i*2:]))
@@ -165,16 +168,36 @@ func TestToneDoesNotClip(t *testing.T) {
 // TestUnknownKey checks a key that is not on a keypad is refused rather than
 // sounded as silence, which nobody could tell from a tone that was not heard.
 func TestUnknownKey(t *testing.T) {
-	if _, err := dtmf.Tone(frames.KeypadEntry("X"), sampleRate); !errors.Is(err, dtmf.ErrUnknownKey) {
-		t.Errorf("Tone(X) error = %v, want ErrUnknownKey", err)
+	if _, err := dtmf.LoadAudio(frames.KeypadEntry("X"), sampleRate); !errors.Is(err, dtmf.ErrUnknownKey) {
+		t.Errorf("LoadAudio(X) error = %v, want ErrUnknownKey", err)
 	}
-	if _, err := dtmf.Tone(frames.KeypadOne, 0); err == nil {
-		t.Error("Tone at rate 0 = nil, want an error")
+	if _, err := dtmf.LoadAudio(frames.KeypadOne, -1); !errors.Is(err, dtmf.ErrSampleRate) {
+		t.Errorf("LoadAudio at rate -1 error = %v, want ErrSampleRate", err)
 	}
 	if dtmf.Key(frames.KeypadEntry("A")) {
 		t.Error("Key(A) = true, want false: a telephone keypad has twelve keys")
 	}
 	if dtmf.Key(frames.KeypadEntry("X")) {
 		t.Error("Key(X) = true, want false")
+	}
+}
+
+// TestNoRateIsTheRateOfTheClips checks a tone asked for at no rate comes at
+// 8 kHz, and that the audio handed out is the caller's own.
+func TestNoRateIsTheRateOfTheClips(t *testing.T) {
+	pcm, err := dtmf.LoadAudio(frames.KeypadOne, 0)
+	if err != nil {
+		t.Fatalf("LoadAudio: %v", err)
+	}
+	if want := dtmf.DefaultSampleRate * totalMs / 1000 * 2; len(pcm) != want {
+		t.Fatalf("got %d bytes, want %d", len(pcm), want)
+	}
+	pcm[0] ^= 0xff
+	again, err := dtmf.LoadAudio(frames.KeypadOne, dtmf.DefaultSampleRate)
+	if err != nil {
+		t.Fatalf("LoadAudio: %v", err)
+	}
+	if again[0] == pcm[0] {
+		t.Error("changing the audio handed out changed the audio kept")
 	}
 }

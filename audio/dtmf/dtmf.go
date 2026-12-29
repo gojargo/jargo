@@ -1,21 +1,24 @@
-// Package dtmf generates the dual-tone multi-frequency signals a telephone
-// keypad produces, as 16-bit mono PCM. A transport that cannot signal a keypress
+// Package dtmf holds the dual-tone multi-frequency signals a telephone keypad
+// produces, as 16-bit mono PCM. A transport that cannot signal a keypress
 // natively sends the tone as audio instead, which is what carries a keypress
 // down a call that only has an audio path.
 package dtmf
 
 import (
+	"bytes"
+	"embed"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
+	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
 )
 
 // ErrUnknownKey is returned for a key that is not on a telephone keypad and so
-// has no tone pair.
+// has no tone.
 //
 //nolint:gochecknoglobals // sentinel error
 var ErrUnknownKey = errors.New("dtmf: not a keypad key")
@@ -25,81 +28,130 @@ var ErrUnknownKey = errors.New("dtmf: not a keypad key")
 //nolint:gochecknoglobals // sentinel error
 var ErrSampleRate = errors.New("dtmf: unusable sample rate")
 
+// errBadClip is a bundled clip that is not 16-bit mono PCM in a WAV file.
+var errBadClip = errors.New("dtmf: malformed clip")
+
 // ToneDuration is how long one keypress occupies the audio stream: the tone
-// itself and the pause that closes it. A keypress is a tone, not an instant, and
-// a receiver that samples too short a burst does not register it.
+// itself and the pause that closes it. A receiver tells one keypress from the
+// next by that pause.
 const ToneDuration = 500 * time.Millisecond
 
-// toneOn is how much of ToneDuration actually sounds. The rest is silence, and
-// it is not padding: a receiver tells one keypress from the next by the gap
-// between them, so a run of keys sounded back to back with no gap reads as
-// fewer keys than were pressed. Sounding the tone for the whole of ToneDuration
-// is what produces that run.
-const toneOn = 300 * time.Millisecond
+// DefaultSampleRate is the rate LoadAudio uses when given none, which is the
+// rate the clips are recorded at.
+const DefaultSampleRate = 8000
 
-// tonePair is the two frequencies sounded together for one key. A keypad is a
-// grid, and a key is named by the row tone and the column tone that cross at it,
-// which is what lets a receiver tell a keypress from speech or noise that
-// happens to land on one frequency.
-type tonePair struct{ low, high float64 }
+// The clips, one WAV file for each key: 8 kHz mono, a tone of 300 ms then
+// 200 ms of silence.
+//
+//go:embed dtmf-*.wav
+var clips embed.FS
 
-// pairs maps each key to the two frequencies that name it. The four rows are
-// 697, 770, 852 and 941 Hz; the three columns of a telephone keypad are 1209,
-// 1336 and 1477 Hz.
+// fileNames names the clips of the keys whose own name cannot be in a file
+// name. The others are named after the key.
 //
 //nolint:gochecknoglobals // read-only table
-var pairs = map[frames.KeypadEntry]tonePair{
-	frames.KeypadOne: {697, 1209}, frames.KeypadTwo: {697, 1336},
-	frames.KeypadThree: {697, 1477},
-
-	frames.KeypadFour: {770, 1209}, frames.KeypadFive: {770, 1336},
-	frames.KeypadSix: {770, 1477},
-
-	frames.KeypadSeven: {852, 1209}, frames.KeypadEight: {852, 1336},
-	frames.KeypadNine: {852, 1477},
-
-	frames.KeypadStar: {941, 1209}, frames.KeypadZero: {941, 1336},
-	frames.KeypadPound: {941, 1477},
+var fileNames = map[frames.KeypadEntry]string{
+	frames.KeypadPound: "dtmf-pound.wav",
+	frames.KeypadStar:  "dtmf-star.wav",
 }
 
-// amplitude is how loud each of the two tones is, as a fraction of full scale.
-// The two are summed, so the pair peaks at twice this, around a eighth of full
-// scale.
+// keys are the keys of a telephone keypad.
 //
-// It is deliberately quiet. A keypress rides a call alongside speech, and the
-// level a receiver expects is the one the network has always carried, roughly
-// -18 dBFS at the peak. A tone sounded near full scale is not easier to detect:
-// it is loud enough to be shaved by the compander on a PSTN leg, and the
-// distortion that produces spreads energy onto the frequencies that name other
-// keys.
-const amplitude = 0.0625
+//nolint:gochecknoglobals // read-only table
+var keys = map[frames.KeypadEntry]struct{}{
+	frames.KeypadZero: {}, frames.KeypadOne: {}, frames.KeypadTwo: {}, frames.KeypadThree: {},
+	frames.KeypadFour: {}, frames.KeypadFive: {}, frames.KeypadSix: {}, frames.KeypadSeven: {},
+	frames.KeypadEight: {}, frames.KeypadNine: {}, frames.KeypadStar: {}, frames.KeypadPound: {},
+}
 
-// Tone renders one key as 16-bit little-endian mono PCM at sampleRate, lasting
-// ToneDuration: toneOn of the two frequencies sounded together, then silence for
-// the rest. A key that is not on a keypad is an error rather than silence, since
-// silence would be indistinguishable from a tone nobody heard.
-func Tone(button frames.KeypadEntry, sampleRate int) ([]byte, error) {
-	pair, ok := pairs[button]
-	if !ok {
+type cacheKey struct {
+	button     frames.KeypadEntry
+	sampleRate int
+}
+
+//nolint:gochecknoglobals // the audio is loaded once for each key and rate
+var (
+	mu    sync.Mutex
+	audio = map[cacheKey][]byte{}
+)
+
+// LoadAudio returns the audio of the tone a key sounds, as 16-bit
+// little-endian mono PCM at sampleRate, or at DefaultSampleRate when
+// sampleRate is 0. The audio lasts ToneDuration. It is kept in memory after it
+// is first loaded.
+//
+// A key that is not on a keypad is an error rather than silence, since silence
+// would be indistinguishable from a tone nobody heard.
+func LoadAudio(button frames.KeypadEntry, sampleRate int) ([]byte, error) {
+	if _, ok := keys[button]; !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownKey, button)
 	}
-	if sampleRate <= 0 {
+	if sampleRate == 0 {
+		sampleRate = DefaultSampleRate
+	}
+	if sampleRate < 0 {
 		return nil, fmt.Errorf("%w: %d", ErrSampleRate, sampleRate)
 	}
 
-	samples := int(float64(sampleRate) * ToneDuration.Seconds())
-	sounded := int(float64(sampleRate) * toneOn.Seconds())
-	pcm := make([]byte, samples*2)
-	for i := range sounded {
-		t := float64(i) / float64(sampleRate)
-		v := amplitude * (math.Sin(2*math.Pi*pair.low*t) + math.Sin(2*math.Pi*pair.high*t))
-		binary.LittleEndian.PutUint16(pcm[i*2:], uint16(int16(v*math.MaxInt16))) //nolint:gosec // bounded by amplitude
+	mu.Lock()
+	defer mu.Unlock()
+	key := cacheKey{button, sampleRate}
+	if pcm, ok := audio[key]; ok {
+		return bytes.Clone(pcm), nil
 	}
-	return pcm, nil
+	name, ok := fileNames[button]
+	if !ok {
+		name = "dtmf-" + string(button) + ".wav"
+	}
+	data, err := clips.ReadFile(name)
+	if err != nil {
+		return nil, err
+	}
+	pcm, inRate, err := readWAV(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	resampled, err := resample.Resample(pcm, inRate, sampleRate, 1)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %d: %w", ErrSampleRate, sampleRate, err)
+	}
+	audio[key] = resampled
+	return bytes.Clone(resampled), nil
+}
+
+// readWAV returns the samples of a WAV file and the rate they are at.
+func readWAV(data []byte) (pcm []byte, sampleRate int, err error) {
+	const riffHeader, chunkHeader = 12, 8
+	if len(data) < riffHeader || string(data[:4]) != "RIFF" || string(data[8:12]) != "WAVE" {
+		return nil, 0, errBadClip
+	}
+	for rest := data[riffHeader:]; len(rest) >= chunkHeader; {
+		id := string(rest[:4])
+		size := int(binary.LittleEndian.Uint32(rest[4:8]))
+		body := rest[chunkHeader:]
+		if size > len(body) {
+			return nil, 0, errBadClip
+		}
+		switch id {
+		case "fmt ":
+			if size < 16 {
+				return nil, 0, errBadClip
+			}
+			sampleRate = int(binary.LittleEndian.Uint32(body[4:8]))
+		case "data":
+			pcm = body[:size]
+		}
+		// A chunk of odd size is followed by a pad byte.
+		rest = body[min(size+size%2, len(body)):]
+	}
+	if pcm == nil || sampleRate == 0 {
+		return nil, 0, errBadClip
+	}
+	return pcm, sampleRate, nil
 }
 
 // Key reports whether button is a key this package can sound.
 func Key(button frames.KeypadEntry) bool {
-	_, ok := pairs[button]
+	_, ok := keys[button]
 	return ok
 }

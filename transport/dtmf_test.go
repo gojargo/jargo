@@ -66,9 +66,9 @@ func TestOutputDTMFIsSoundedAsAudio(t *testing.T) {
 		}
 		task.QueueFrame(press)
 
-		want, err := dtmf.Tone(frames.KeypadSeven, params.AudioOutSampleRate)
+		want, err := dtmf.LoadAudio(frames.KeypadSeven, params.AudioOutSampleRate)
 		if err != nil {
-			t.Fatalf("Tone: %v", err)
+			t.Fatalf("LoadAudio: %v", err)
 		}
 		got := collectPCM(t, o, len(want))
 		if len(got) < len(want) {
@@ -95,9 +95,9 @@ func TestOutputDTMFSequenceKeepsItsOrder(t *testing.T) {
 		}
 		task.QueueFrame(press)
 
-		one, err := dtmf.Tone(frames.KeypadOne, params.AudioOutSampleRate)
+		one, err := dtmf.LoadAudio(frames.KeypadOne, params.AudioOutSampleRate)
 		if err != nil {
-			t.Fatalf("Tone: %v", err)
+			t.Fatalf("LoadAudio: %v", err)
 		}
 		got := collectPCM(t, o, len(one)*len(keys))
 		if len(got) < len(one)*len(keys) {
