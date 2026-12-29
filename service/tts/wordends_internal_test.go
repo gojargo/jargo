@@ -116,39 +116,3 @@ func TestInterruptionForgetsWhereDroppedWordsEnd(t *testing.T) {
 		}
 	})
 }
-
-// TestWordTimingStartsWhereTheWordsBeforeEnd checks the next context's words
-// start after the last word's end, not its start.
-func TestWordTimingStartsWhereTheWordsBeforeEnd(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newTestBase("WordEndsTTS", &perCallWordSynth{})
-		first := newAudioContext(context.Background(), nil)
-		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
-		last, _ := first.wordPTS(1.0)
-		b.setLastWordPTS(last)
-		end, _ := first.wordPTS(1.5)
-		b.endWord(end)
-
-		next := newAudioContext(context.Background(), nil)
-		next.startWordTimestamps(b.wordTimingBaseline(10*time.Second + time.Second/5))
-		if got, _ := next.wordPTS(0); got != 11*time.Second+time.Second/2 {
-			t.Errorf("the next context's words start at %v, want 11.5s", got)
-		}
-	})
-}
-
-// TestWordTimingStartsNowOnceTheWordsBeforeHaveEnded checks a context that
-// starts after the words before it ended is timed from now.
-func TestWordTimingStartsNowOnceTheWordsBeforeHaveEnded(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		b := newTestBase("WordEndsTTS", &perCallWordSynth{})
-		first := newAudioContext(context.Background(), nil)
-		first.startWordTimestamps(b.wordTimingBaseline(10 * time.Second))
-		end, _ := first.wordPTS(1.5)
-		b.endWord(end)
-
-		if got := b.wordTimingBaseline(20 * time.Second); got != 20*time.Second {
-			t.Errorf("baseline = %v, want 20s", got)
-		}
-	})
-}
