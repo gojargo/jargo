@@ -219,11 +219,10 @@ func (r *PredictiveDelegationRaceLLMExtension) FilterPushFrame(
 // frontend's input goroutine, like any early delegation frame, once the start
 // frame that released it is downstream.
 func (r *PredictiveDelegationRaceLLMExtension) queueHeld(ctx context.Context, held *earlyDelegationFrame) {
-	frontend := r.AttachedService()
-	if frontend == nil {
+	if r.TaskManager() == nil {
 		return
 	}
-	frontend.CreateTask(context.WithoutCancel(ctx), "queue_held_early_delegation", func(ctx context.Context) {
+	r.CreateTask(context.WithoutCancel(ctx), "queue_held_early_delegation", func(ctx context.Context) {
 		if err := r.QueueFrame(ctx, held, processor.Downstream); err != nil {
 			slog.DebugContext(ctx, "predictive delegation: could not queue the held early delegation", "err", err)
 		}

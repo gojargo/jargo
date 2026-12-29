@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - `aggregators.NewUserAggregator` and `aggregators.NewAssistantAggregator` build one half of the pair alone. Both halves expose the conversation (`Context`, `Messages`, `AddMessages`, `SetMessages`, `TransformMessages`, `SetTools`, `SetToolChoice`), `PushContextFrame`, `PushAggregation`, `AggregationString`, `Role` and `Reset`.
+- An LLM extension has a `Name`, an `ID`, and `CreateTask` and `CancelTask` that run its work on the session's task manager. An extension with a `Setup` of its own calls `BaseExtension.Setup` first.
 - `opus.FullbandEncoder` encodes PCM of any rate as fullband stereo Opus at 48 kHz, in pure Go.
 - `rtc.Connection.PC` returns the Pion peer connection behind a WebRTC connection, for statistics and whatever else the connection does not offer itself.
 - `rtc.Connection.ConnectionTimeout` returns how long a WebRTC connection may take to connect.

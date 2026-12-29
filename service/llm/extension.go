@@ -2,11 +2,16 @@ package llm
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/tasks"
 )
 
 // ExtensionTool is a tool an extension adds to the service's built-in tools.
@@ -175,6 +180,13 @@ type extensionRunCalls func(ctx context.Context, calls []frames.FunctionCallFrom
 // RunFunctionCalls its own function calls.
 type BaseExtension struct {
 	mu sync.Mutex
+	// id and name identify the extension. The name is the one given with
+	// SetName, or the extension's type and a count once a service takes it.
+	id   uint64
+	name string
+	// taskManager runs the extension's tasks, known once the extension is set
+	// up.
+	taskManager *tasks.Manager
 	// service is the service the extension is wired to, nil until that service
 	// is set up.
 	service   *Base
@@ -197,8 +209,86 @@ func (e *BaseExtension) BuiltinTools(FunctionCallRegistry) []ExtensionTool {
 	return nil
 }
 
-// Setup implements Extension: nothing to set up by default.
-func (e *BaseExtension) Setup(context.Context, processor.Setup) error { return nil }
+// Setup implements Extension: it takes the task manager of the session, which
+// runs the tasks the extension creates. An extension with a Setup of its own
+// calls this one first.
+func (e *BaseExtension) Setup(_ context.Context, s processor.Setup) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.taskManager = s.TaskManager
+	return nil
+}
+
+// ID is the extension's identifier, unique among extensions.
+func (e *BaseExtension) ID() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.id == 0 {
+		e.id = extensionIDs.Add(1)
+	}
+	return e.id
+}
+
+// Name is the extension's name: the one SetName gave it, or its type and a
+// count, known once a service has taken the extension.
+func (e *BaseExtension) Name() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.name
+}
+
+// SetName names the extension.
+func (e *BaseExtension) SetName(name string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.name = name
+}
+
+// TaskManager is the task manager of the session, nil before the extension is
+// set up.
+func (e *BaseExtension) TaskManager() *tasks.Manager {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.taskManager
+}
+
+// CreateTask starts fn as a task of the extension, named after it, so the
+// work is tracked, can be canceled, and takes turns with the rest of the
+// session. The extension cancels the tasks it creates in its Cleanup.
+func (e *BaseExtension) CreateTask(ctx context.Context, name string, fn func(ctx context.Context)) *tasks.Task {
+	return e.TaskManager().CreateTask(ctx, e.Name()+"::"+name, fn)
+}
+
+// CancelTask cancels a task the extension created and waits for it to finish
+// (see processor.Base.CancelTask).
+func (e *BaseExtension) CancelTask(ctx context.Context, task *tasks.Task, timeout time.Duration) error {
+	return e.TaskManager().CancelTask(ctx, task, timeout)
+}
+
+// extensionIDs numbers the extensions, and extensionCounts the extensions of
+// each type, for their default names.
+//
+//nolint:gochecknoglobals // process-wide counters
+var (
+	extensionIDs    atomic.Uint64
+	extensionCounts sync.Map
+)
+
+// nameAfter names an extension that has no name yet after its type.
+func (e *BaseExtension) nameAfter(extension Extension) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.name != "" {
+		return
+	}
+	t := reflect.TypeOf(extension)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	count, _ := extensionCounts.LoadOrStore(t, new(atomic.Uint64))
+	n, _ := count.(*atomic.Uint64)
+	e.name = fmt.Sprintf("%s#%d", t.Name(), n.Add(1)-1)
+}
 
 // Cleanup implements Extension: nothing to release by default.
 func (e *BaseExtension) Cleanup(context.Context) error { return nil }
