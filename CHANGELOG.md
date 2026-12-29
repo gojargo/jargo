@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `opus.FullbandEncoder` encodes PCM of any rate as fullband stereo Opus at 48 kHz, in pure Go.
 - `rtc.Connection.PC` returns the Pion peer connection behind a WebRTC connection, for statistics and whatever else the connection does not offer itself.
 - `rtc.Connection.ConnectionTimeout` returns how long a WebRTC connection may take to connect.
 - `stt.FrameLanguage` gives the language a transcription frame carries for a language code, or none for a code that names no known language.

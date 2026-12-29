@@ -6,9 +6,10 @@
 // configured for and converts it itself. Encoding produces 20 ms frames, the
 // standard WebRTC packetization.
 //
-// Both the decoder and the encoder are pure Go, so the package needs no cgo:
-// the decoder handles every Opus mode, and the encoder emits wideband SILK
-// (see encoder.go), which is the mode tuned for speech.
+// The decoder and the encoders are pure Go, so the package needs no cgo. The
+// decoder handles every Opus mode. Encoder emits wideband SILK, the mode tuned
+// for speech at a low bitrate, and FullbandEncoder emits fullband stereo, which
+// keeps the whole audio band.
 package opus
 
 import (
@@ -54,9 +55,8 @@ type EncoderConfig struct {
 	// at, so a stream produced at its own rate is encoded without first being
 	// brought to 48 kHz. It must divide into whole 20 ms frames.
 	SampleRate int
-	// Bitrate is the target bitrate in bits per second; 0 uses the codec
-	// default. Speech is transparent well below the codec's fullband range, so
-	// raising this past ~32 kbps for a single voice mostly costs bandwidth.
+	// Bitrate is the target bitrate in bits per second; 0 uses the encoder's
+	// default: 24 kbps for an Encoder, 96 kbps for a FullbandEncoder.
 	Bitrate int
 }
 
