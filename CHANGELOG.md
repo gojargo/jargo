@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The WebRTC transport raises its client-connected and app-message events in a pipeline that has only its output. They were raised only while the input was reading.
 - A frame kept after a session ends no longer keeps the observer proxy and its observers alive.
 - An output audio filter that has nothing to emit yet may return a nil slice: the chunk is skipped. It was written to the transport empty.
 - Output audio at a sample rate that cannot be converted to the transport's is no longer sent. It went out as it came, at the wrong speed.
