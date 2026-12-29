@@ -456,20 +456,16 @@ func (in *inputTransport) CancelReading(ctx context.Context, _ *frames.CancelFra
 	return in.teardown(ctx)
 }
 
-// Cleanup cleans the input up, then tears it down and disconnects, for a
-// pipeline that never delivered an end or cancel frame (see teardown and
-// client.disconnect).
+// Cleanup cleans the input up, then tears it down, for a pipeline that never
+// delivered an end or cancel frame (see teardown).
 func (in *inputTransport) Cleanup(ctx context.Context) error {
 	err := in.BaseInput.Cleanup(ctx)
-	in.EventLoop().Run(func() {
-		_ = in.teardown(ctx)
-		in.client.disconnect()
-	})
+	in.EventLoop().Run(func() { _ = in.teardown(ctx) })
 	return err
 }
 
-// teardown stops the reading tasks and waits for them. It can be called more
-// than once.
+// teardown stops the reading tasks, waits for them, and lets go of the
+// client (see client.disconnect). It can be called more than once.
 //
 // The audio task is waited for without a bound: its read gives up as soon as
 // it is canceled, and the resampler it uses is closed right after.
@@ -487,6 +483,7 @@ func (in *inputTransport) teardown(ctx context.Context) error {
 	}
 	in.stopReceiveVideo(context.WithoutCancel(ctx))
 	in.client.closeAudioInput()
+	in.client.disconnect()
 	return nil
 }
 
@@ -528,9 +525,9 @@ func (out *outputTransport) Setup(ctx context.Context, s processor.Setup) error 
 	return nil
 }
 
-// StopWriting disconnects, before the base pushes the EndFrame on. The audio
-// the base output wrote has been taken to be sent by then: a write returns
-// only once it has.
+// StopWriting lets go of the client, before the base pushes the EndFrame on.
+// The audio the base output wrote has been taken to be sent by then: a write
+// returns only once it has.
 func (out *outputTransport) StopWriting(ctx context.Context, _ *frames.EndFrame) error {
 	out.disconnect(ctx)
 	return nil
@@ -542,10 +539,9 @@ func (out *outputTransport) CancelWriting(ctx context.Context, _ *frames.CancelF
 	return nil
 }
 
-// disconnect tells the client the bot has left and closes the connection, once
-// (see client.disconnect). It happens on the output rather than on the input,
-// which sees the EndFrame first: closing there would cut off the audio the
-// output is still writing.
+// disconnect lets go of the client (see client.disconnect). The input let go
+// of it when the EndFrame passed it, so in a pipeline with both the connection
+// closes here, once the output has written its audio.
 func (out *outputTransport) disconnect(context.Context) {
 	out.client.disconnect()
 }
