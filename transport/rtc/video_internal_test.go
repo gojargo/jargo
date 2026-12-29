@@ -10,22 +10,23 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
 )
 
-// fakeTrack stands in for a client's video track: it returns its frames, then
-// err, or waits once neither is left.
+// fakeTrack stands in for one of a client's tracks: it returns its frames,
+// then err, or waits once neither is left.
 type fakeTrack struct {
 	mu      sync.Mutex
-	frames  []*VideoFrame
+	frames  []Frame
 	err     error
 	enabled bool
 	calls   int
 }
 
-func (f *fakeTrack) Recv(ctx context.Context) (*VideoFrame, error) {
+func (f *fakeTrack) Recv(ctx context.Context) (Frame, error) {
 	f.mu.Lock()
 	f.calls++
 	if len(f.frames) > 0 {
@@ -56,8 +57,8 @@ func (f *fakeTrack) recvCalls() int {
 }
 
 // pictures returns n pictures of 2 by 2 pixels.
-func pictures(n int) []*VideoFrame {
-	out := make([]*VideoFrame, n)
+func pictures(n int) []Frame {
+	out := make([]Frame, n)
 	for i := range out {
 		out[i] = &VideoFrame{
 			Width: 2, Height: 2, Format: FormatYUV420P,
@@ -100,7 +101,9 @@ func newVideoInput(t *testing.T, params transport.Params) *videoInput {
 	v.in.mu.Lock()
 	v.in.readCtx = ctx
 	v.in.mu.Unlock()
+	v.tr.client.setup(processor.Setup{})
 	t.Cleanup(func() {
+		v.tr.client.handlePeerDisconnected()
 		cancel()
 		v.in.mu.Lock()
 		v.in.readCtx = nil
@@ -510,7 +513,8 @@ func TestConvertFrame(t *testing.T) {
 	if err != nil || string(rgb) != "\x01\x02\x03" {
 		t.Fatalf("rgb24 = %v, %v", rgb, err)
 	}
-	rgb, err = convertFrame(pictures(1)[0])
+	picture, _ := pictures(1)[0].(*VideoFrame)
+	rgb, err = convertFrame(picture)
 	if err != nil || len(rgb) != 12 || rgb[0] != 0 {
 		t.Fatalf("yuv420p = %v, %v", rgb, err)
 	}
@@ -715,7 +719,8 @@ func TestTrackStatusTurnsTracksOnAndOff(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("reported %v, want %v", got, want)
 	}
-	if conn.VideoInputTrack().IsEnabled() || conn.ScreenVideoInputTrack().IsEnabled() {
+	if conn.AudioInputTrack().IsEnabled() || conn.VideoInputTrack().IsEnabled() ||
+		conn.ScreenVideoInputTrack().IsEnabled() {
 		t.Fatal("a track turned off is still enabled")
 	}
 }
@@ -800,55 +805,48 @@ func TestTheAudioIsReadOnlyWithAudioInputEnabled(t *testing.T) {
 	}
 }
 
-// The audio is to be read from the client connecting until the peer
-// disconnects, and again once it reconnects.
-func TestTheAudioIsReadOnlyWhileTheClientIsConnected(t *testing.T) {
-	v := newVideoInput(t, videoParams())
-	c := v.tr.client
-	waits := func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		return c.waitAudioInput(ctx) != nil
-	}
-	if !waits() {
-		t.Fatal("the audio is read before the client connected")
+// The client's audio track is picked up as the client connects, forgotten as
+// the peer disconnects, and picked up again once it reconnects.
+func TestTheAudioTrackIsHeldOnlyWhileTheClientIsConnected(t *testing.T) {
+	conn := answeredConnection(t)
+	c := NewTransport(conn, videoParams()).client
+	c.setup(processor.Setup{})
+	t.Cleanup(c.handlePeerDisconnected)
+	if c.audioTrack() != nil {
+		t.Fatal("an audio track is held before the client connected")
 	}
 	c.handleClientConnected()
-	if waits() {
-		t.Fatal("the audio is not read once the client connected")
+	if c.audioTrack() == nil {
+		t.Fatal("no audio track once the client connected")
 	}
 	c.handlePeerDisconnected()
-	if !waits() {
-		t.Fatal("the audio is read while the peer is disconnected")
+	if c.audioTrack() != nil {
+		t.Fatal("the audio track is held while the peer is disconnected")
 	}
 	c.handleClientConnected()
-	if waits() {
-		t.Fatal("the audio is not read once the client reconnected")
+	if c.audioTrack() == nil {
+		t.Fatal("no audio track once the client reconnected")
 	}
 }
 
-// A track status for the microphone records whether it is on, until the input
-// tracks are dropped.
+// A track status for the microphone turns its track off, until the input
+// tracks are dropped: the track handed out next is on.
 func TestTheMicrophoneStatusIsRecorded(t *testing.T) {
-	conn, err := NewConnection()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if !conn.AudioInputEnabled() {
+	conn := answeredConnection(t)
+	if !conn.AudioInputTrack().IsEnabled() {
 		t.Fatal("the microphone is off before the client said anything")
 	}
 	if err := conn.handleSignalingMessage(json.RawMessage(
 		`{"type":"trackStatus","receiver_index":0,"enabled":false}`)); err != nil {
 		t.Fatal(err)
 	}
-	if conn.AudioInputEnabled() {
+	if conn.AudioInputTrack().IsEnabled() {
 		t.Fatal("the microphone is on after the client turned it off")
 	}
 	conn.mu.Lock()
 	conn.stopTracksLocked()
 	conn.mu.Unlock()
-	if !conn.AudioInputEnabled() {
+	if !conn.AudioInputTrack().IsEnabled() {
 		t.Fatal("the microphone status outlived the input tracks")
 	}
 }

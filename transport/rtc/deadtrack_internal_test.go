@@ -2,17 +2,18 @@ package rtc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/gojargo/jargo/audio/opus"
+	"github.com/gojargo/jargo/transport"
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 )
 
-// audioFromClient is a connection a plain Pion client streams audio to, and
-// the client's track as the connection receives it.
-func audioFromClient(t *testing.T) (*Connection, *webrtc.TrackRemote) {
+// audioFromClient is a connection a plain Pion client streams audio to.
+func audioFromClient(t *testing.T) *Connection {
 	t.Helper()
 	m := &webrtc.MediaEngine{}
 	if err := m.RegisterDefaultCodecs(); err != nil {
@@ -68,67 +69,171 @@ func audioFromClient(t *testing.T) (*Connection, *webrtc.TrackRemote) {
 			}
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	remote, err := conn.RemoteAudioTrack(ctx)
-	if err != nil {
-		t.Fatalf("the client's audio never arrived: %v", err)
-	}
-	return conn, remote
+	return conn
 }
 
-// A dead audio track is read once: the reader then parks until a new track
-// comes, rather than reading the dead one over and over.
-func TestTheAudioReaderParksOnADeadTrack(t *testing.T) {
-	conn, remote := audioFromClient(t)
+// The client's audio comes out of the audio track decoded: 20 ms frames of
+// 48 kHz stereo, each with the time of its first sample.
+func TestTheAudioTrackHandsOutDecodedAudio(t *testing.T) {
+	conn := audioFromClient(t)
+	track := conn.AudioInputTrack()
+	if track == nil {
+		t.Fatal("no audio track")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var last int64 = -1
+	for range 3 {
+		received, err := track.Recv(ctx)
+		if err != nil {
+			t.Fatalf("the client's audio never arrived: %v", err)
+		}
+		frame, ok := received.(*AudioFrame)
+		if !ok {
+			t.Fatalf("the audio track handed out %T", received)
+		}
+		if frame.SampleRate != opus.SampleRate || frame.Channels != 2 || len(frame.PCM) != opus.FrameBytes(2) {
+			t.Fatalf("frame of %d bytes at %d Hz with %d channels, want 20 ms of 48 kHz stereo",
+				len(frame.PCM), frame.SampleRate, frame.Channels)
+		}
+		if frame.PTS <= last {
+			t.Fatalf("frame at %d after the one at %d", frame.PTS, last)
+		}
+		last = frame.PTS
+	}
+}
+
+// An audio track whose receiver stopped ends: it is reported ended once, and
+// Recv says so from then on.
+func TestADeadAudioTrackEnds(t *testing.T) {
+	conn := audioFromClient(t)
 	ended := make(chan struct{}, 4)
 	conn.OnTrackEnded(func(*webrtc.TrackRemote) { ended <- struct{}{} })
-	params := videoParams()
-	params.AudioInEnabled = true
-	in := NewTransport(conn, params).in
+	track := conn.AudioInputTrack()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := track.Recv(ctx); err != nil {
+		t.Fatalf("the client's audio never arrived: %v", err)
+	}
 	for _, tr := range conn.pc.GetTransceivers() {
 		if tr.Kind() == webrtc.RTPCodecTypeAudio && tr.Receiver() != nil {
 			_ = tr.Receiver().Stop()
 		}
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	type result struct {
-		next *webrtc.TrackRemote
-		gone bool
-	}
-	done := make(chan result, 1)
-	go func() {
-		_, _, next, gone, err := in.readAudio(ctx, remote)
-		if err != nil {
-			t.Error(err)
+	for {
+		if _, err := track.Recv(ctx); err != nil {
+			if !errors.Is(err, ErrTrackEnded) {
+				t.Fatalf("Recv = %v on a dead track, want ErrTrackEnded", err)
+			}
+			break
 		}
-		done <- result{next, gone}
-	}()
-	select {
-	case r := <-done:
-		cancel()
-		t.Fatalf("the reader returned (next %v, gone %t) instead of parking on the dead track", r.next, r.gone)
-	case <-time.After(200 * time.Millisecond):
 	}
 	select {
 	case <-ended:
 	case <-time.After(time.Second):
 		t.Error("the dead track was not reported ended")
 	}
-
-	cancel()
-	select {
-	case r := <-done:
-		if !r.gone {
-			t.Errorf("the parked reader carried on (next %v) after its context ended", r.next)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("the parked reader did not return once its context ended")
-	}
 	select {
 	case <-ended:
 		t.Error("the dead track was reported ended twice")
-	default:
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// audioFrames returns n frames of 20 ms of silence at 16 kHz mono.
+func audioFrames(n int) []Frame {
+	out := make([]Frame, n)
+	for i := range out {
+		out[i] = &AudioFrame{PCM: make([]byte, 640), SampleRate: 16000, Channels: 1, PTS: int64(i) * 320}
+	}
+	return out
+}
+
+// audioClient is the client of a transport that reads audio at 16 kHz mono.
+func audioClient(t *testing.T) *client {
+	t.Helper()
+	conn, err := NewConnection(WithICEServers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	c := NewTransport(conn, transport.DefaultParams()).client
+	c.inSampleRate, c.audioInChannels = 16000, 1
+	t.Cleanup(c.closeAudioInput)
+	return c
+}
+
+// A dead audio track is read once: the reader then parks until a fresh track
+// arrives, rather than reading the dead one over and over.
+func TestADeadTrackParksTheAudioReaderUntilAFreshTrackArrives(t *testing.T) {
+	c := audioClient(t)
+	dead := &fakeTrack{err: ErrTrackEnded, enabled: true}
+	c.audioInputTrack = dead
+
+	parked, cancelParked := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelParked()
+	for range c.readAudioFrames(parked) {
+		t.Fatal("a dead track yielded a frame")
+	}
+	if n := dead.recvCalls(); n != 1 {
+		t.Fatalf("Recv called %d times on the dead track, want 1", n)
+	}
+	if c.audioTrack() != nil {
+		t.Fatal("the dead track was kept")
+	}
+
+	fresh := &fakeTrack{frames: audioFrames(3), enabled: true}
+	c.mu.Lock()
+	c.audioInputTrack = fresh
+	c.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	yielded := 0
+	for frame := range c.readAudioFrames(ctx) {
+		if frame.SampleRate != 16000 || frame.NumChannels != 1 || len(frame.Audio) != 640 {
+			t.Fatalf("frame of %d bytes at %d Hz with %d channels",
+				len(frame.Audio), frame.SampleRate, frame.NumChannels)
+		}
+		if pts, ok := frame.PTS(); !ok || pts != int64(yielded)*320 {
+			t.Fatalf("frame %d at %d (set %t), want the time of its audio", yielded, pts, ok)
+		}
+		yielded++
+		if yielded == 3 {
+			break
+		}
+	}
+	if yielded != 3 {
+		t.Fatalf("%d frames from the fresh track, want 3", yielded)
+	}
+	if n := dead.recvCalls(); n != 1 {
+		t.Fatalf("Recv called %d times on the dead track, want 1", n)
+	}
+	if n := fresh.recvCalls(); n != 3 {
+		t.Fatalf("Recv called %d times on the fresh track, want 3", n)
+	}
+}
+
+// The audio is brought to the rate and the channels the input reads: 48 kHz
+// stereo from the track reaches a 16 kHz mono input as a third of the samples
+// on one channel.
+func TestTheAudioIsConvertedToWhatTheInputReads(t *testing.T) {
+	c := audioClient(t)
+	stereo := make([]Frame, 50)
+	for i := range stereo {
+		stereo[i] = &AudioFrame{PCM: make([]byte, opus.FrameBytes(2)), SampleRate: opus.SampleRate, Channels: 2}
+	}
+	c.audioInputTrack = &fakeTrack{frames: stereo, enabled: true}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	samples := 0
+	for frame := range c.readAudioFrames(ctx) {
+		if frame.SampleRate != 16000 || frame.NumChannels != 1 {
+			t.Fatalf("frame at %d Hz with %d channels, want 16 kHz mono", frame.SampleRate, frame.NumChannels)
+		}
+		samples += len(frame.Audio) / 2
+	}
+	// One second of audio went in; the resampler may hold a little back.
+	if samples < 15000 || samples > 16000 {
+		t.Fatalf("%d samples from one second of audio, want about 16000", samples)
 	}
 }

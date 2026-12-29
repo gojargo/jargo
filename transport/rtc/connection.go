@@ -38,7 +38,6 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // The positions of the client's transceivers, in the order the client offers
@@ -54,6 +53,11 @@ const (
 // size of a frame it can assemble. 512 packets fit frames of about 600 KB, a
 // keyframe of a detailed, high-resolution screen share included.
 const videoJitterBufferCapacity = 512
+
+// audioJitterBufferCapacity is how many packets the microphone's receiver
+// holds while it puts them back in order: a packet up to three behind is put
+// back in its place, and one that never comes holds the audio back for 60 ms.
+const audioJitterBufferCapacity = 4
 
 // errConnectionClosed is returned when the peer connection closes while a
 // caller is waiting on it.
@@ -140,9 +144,9 @@ type VideoCodecConfig struct {
 	OpenH264LibPath string
 }
 
-// Connection wraps a Pion peer connection for one client session. It owns the
-// outgoing audio track and exposes the incoming one, and the client's camera
-// and screen share as Tracks. It is safe for concurrent use.
+// Connection wraps a Pion peer connection for one client session. It exposes
+// the client's microphone, camera and screen share as Tracks, and sends the
+// tracks it is given in their place. It is safe for concurrent use.
 //
 // The peer connection behind it can be replaced: a renegotiation that asks for a
 // restart closes the current one and answers on a new one, which also takes a
@@ -167,14 +171,10 @@ type Connection struct {
 	pcID   string
 	answer *webrtc.SessionDescription
 
-	remoteAudio *webrtc.TrackRemote
-	// trackReady is closed when remoteAudio is set, and replaced when the peer
-	// connection is.
-	trackReady chan struct{}
-	// remoteVideo holds the incoming video tracks by the receiver they arrived
-	// on, and remoteVideoReady is closed, then replaced, as each arrives.
-	remoteVideo      map[*webrtc.RTPReceiver]*webrtc.TrackRemote
-	remoteVideoReady chan struct{}
+	// remoteTracks holds the incoming tracks by the receiver they arrived on,
+	// and remoteTracksReady is closed, then replaced, as each arrives.
+	remoteTracks      map[*webrtc.RTPReceiver]*webrtc.TrackRemote
+	remoteTracksReady chan struct{}
 	// trackMap holds the input Tracks handed out, by transceiver index.
 	trackMap map[int]*Track
 	// replaced is closed when the current peer connection is replaced by a
@@ -196,11 +196,7 @@ type Connection struct {
 	dataChannelTimer   *time.Timer
 
 	// liveTracks are the client's tracks that started and have not ended.
-	liveTracks map[*webrtc.TrackRemote]struct{}
-	// audioInputDisabled is set while the client reports its microphone off.
-	// It goes with the input tracks, so it is cleared along with them.
-	audioInputDisabled bool
-
+	liveTracks         map[*webrtc.TrackRemote]struct{}
 	dc                 *webrtc.DataChannel
 	dataChannelEnabled bool
 	outgoing           [][]byte
@@ -299,8 +295,8 @@ func WithConnectionTimeout(d time.Duration) Option {
 	return func(c *Connection) { c.connectionTimeout = d }
 }
 
-// NewConnection creates a peer connection with an outgoing Opus audio track. It
-// uses no ICE servers unless WithICEServers names some: a connection across a
+// NewConnection creates a peer connection that can send Opus audio. It uses no
+// ICE servers unless WithICEServers names some: a connection across a
 // NAT needs a STUN server, and one through a firewall a TURN server.
 func NewConnection(opts ...Option) (*Connection, error) {
 	c := &Connection{
@@ -319,12 +315,11 @@ func NewConnection(opts ...Option) (*Connection, error) {
 	}
 	c.api = api
 
-	local, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
-		"audio", "jargo",
-	)
+	// The microphone's transceiver gets a sender with this track, which sends
+	// nothing: the transport replaces it with its own (see ReplaceAudioTrack).
+	local, err := newLocalAudioTrack()
 	if err != nil {
-		return nil, fmt.Errorf("new local audio track: %w", err)
+		return nil, err
 	}
 	c.localAudio = local
 
@@ -436,15 +431,13 @@ func (c *Connection) initializeLocked() error {
 	c.stopTracksLocked()
 	c.endTracksLocked()
 	c.liveTracks = map[*webrtc.TrackRemote]struct{}{}
-	c.remoteVideo = map[*webrtc.RTPReceiver]*webrtc.TrackRemote{}
-	c.remoteVideoReady = make(chan struct{})
+	c.remoteTracks = map[*webrtc.RTPReceiver]*webrtc.TrackRemote{}
+	c.remoteTracksReady = make(chan struct{})
 	c.replaced = make(chan struct{})
 	c.gen++
 	c.pc = pc
 	c.pcID = c.name + "-" + randomHex(16)
 	c.answer = nil
-	c.remoteAudio = nil
-	c.trackReady = make(chan struct{})
 	c.dc = nil
 	c.renegotiating = false
 	c.lapsed = false
@@ -483,19 +476,11 @@ func (c *Connection) setupListeners(pc *webrtc.PeerConnection, gen int) {
 				h(tr)
 			}
 		})
-		if tr.Kind() == webrtc.RTPCodecTypeVideo {
-			if _, ok := c.remoteVideo[receiver]; !ok {
-				c.remoteVideo[receiver] = tr
-				close(c.remoteVideoReady)
-				c.remoteVideoReady = make(chan struct{})
-			}
-			return
+		if _, ok := c.remoteTracks[receiver]; !ok {
+			c.remoteTracks[receiver] = tr
+			close(c.remoteTracksReady)
+			c.remoteTracksReady = make(chan struct{})
 		}
-		if tr.Kind() != webrtc.RTPCodecTypeAudio || c.remoteAudio != nil {
-			return
-		}
-		c.remoteAudio = tr
-		close(c.trackReady)
 	})
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
@@ -732,6 +717,11 @@ func (c *Connection) replaceTrack(index int, track webrtc.TrackLocal, what strin
 	}
 }
 
+// ReplaceAudioTrack sends track on the microphone's transceiver, the first.
+func (c *Connection) ReplaceAudioTrack(track webrtc.TrackLocal) {
+	c.replaceTrack(AudioTransceiverIndex, track, "audio")
+}
+
 // ReplaceVideoTrack sends track on the camera's transceiver, the second.
 func (c *Connection) ReplaceVideoTrack(track webrtc.TrackLocal) {
 	c.replaceTrack(VideoTransceiverIndex, track, "video")
@@ -741,6 +731,12 @@ func (c *Connection) ReplaceVideoTrack(track webrtc.TrackLocal) {
 // third.
 func (c *Connection) ReplaceScreenVideoTrack(track webrtc.TrackLocal) {
 	c.replaceTrack(ScreenVideoTransceiverIndex, track, "screen video")
+}
+
+// AudioInputTrack returns the client's microphone, the track of the first
+// transceiver, or nil when there is none yet.
+func (c *Connection) AudioInputTrack() *Track {
+	return c.inputTrack(AudioTransceiverIndex, audioJitterBufferCapacity, "audio")
 }
 
 // VideoInputTrack returns the client's camera, the track of the second
@@ -783,28 +779,19 @@ func (c *Connection) stopTracksLocked() {
 		t.Stop()
 	}
 	c.trackMap = nil
-	c.audioInputDisabled = false
 }
 
-// AudioInputEnabled reports whether the client's microphone is on, as far as
-// it has said: a client that reported no status has it on.
-func (c *Connection) AudioInputEnabled() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return !c.audioInputDisabled
-}
-
-// remoteVideoTrack waits for the incoming video track of receiver, from the
-// peer connection of generation gen. It returns nil once that peer connection
-// is replaced or closed, or stop is closed.
-func (c *Connection) remoteVideoTrack(gen int, receiver *webrtc.RTPReceiver, stop <-chan struct{}) *webrtc.TrackRemote {
+// remoteTrack waits for the incoming track of receiver, from the peer
+// connection of generation gen. It returns nil once that peer connection is
+// replaced or closed, or stop is closed.
+func (c *Connection) remoteTrack(gen int, receiver *webrtc.RTPReceiver, stop <-chan struct{}) *webrtc.TrackRemote {
 	for {
 		c.mu.Lock()
 		if gen != c.gen {
 			c.mu.Unlock()
 			return nil
 		}
-		tr, ready, replaced := c.remoteVideo[receiver], c.remoteVideoReady, c.replaced
+		tr, ready, replaced := c.remoteTracks[receiver], c.remoteTracksReady, c.replaced
 		c.mu.Unlock()
 		if tr != nil {
 			return tr
@@ -1168,9 +1155,7 @@ func (c *Connection) handleSignalingMessage(raw json.RawMessage) error {
 	var track *Track
 	switch m.ReceiverIndex {
 	case AudioTransceiverIndex:
-		c.mu.Lock()
-		c.audioInputDisabled = !m.Enabled
-		c.mu.Unlock()
+		track = c.AudioInputTrack()
 	case VideoTransceiverIndex:
 		track = c.VideoInputTrack()
 	case ScreenVideoTransceiverIndex:
@@ -1231,45 +1216,6 @@ func (c *Connection) WaitConnected(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// RemoteAudioTrack returns the incoming audio track, blocking until it arrives,
-// ctx is done, or the connection closes.
-func (c *Connection) RemoteAudioTrack(ctx context.Context) (*webrtc.TrackRemote, error) {
-	return c.nextRemoteAudioTrack(ctx, nil)
-}
-
-// nextRemoteAudioTrack returns an incoming audio track other than prev,
-// blocking until one arrives. A track that stopped delivering is replaced only
-// when the peer connection is, so waiting for a different one parks the reader
-// until a restart brings a fresh track instead of reading the dead one again.
-func (c *Connection) nextRemoteAudioTrack(ctx context.Context, prev *webrtc.TrackRemote) (*webrtc.TrackRemote, error) {
-	for {
-		c.mu.Lock()
-		tr, ready, replaced := c.remoteAudio, c.trackReady, c.replaced
-		c.mu.Unlock()
-		if tr != nil && tr != prev {
-			return tr, nil
-		}
-		if tr != nil {
-			// The current track is the one that stopped: wait for the peer
-			// connection to be replaced.
-			ready = replaced
-		}
-		select {
-		case <-ready:
-		case <-c.closed:
-			return nil, errConnectionClosed
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-}
-
-// WriteAudio sends one Opus packet on the outgoing track. dur is the packet's
-// playback duration, used to advance RTP timestamps.
-func (c *Connection) WriteAudio(packet []byte, dur time.Duration) error {
-	return c.localAudio.WriteSample(media.Sample{Data: packet, Duration: dur})
 }
 
 // OnMessage registers a handler for application messages received on the data

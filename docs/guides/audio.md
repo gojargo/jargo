@@ -57,7 +57,7 @@ processor learns them. Set them on the `pipeline.Params`, not by mutating frames
 
 | Package | Implementation |
 |---|---|
-| `audio/opus` | Pure-Go decode + SILK encode |
+| `audio/opus` | Pure-Go decode, SILK and fullband encode |
 | `audio/resample` | Pure-Go [go-resample](https://github.com/gojargo/go-resample) |
 | `audio/g711` | µ-law / A-law for telephony |
 

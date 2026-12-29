@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gojargo/jargo/audio/opus"
 	"github.com/gojargo/jargo/internal/videocodec"
 	"github.com/pion/rtp"
 	"github.com/pion/rtp/codecs"
@@ -24,12 +25,39 @@ var ErrTrackEnded = errors.New("rtc: track ended")
 // it stops being consumed.
 const trackIdleTimeout = 2 * time.Second
 
+// audioFrameChannels is how many channels an AudioFrame has: the audio is
+// decoded to stereo whatever the client sends.
+const audioFrameChannels = 2
+
 // Pixel formats of a VideoFrame.
 const (
 	// FormatYUV420P is planar YUV 4:2:0: a luma plane, then two chroma planes
 	// at half the width and height, rounded up.
 	FormatYUV420P = "yuv420p"
 )
+
+// Frame is what a Track hands out: an *AudioFrame from an audio track, a
+// *VideoFrame from a video one.
+type Frame interface {
+	isFrame()
+}
+
+// AudioFrame is audio decoded from the client's audio track.
+type AudioFrame struct {
+	// PCM is the audio, as interleaved signed 16-bit little-endian samples.
+	PCM []byte
+	// SampleRate is the rate of PCM, in Hz.
+	SampleRate int
+	// Channels is the number of channels interleaved in PCM.
+	Channels int
+	// PTS is the time of the first sample, in samples at the codec's clock
+	// rate, counted from the first packet of the track.
+	PTS int64
+}
+
+func (*AudioFrame) isFrame() {}
+
+func (*VideoFrame) isFrame() {}
 
 // VideoFrame is a picture decoded from one of the client's video tracks.
 type VideoFrame struct {
@@ -49,23 +77,24 @@ type videoDecoder interface {
 	Close()
 }
 
-// Track is one of the client's incoming video tracks. Its packets are
-// assembled into frames, decoded, and queued for Recv.
+// Track is one of the client's incoming tracks: its microphone, its camera or
+// its screen share. Its packets are assembled into frames, decoded, and queued
+// for Recv.
 //
 // It is not consumed until Recv is first called: until then its packets are
-// dropped, so pictures nobody reads do not pile up. It stops being consumed
-// again, its queued pictures dropped, when Recv has not been called for two
+// dropped, so frames nobody reads do not pile up. It stops being consumed
+// again, its queued frames dropped, when Recv has not been called for two
 // seconds.
 //
-// The client can turn the track off, which SetEnabled records; Recv then
-// returns no picture.
+// The client can turn the track off, which SetEnabled records; Recv on a video
+// track then returns no picture.
 type Track struct {
 	conn     *Connection
 	gen      int
 	receiver *webrtc.RTPReceiver
 	kind     webrtc.RTPCodecType
-	// capacity is how many packets the receiver holds while assembling a
-	// frame.
+	// capacity is how many packets the receiver holds while it puts them in
+	// order and assembles frames.
 	capacity    uint16
 	idleTimeout time.Duration
 
@@ -79,8 +108,8 @@ type Track struct {
 	receiving   bool
 	lastRecv    time.Time
 	idleRunning bool
-	queue       []*VideoFrame
-	// ready is closed, then replaced, when a picture is queued or the track
+	queue       []Frame
+	// ready is closed, then replaced, when a frame is queued or the track
 	// ends.
 	ready chan struct{}
 	ended bool
@@ -123,8 +152,8 @@ func (t *Track) IsEnabled() bool {
 	return t.enabled
 }
 
-// DiscardOldFrames drops the pictures queued and not read yet, so the next
-// Recv returns a fresh one.
+// DiscardOldFrames drops the frames queued and not read yet, so the next Recv
+// returns a fresh one.
 func (t *Track) DiscardOldFrames() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -134,11 +163,12 @@ func (t *Track) DiscardOldFrames() {
 	t.queue = nil
 }
 
-// Recv returns the next picture, waiting for one until ctx is done. It starts
+// Recv returns the next frame, waiting for one until ctx is done: an
+// *AudioFrame from an audio track, a *VideoFrame from a video one. It starts
 // the track being consumed. A video track the client turned off returns no
-// picture, and no error, at once. Once the track has ended it returns
+// frame, and no error, at once. Once the track has ended it returns
 // ErrTrackEnded.
-func (t *Track) Recv(ctx context.Context) (*VideoFrame, error) {
+func (t *Track) Recv(ctx context.Context) (Frame, error) {
 	t.mu.Lock()
 	t.receiving = true
 	t.lastRecv = time.Now()
@@ -173,7 +203,7 @@ func (t *Track) Recv(ctx context.Context) (*VideoFrame, error) {
 }
 
 // idleWatcher stops consuming the track once Recv has not been called for the
-// idle timeout, dropping the pictures queued so they do not pile up.
+// idle timeout, dropping the frames queued so they do not pile up.
 func (t *Track) idleWatcher() {
 	for {
 		timer := time.NewTimer(t.idleTimeout)
@@ -219,8 +249,8 @@ func (t *Track) end() {
 	close(t.ready)
 }
 
-// push queues a picture for Recv.
-func (t *Track) push(frame *VideoFrame) {
+// push queues a frame for Recv.
+func (t *Track) push(frame Frame) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.ended || !t.receiving {
@@ -240,19 +270,33 @@ func (t *Track) isReceiving() bool {
 
 // read reads the track's packets until it ends: it waits for the client's
 // track to arrive, then assembles the packets into frames, decodes them and
-// queues the pictures. Packets that arrive while the track is not being
+// queues what they decode to. Packets that arrive while the track is not being
 // consumed are dropped.
 func (t *Track) read() {
 	defer t.end()
-	if t.kind != webrtc.RTPCodecTypeVideo {
-		return
-	}
-	remote := t.conn.remoteVideoTrack(t.gen, t.receiver, t.stop)
+	remote := t.conn.remoteTrack(t.gen, t.receiver, t.stop)
 	if remote == nil {
 		return
 	}
-	r := frameReader{track: t, ssrc: remote.SSRC()}
-	defer r.close()
+	switch t.kind {
+	case webrtc.RTPCodecTypeAudio:
+		r := audioReader{track: t}
+		t.readPackets(remote, r.handle, r.skipped)
+	case webrtc.RTPCodecTypeVideo:
+		r := frameReader{track: t, ssrc: remote.SSRC()}
+		defer r.close()
+		t.readPackets(remote, r.handle, nil)
+	case webrtc.RTPCodecTypeUnknown:
+	}
+}
+
+// readPackets hands each packet of remote that arrives while the track is
+// being consumed to handle, with the codec it is encoded with, until the track
+// is stopped or remote ends. A packet dropped because the track is not being
+// consumed is reported to skipped, when there is one.
+func (t *Track) readPackets(
+	remote *webrtc.TrackRemote, handle func(pkt *rtp.Packet, mimeType string), skipped func(),
+) {
 	for {
 		select {
 		case <-t.stop:
@@ -265,17 +309,134 @@ func (t *Track) read() {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				continue
 			}
-			slog.Debug("rtc: video track ended", "err", err)
+			slog.Debug("rtc: track ended", "kind", t.kind.String(), "err", err)
 			t.conn.trackEnded(remote)
 			return
 		}
 		if !t.isReceiving() {
-			// Not consumed: the gap this leaves is a reason to ask for a
-			// keyframe once the track is consumed again.
+			// Not consumed. For video, the gap this leaves is a reason to ask
+			// for a keyframe once the track is consumed again.
+			if skipped != nil {
+				skipped()
+			}
 			continue
 		}
-		r.handle(pkt, remote.Codec().MimeType)
+		handle(pkt, remote.Codec().MimeType)
 	}
+}
+
+// maxMisorder is how far behind the newest packet a packet may arrive before
+// it is taken for the client having restarted its sequence numbers (RFC 3550,
+// appendix A.1).
+const maxMisorder = 100
+
+// audioReader puts one audio track's packets back in order and decodes them.
+//
+// The packets go through a sample builder, which hands each one out once the
+// next has arrived, and waits for a late one for as long as the receiver's
+// capacity in packets: a packet that never comes costs that wait, once.
+type audioReader struct {
+	track   *Track
+	builder *samplebuilder.SampleBuilder
+	mapper  timestampMapper
+	decoder *opus.Decoder
+	// failed is set once the audio cannot be decoded, so the failure is
+	// reported once.
+	failed bool
+	// newest is the highest sequence number the builder was given.
+	newest    uint16
+	hasNewest bool
+}
+
+// skipped is told that a packet was dropped while the track was not consumed.
+// What the builder holds is from before the pause, so the audio starts afresh
+// when the track is consumed again.
+func (r *audioReader) skipped() {
+	r.builder = nil
+}
+
+// handle takes one packet: the frames it completes, in order, are decoded and
+// their audio queued.
+func (r *audioReader) handle(pkt *rtp.Packet, mimeType string) {
+	if r.failed {
+		return
+	}
+	if !strings.EqualFold(mimeType, webrtc.MimeTypeOpus) {
+		slog.Warn("rtc: no decoder for the audio codec", "codec", mimeType)
+		r.failed = true
+		return
+	}
+	if r.decoder == nil {
+		decoder, err := opus.NewDecoder(audioFrameChannels)
+		if err != nil {
+			slog.Error("rtc: cannot decode the client's audio", "err", err)
+			r.failed = true
+			return
+		}
+		r.decoder = decoder
+	}
+
+	builder := r.builderFor(pkt)
+	builder.Push(pkt)
+	for sample := builder.Pop(); sample != nil; sample = builder.Pop() {
+		pts := r.mapper.mapTimestamp(sample.PacketTimestamp)
+		if len(sample.Data) == 0 {
+			continue
+		}
+		pcm, err := r.decoder.Decode(sample.Data)
+		if err != nil {
+			slog.Warn("rtc: audio frame not decoded", "err", err)
+			continue
+		}
+		r.track.push(&AudioFrame{
+			PCM:        pcm,
+			SampleRate: opus.SampleRate,
+			Channels:   audioFrameChannels,
+			PTS:        pts,
+		})
+	}
+}
+
+// builderFor returns the builder to give pkt to: the one in use, or a new one
+// when there is none or the client started its sequence numbers again.
+func (r *audioReader) builderFor(pkt *rtp.Packet) *samplebuilder.SampleBuilder {
+	// A packet far behind the newest one is the client starting its sequence
+	// numbers again: the builder would wait for them to catch up.
+	if r.builder != nil && r.hasNewest {
+		if behind := r.newest - pkt.SequenceNumber; behind >= maxMisorder && behind < 1<<15 {
+			r.builder = nil
+		}
+	}
+	if r.builder == nil {
+		r.builder = samplebuilder.New(r.track.capacity, &codecs.OpusPacket{}, opus.SampleRate)
+		r.hasNewest = false
+	}
+	if ahead := pkt.SequenceNumber - r.newest; !r.hasNewest || (ahead != 0 && ahead < 1<<15) {
+		r.newest, r.hasNewest = pkt.SequenceNumber, true
+	}
+	return r.builder
+}
+
+// timestampMapper turns the RTP timestamps of a stream into times counted
+// from its first frame, carrying on past the 32 bits an RTP timestamp wraps
+// at.
+type timestampMapper struct {
+	last, origin int64
+	started      bool
+}
+
+// mapTimestamp returns the time of a frame with the given RTP timestamp.
+func (m *timestampMapper) mapTimestamp(timestamp uint32) int64 {
+	ts := int64(timestamp)
+	if !m.started {
+		m.origin = ts
+		m.started = true
+	} else if ts < m.last {
+		// The RTP timestamp wrapped.
+		m.origin -= 1 << 32
+	}
+	m.last = ts
+	return ts - m.origin
 }
 
 // frameReader assembles one track's packets into frames and decodes them.
