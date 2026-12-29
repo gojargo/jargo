@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,9 +13,11 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/audio/opus"
 	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/videocodec"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
 	"github.com/pion/webrtc/v4"
@@ -253,7 +256,7 @@ func inputTrack(t *Track) mediaInputTrack {
 
 // client is the transport's view of the connection's media: the client's
 // microphone, camera and screen share tracks while it is connected, and the
-// bot's outgoing video track.
+// bot's outgoing audio and video tracks.
 type client struct {
 	conn   *Connection
 	params transport.Params
@@ -261,9 +264,12 @@ type client struct {
 	closing *atomic.Bool
 
 	// audioInChannels and inSampleRate are the shape of the audio the input
-	// reads, settled when the input is set up.
+	// reads, and outSampleRate the rate of the audio the output writes. They
+	// are settled when the transport is set up, which isSetup records.
 	audioInChannels int
 	inSampleRate    int
+	outSampleRate   int
+	isSetup         bool
 	// audioInResampler brings the client's audio to inSampleRate, from the
 	// rate audioInResamplerRate. Only the audio reader uses it.
 	audioInResampler     *resample.Resampler
@@ -273,19 +279,17 @@ type client struct {
 	audioInputTrack  mediaInputTrack
 	videoInputTrack  mediaInputTrack
 	screenVideoTrack mediaInputTrack
+	audioOutputTrack *rawAudioTrack
 	videoOutputTrack *rawVideoTrack
 	// clientConnected is set once the client first connects. A restart moves
 	// the media to a new peer connection, but it is still the same client.
 	clientConnected bool
-	// dropAudioOutput drops the bot's audio as the peer disconnects, when set.
-	dropAudioOutput func()
-
-	disconnectOnce sync.Once
+	disconnectOnce  sync.Once
 }
 
 // disconnect tells the client the bot has left and closes the connection,
-// once. The output calls it once its audio has drained, and both processors
-// again at cleanup, for a pipeline torn down without an end or cancel frame
+// once. The output calls it when the pipeline ends or is canceled, and both
+// processors again at cleanup, for a pipeline torn down without an end or cancel frame
 // reaching the output.
 //
 // Closing the connection waits off the loop.
@@ -466,12 +470,31 @@ func (c *client) canSend() bool {
 }
 
 // handleClientConnected picks up the client's tracks, and starts the bot's own
-// video when the transport sends video. It reports whether the client
+// audio and video when the transport sends them. It reports whether the client
 // connected for the first time.
 func (c *client) handleClientConnected() (first bool) {
+	// There is nothing to do here yet: the pipeline is still not ready.
+	c.mu.Lock()
+	isSetup := c.isSetup
+	c.mu.Unlock()
+	if !isSetup {
+		return false
+	}
+
 	audioInputTrack := inputTrack(c.conn.AudioInputTrack())
 	videoInputTrack := inputTrack(c.conn.VideoInputTrack())
 	screenVideoTrack := inputTrack(c.conn.ScreenVideoInputTrack())
+	var audioOutput *rawAudioTrack
+	if c.params.AudioOutEnabled {
+		track, err := newRawAudioTrack(c.outSampleRate, channels(c.params.AudioOutChannels),
+			c.params.AudioOutFillsSilence(), c.params.AudioOutBitrate)
+		if err != nil {
+			slog.Error("rtc: new audio output track", "err", err)
+		} else {
+			audioOutput = track
+			c.conn.ReplaceAudioTrack(track)
+		}
+	}
 	var output *rawVideoTrack
 	if c.params.VideoOutEnabled {
 		width, height := c.params.VideoOutSize()
@@ -485,6 +508,8 @@ func (c *client) handleClientConnected() (first bool) {
 	}
 	c.mu.Lock()
 	previous := c.videoOutputTrack
+	previousAudio := c.audioOutputTrack
+	c.audioOutputTrack = audioOutput
 	c.audioInputTrack = audioInputTrack
 	c.videoInputTrack = videoInputTrack
 	c.screenVideoTrack = screenVideoTrack
@@ -495,33 +520,67 @@ func (c *client) handleClientConnected() (first bool) {
 	if previous != nil {
 		previous.stopTrack()
 	}
+	if previousAudio != nil {
+		previousAudio.stopTrack()
+	}
 	return first
 }
 
-// handlePeerDisconnected forgets the client's tracks, stops the bot's video
-// and drops its audio.
+// handlePeerDisconnected forgets the client's tracks and stops the bot's audio
+// and video, which ends the writes waiting on audio that will not be sent.
 func (c *client) handlePeerDisconnected() {
 	c.mu.Lock()
 	output := c.videoOutputTrack
+	audioOutput := c.audioOutputTrack
+	c.audioOutputTrack = nil
 	c.audioInputTrack = nil
 	c.videoInputTrack = nil
 	c.screenVideoTrack = nil
 	c.videoOutputTrack = nil
-	dropAudio := c.dropAudioOutput
 	c.mu.Unlock()
+	if audioOutput != nil {
+		audioOutput.stopTrack()
+	}
 	if output != nil {
 		output.stopTrack()
 	}
-	if dropAudio != nil {
-		dropAudio()
-	}
 }
 
-// setupAudioInput settles the shape of the audio the input reads: its sample
-// rate and its channels.
-func (c *client) setupAudioInput(sampleRate, numChannels int) {
-	c.inSampleRate = sampleRate
-	c.audioInChannels = numChannels
+// setup settles the shape of the audio the transport reads and writes, from
+// its params and, for what they leave open, from the pipeline's setup. A rate
+// neither settles is the codec's own.
+func (c *client) setup(s processor.Setup) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.audioInChannels = channels(c.params.AudioInChannels)
+	c.inSampleRate = cmp.Or(c.params.AudioInSampleRate, s.AudioInSampleRate, opus.SampleRate)
+	c.outSampleRate = cmp.Or(c.params.AudioOutSampleRate, s.AudioOutSampleRate, opus.SampleRate)
+	c.isSetup = true
+}
+
+// writeAudioFrame queues audio on the outgoing audio track and waits, off the
+// loop, until the last of it was taken to be sent, which paces the pipeline to
+// real time. It reports whether the audio was taken: not while the client is
+// not connected, the bot is leaving, or the bot sends no audio.
+func (c *client) writeAudioFrame(ctx context.Context, frame frames.OutputAudioFrame) (bool, error) {
+	c.mu.Lock()
+	track := c.audioOutputTrack
+	c.mu.Unlock()
+	if !c.canSend() || track == nil {
+		return false, nil
+	}
+	written, err := track.addAudioBytes(frame.AudioData().Audio)
+	if err != nil {
+		return false, err
+	}
+	tasks.Await(func() {
+		select {
+		case <-written:
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+	})
+	return err == nil, err
 }
 
 // closeAudioInput frees what converting the client's audio holds. The audio

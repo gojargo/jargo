@@ -38,7 +38,6 @@ import (
 	"github.com/pion/rtcp"
 	"github.com/pion/sdp/v3"
 	"github.com/pion/webrtc/v4"
-	"github.com/pion/webrtc/v4/pkg/media"
 )
 
 // The positions of the client's transceivers, in the order the client offers
@@ -145,9 +144,9 @@ type VideoCodecConfig struct {
 	OpenH264LibPath string
 }
 
-// Connection wraps a Pion peer connection for one client session. It owns the
-// outgoing audio track and exposes the client's microphone, camera and screen
-// share as Tracks. It is safe for concurrent use.
+// Connection wraps a Pion peer connection for one client session. It exposes
+// the client's microphone, camera and screen share as Tracks, and sends the
+// tracks it is given in their place. It is safe for concurrent use.
 //
 // The peer connection behind it can be replaced: a renegotiation that asks for a
 // restart closes the current one and answers on a new one, which also takes a
@@ -296,8 +295,8 @@ func WithConnectionTimeout(d time.Duration) Option {
 	return func(c *Connection) { c.connectionTimeout = d }
 }
 
-// NewConnection creates a peer connection with an outgoing Opus audio track. It
-// uses no ICE servers unless WithICEServers names some: a connection across a
+// NewConnection creates a peer connection that can send Opus audio. It uses no
+// ICE servers unless WithICEServers names some: a connection across a
 // NAT needs a STUN server, and one through a firewall a TURN server.
 func NewConnection(opts ...Option) (*Connection, error) {
 	c := &Connection{
@@ -316,12 +315,11 @@ func NewConnection(opts ...Option) (*Connection, error) {
 	}
 	c.api = api
 
-	local, err := webrtc.NewTrackLocalStaticSample(
-		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
-		"audio", "jargo",
-	)
+	// The microphone's transceiver gets a sender with this track, which sends
+	// nothing: the transport replaces it with its own (see ReplaceAudioTrack).
+	local, err := newLocalAudioTrack()
 	if err != nil {
-		return nil, fmt.Errorf("new local audio track: %w", err)
+		return nil, err
 	}
 	c.localAudio = local
 
@@ -717,6 +715,11 @@ func (c *Connection) replaceTrack(index int, track webrtc.TrackLocal, what strin
 	if err := transceivers[index].Sender().ReplaceTrack(track); err != nil {
 		slog.Warn("rtc: cannot replace track", "track", what, "err", err)
 	}
+}
+
+// ReplaceAudioTrack sends track on the microphone's transceiver, the first.
+func (c *Connection) ReplaceAudioTrack(track webrtc.TrackLocal) {
+	c.replaceTrack(AudioTransceiverIndex, track, "audio")
 }
 
 // ReplaceVideoTrack sends track on the camera's transceiver, the second.
@@ -1213,12 +1216,6 @@ func (c *Connection) WaitConnected(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-// WriteAudio sends one Opus packet on the outgoing track. dur is the packet's
-// playback duration, used to advance RTP timestamps.
-func (c *Connection) WriteAudio(packet []byte, dur time.Duration) error {
-	return c.localAudio.WriteSample(media.Sample{Data: packet, Duration: dur})
 }
 
 // OnMessage registers a handler for application messages received on the data

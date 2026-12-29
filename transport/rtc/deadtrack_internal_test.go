@@ -158,7 +158,7 @@ func audioClient(t *testing.T) *client {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	c := NewTransport(conn, transport.DefaultParams()).client
-	c.setupAudioInput(16000, 1)
+	c.inSampleRate, c.audioInChannels = 16000, 1
 	t.Cleanup(c.closeAudioInput)
 	return c
 }

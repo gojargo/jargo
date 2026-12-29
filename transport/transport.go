@@ -62,7 +62,7 @@ type Params struct {
 	// AudioOutChannels is the number of output channels.
 	AudioOutChannels int
 	// AudioOutBitrate is the output bitrate in bits per second; 0 uses the
-	// codec default.
+	// transport's default.
 	AudioOutBitrate int
 	// AudioOutAutoSilence fills the outgoing stream with silence while nothing
 	// is queued for it, rather than letting it go quiet; nil enables it. A

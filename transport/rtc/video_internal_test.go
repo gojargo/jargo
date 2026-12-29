@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/transport"
 	"github.com/pion/rtp"
 	"github.com/pion/webrtc/v4"
@@ -100,7 +101,9 @@ func newVideoInput(t *testing.T, params transport.Params) *videoInput {
 	v.in.mu.Lock()
 	v.in.readCtx = ctx
 	v.in.mu.Unlock()
+	v.tr.client.setup(processor.Setup{})
 	t.Cleanup(func() {
+		v.tr.client.handlePeerDisconnected()
 		cancel()
 		v.in.mu.Lock()
 		v.in.readCtx = nil
@@ -807,6 +810,8 @@ func TestTheAudioIsReadOnlyWithAudioInputEnabled(t *testing.T) {
 func TestTheAudioTrackIsHeldOnlyWhileTheClientIsConnected(t *testing.T) {
 	conn := answeredConnection(t)
 	c := NewTransport(conn, videoParams()).client
+	c.setup(processor.Setup{})
+	t.Cleanup(c.handlePeerDisconnected)
 	if c.audioTrack() != nil {
 		t.Fatal("an audio track is held before the client connected")
 	}
