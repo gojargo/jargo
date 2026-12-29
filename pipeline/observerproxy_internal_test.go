@@ -57,26 +57,56 @@ func TestAFrameIsForgottenOnceThePipelineLetsGoOfIt(t *testing.T) {
 
 func TestAFrameCanOutliveItsObserverProxy(t *testing.T) {
 	f := frames.NewTextFrame("kept")
-	proxy := func() weak.Pointer[observerProxy] {
+	var proxy weak.Pointer[observerProxy]
+	synctest.Test(t, func(t *testing.T) {
 		o := &countingObserver{pushes: make(chan struct{}, 1)}
 		p := newObserverProxy([]processor.Observer{o})
 		p.start(nil)
+		t.Cleanup(p.stop)
+
 		p.OnPushFrame(processor.FramePushed{Frame: f, Direction: processor.Downstream})
 		<-o.pushes
-		p.stop()
-		return weak.Make(p)
-	}()
+		proxy = weak.Make(p)
+	})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	// The cleanup holds the proxy until the bubble exits.
+	requireCollected(t, proxy)
+	runtime.KeepAlive(f)
+}
+
+type lastFrameObserver struct{ last frames.Frame }
+
+func (o *lastFrameObserver) OnPushFrame(d processor.FramePushed) { o.last = d.Frame }
+
+func TestAFrameKeptByItsObserverCanBeCollected(t *testing.T) {
+	var frame weak.Pointer[frames.TextFrame]
+	synctest.Test(t, func(t *testing.T) {
+		o := &lastFrameObserver{}
+		p := newObserverProxy([]processor.Observer{o})
+		p.start(nil)
+		t.Cleanup(p.stop)
+
+		f := frames.NewTextFrame("last")
+		p.OnPushFrame(processor.FramePushed{Frame: f, Direction: processor.Downstream})
+		synctest.Wait()
+		if o.last != f {
+			t.Fatal("the observer did not keep the frame")
+		}
+		frame = weak.Make(f)
+	})
+
+	requireCollected(t, frame)
+}
+
+func requireCollected[T any](t *testing.T, ref weak.Pointer[T]) {
+	t.Helper()
+	for range 10 {
 		runtime.GC()
-		if proxy.Value() == nil {
-			runtime.KeepAlive(f)
+		if ref.Value() == nil {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("a live frame kept its stopped observer proxy reachable")
+	t.Fatalf("%T is still reachable after the proxy stopped", ref.Value())
 }
 
 // firstPushObserver reports whether each push it is told about is the frame's
