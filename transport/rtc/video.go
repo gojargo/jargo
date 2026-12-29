@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/gojargo/jargo/audio"
+	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/videocodec"
 	"github.com/gojargo/jargo/tasks"
@@ -53,6 +55,12 @@ const (
 const (
 	videoRecvTimeout = 2 * time.Second
 	videoRetryPause  = 10 * time.Millisecond
+	// audioRecvTimeout is how long the audio reader waits for audio before it
+	// warns that none is arriving.
+	audioRecvTimeout = 2 * time.Second
+	// readerIdleSleep is how long the audio reader waits before trying again
+	// when it has no track, or read no audio.
+	readerIdleSleep = 10 * time.Millisecond
 )
 
 // errUnsupportedFormat reports a picture in a pixel format with no conversion
@@ -228,42 +236,47 @@ func (r *rawVideoTrack) send(encoder *videocodec.VP8Encoder, frame *frames.Outpu
 	return r.WriteSample(media.Sample{Data: data, Duration: videoPTime})
 }
 
-// videoInputTrack is a client's video track as the transport reads it: a
+// mediaInputTrack is one of the client's tracks as the transport reads it: a
 // *Track.
-type videoInputTrack interface {
-	Recv(ctx context.Context) (*VideoFrame, error)
+type mediaInputTrack interface {
+	Recv(ctx context.Context) (Frame, error)
 	IsEnabled() bool
 }
 
-// inputTrack is t as a videoInputTrack, nil when t is.
-func inputTrack(t *Track) videoInputTrack {
+// inputTrack is t as a mediaInputTrack, nil when t is.
+func inputTrack(t *Track) mediaInputTrack {
 	if t == nil {
 		return nil
 	}
 	return t
 }
 
-// client is the transport's view of the connection's video: the client's
-// camera and screen share tracks while it is connected, and the bot's outgoing
-// video track.
+// client is the transport's view of the connection's media: the client's
+// microphone, camera and screen share tracks while it is connected, and the
+// bot's outgoing video track.
 type client struct {
 	conn   *Connection
 	params transport.Params
 	// closing is the transport's flag that the bot is disconnecting.
 	closing *atomic.Bool
 
+	// audioInChannels and inSampleRate are the shape of the audio the input
+	// reads, settled when the input is set up.
+	audioInChannels int
+	inSampleRate    int
+	// audioInResampler brings the client's audio to inSampleRate, from the
+	// rate audioInResamplerRate. Only the audio reader uses it.
+	audioInResampler     *resample.Resampler
+	audioInResamplerRate int
+
 	mu               sync.Mutex
-	videoInputTrack  videoInputTrack
-	screenVideoTrack videoInputTrack
+	audioInputTrack  mediaInputTrack
+	videoInputTrack  mediaInputTrack
+	screenVideoTrack mediaInputTrack
 	videoOutputTrack *rawVideoTrack
 	// clientConnected is set once the client first connects. A restart moves
 	// the media to a new peer connection, but it is still the same client.
 	clientConnected bool
-	// audioInput is set while the client's audio is to be read: from the
-	// client connecting until the peer disconnects. audioInputReady is closed
-	// while it is set.
-	audioInput      bool
-	audioInputReady chan struct{}
 	// dropAudioOutput drops the bot's audio as the peer disconnects, when set.
 	dropAudioOutput func()
 
@@ -304,7 +317,7 @@ func (c *client) connect() {
 }
 
 // track is the input track of a video source.
-func (c *client) track(videoSource string) videoInputTrack {
+func (c *client) track(videoSource string) mediaInputTrack {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if videoSource == camVideoSource {
@@ -314,7 +327,7 @@ func (c *client) track(videoSource string) videoInputTrack {
 }
 
 // clearTrack forgets the input track of a video source, if it is still track.
-func (c *client) clearTrack(videoSource string, track videoInputTrack) {
+func (c *client) clearTrack(videoSource string, track mediaInputTrack) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if videoSource == camVideoSource && c.videoInputTrack == track {
@@ -408,13 +421,14 @@ func (c *client) readVideoFrames(ctx context.Context, videoSource string) iter.S
 // videoRecvTimeout. It returns no picture when none came in that time, or the
 // track ended, which forgets the track. It returns an error only once ctx is
 // done.
-func (c *client) recvVideoFrame(ctx context.Context, videoSource string, track videoInputTrack) (*VideoFrame, error) {
+func (c *client) recvVideoFrame(ctx context.Context, videoSource string, track mediaInputTrack) (*VideoFrame, error) {
 	recvCtx, cancel := context.WithTimeout(ctx, videoRecvTimeout)
 	defer cancel()
 	frame, err := track.Recv(recvCtx)
 	switch {
 	case err == nil:
-		return frame, nil
+		picture, _ := frame.(*VideoFrame)
+		return picture, nil
 	case ctx.Err() != nil:
 		return nil, ctx.Err()
 	case errors.Is(err, ErrTrackEnded):
@@ -451,10 +465,11 @@ func (c *client) canSend() bool {
 	return c.conn.IsConnected() && !c.closing.Load()
 }
 
-// handleClientConnected picks up the client's video tracks, and starts the
-// bot's own video when the transport sends video. It reports whether the
-// client connected for the first time.
+// handleClientConnected picks up the client's tracks, and starts the bot's own
+// video when the transport sends video. It reports whether the client
+// connected for the first time.
 func (c *client) handleClientConnected() (first bool) {
+	audioInputTrack := inputTrack(c.conn.AudioInputTrack())
 	videoInputTrack := inputTrack(c.conn.VideoInputTrack())
 	screenVideoTrack := inputTrack(c.conn.ScreenVideoInputTrack())
 	var output *rawVideoTrack
@@ -470,15 +485,12 @@ func (c *client) handleClientConnected() (first bool) {
 	}
 	c.mu.Lock()
 	previous := c.videoOutputTrack
+	c.audioInputTrack = audioInputTrack
 	c.videoInputTrack = videoInputTrack
 	c.screenVideoTrack = screenVideoTrack
 	c.videoOutputTrack = output
 	first = !c.clientConnected
 	c.clientConnected = true
-	if !c.audioInput {
-		c.audioInput = true
-		close(c.audioInputReadyLocked())
-	}
 	c.mu.Unlock()
 	if previous != nil {
 		previous.stopTrack()
@@ -491,13 +503,10 @@ func (c *client) handleClientConnected() (first bool) {
 func (c *client) handlePeerDisconnected() {
 	c.mu.Lock()
 	output := c.videoOutputTrack
+	c.audioInputTrack = nil
 	c.videoInputTrack = nil
 	c.screenVideoTrack = nil
 	c.videoOutputTrack = nil
-	if c.audioInput {
-		c.audioInput = false
-		c.audioInputReady = nil
-	}
 	dropAudio := c.dropAudioOutput
 	c.mu.Unlock()
 	if output != nil {
@@ -508,27 +517,157 @@ func (c *client) handlePeerDisconnected() {
 	}
 }
 
-// audioInputReadyLocked is the channel closed while the audio is to be read.
-// c.mu must be held.
-func (c *client) audioInputReadyLocked() chan struct{} {
-	if c.audioInputReady == nil {
-		c.audioInputReady = make(chan struct{})
-	}
-	return c.audioInputReady
+// setupAudioInput settles the shape of the audio the input reads: its sample
+// rate and its channels.
+func (c *client) setupAudioInput(sampleRate, numChannels int) {
+	c.inSampleRate = sampleRate
+	c.audioInChannels = numChannels
 }
 
-// waitAudioInput waits until the client's audio is to be read, or ctx is
-// done.
-func (c *client) waitAudioInput(ctx context.Context) error {
-	c.mu.Lock()
-	ready := c.audioInputReadyLocked()
-	c.mu.Unlock()
-	select {
-	case <-ready:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+// closeAudioInput frees what converting the client's audio holds. The audio
+// reader has to have stopped.
+func (c *client) closeAudioInput() {
+	if c.audioInResampler != nil {
+		c.audioInResampler.Close()
+		c.audioInResampler = nil
 	}
+}
+
+// audioTrack is the client's audio track, nil while the client is not
+// connected.
+func (c *client) audioTrack() mediaInputTrack {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.audioInputTrack
+}
+
+// clearAudioTrack forgets the client's audio track, if it is still track.
+func (c *client) clearAudioTrack(track mediaInputTrack) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.audioInputTrack == track {
+		c.audioInputTrack = nil
+	}
+}
+
+// readAudioFrames yields the client's audio as InputAudioRawFrames, at the
+// sample rate and with the channels the input reads, until ctx is done.
+//
+// It waits while there is no audio track. A track that ended is forgotten, so
+// the loop waits for the track a reconnection brings rather than reading the
+// dead one again. Receiving the audio and converting it are done off the loop
+// when the caller is a task; yielding it is done holding the loop.
+//
+// It stops when the audio cannot be converted.
+func (c *client) readAudioFrames(ctx context.Context) iter.Seq[*frames.InputAudioRawFrame] {
+	return func(yield func(*frames.InputAudioRawFrame) bool) {
+		for ctx.Err() == nil {
+			audioFrame, err := c.readAudioFrame(ctx)
+			if err != nil {
+				return
+			}
+			if audioFrame != nil && !yield(audioFrame) {
+				return
+			}
+		}
+	}
+}
+
+// readAudioFrame reads the next audio of the client's track. It returns no
+// frame, after a short wait, when there is no track or no audio was read, and
+// an error once reading is over: ctx is done, or the audio cannot be converted.
+func (c *client) readAudioFrame(ctx context.Context) (*frames.InputAudioRawFrame, error) {
+	track := c.audioTrack()
+	if track == nil {
+		return nil, tasks.Sleep(ctx, readerIdleSleep)
+	}
+
+	var (
+		frame      *AudioFrame
+		pcm        []byte
+		recvErr    error
+		convertErr error
+	)
+	tasks.Await(func() {
+		frame, recvErr = c.recvAudioFrame(ctx, track)
+		if recvErr == nil && frame != nil {
+			pcm, convertErr = c.convertAudio(frame)
+		}
+	})
+	if recvErr != nil {
+		return nil, recvErr
+	}
+	if convertErr != nil {
+		slog.Error("rtc: error receiving audio", "err", convertErr)
+		return nil, convertErr
+	}
+	if frame == nil {
+		// No audio was read: wait a little before trying again.
+		return nil, tasks.Sleep(ctx, readerIdleSleep)
+	}
+	if len(pcm) == 0 {
+		return nil, nil //nolint:nilnil // the resampler held the audio back, and the loop goes on
+	}
+	audioFrame := frames.NewInputAudioRawFrame(pcm, c.inSampleRate, c.audioInChannels)
+	audioFrame.SetPTS(frame.PTS)
+	return audioFrame, nil
+}
+
+// recvAudioFrame waits for the next audio of the track, for at most
+// audioRecvTimeout. It returns no audio when none came in that time, or the
+// track ended, which forgets the track. It returns an error only once ctx is
+// done.
+func (c *client) recvAudioFrame(ctx context.Context, track mediaInputTrack) (*AudioFrame, error) {
+	recvCtx, cancel := context.WithTimeout(ctx, audioRecvTimeout)
+	defer cancel()
+	frame, err := track.Recv(recvCtx)
+	switch {
+	case err == nil:
+		audioFrame, _ := frame.(*AudioFrame)
+		return audioFrame, nil
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case errors.Is(err, ErrTrackEnded):
+		// Every further Recv would fail the same way: the loop waits for the
+		// track a reconnection brings instead.
+		slog.Warn("rtc: media stream error while reading the audio, clearing track")
+		c.clearAudioTrack(track)
+	case errors.Is(err, context.DeadlineExceeded):
+		if c.conn.IsConnected() && c.audioTrack() != nil && track.IsEnabled() {
+			slog.Warn("rtc: timeout, no audio frame received within the specified time")
+		}
+	default:
+		slog.Warn("rtc: error reading the audio", "err", err)
+	}
+	return nil, nil //nolint:nilnil // no audio this time, and the loop goes on
+}
+
+// convertAudio brings the client's audio to the sample rate and the channels
+// the input reads. Audio that already has them is passed on as it is.
+func (c *client) convertAudio(frame *AudioFrame) ([]byte, error) {
+	pcm := frame.PCM
+	if frame.Channels != c.audioInChannels {
+		pcm = audio.MixChannels(pcm, frame.Channels)
+		if c.audioInChannels > 1 {
+			pcm = audio.RepeatChannels(pcm, c.audioInChannels)
+		}
+	}
+	if frame.SampleRate == c.inSampleRate {
+		return pcm, nil
+	}
+	if c.audioInResampler == nil || c.audioInResamplerRate != frame.SampleRate {
+		c.closeAudioInput()
+		// The audio is one continuous stream, so the resampler keeps its
+		// filter history for as long as the session lasts.
+		r, err := resample.NewWithConfig(frame.SampleRate, c.inSampleRate, c.audioInChannels,
+			resample.Config{ClearAfter: resample.NeverClear})
+		if err != nil {
+			return nil, err
+		}
+		c.audioInResampler = r
+		c.audioInResamplerRate = frame.SampleRate
+	}
+	return c.audioInResampler.Process(pcm)
 }
 
 // configuredVideoSources is the video sources Params.VideoInSources lists, in

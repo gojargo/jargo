@@ -238,12 +238,16 @@ func TestScreenShareFramesReachTheScreenTrack(t *testing.T) {
 		t.Fatal("no screen track")
 	}
 	for {
-		frame, err := track.Recv(ctx)
+		received, err := track.Recv(ctx)
 		if err != nil {
 			t.Fatalf("no screen picture: %v", err)
 		}
-		if frame == nil {
+		if received == nil {
 			continue
+		}
+		frame, ok := received.(*rtc.VideoFrame)
+		if !ok {
+			t.Fatalf("the screen track handed out %T", received)
 		}
 		if frame.Width != videoWidth || frame.Height != videoHeight || frame.Format != rtc.FormatYUV420P {
 			t.Fatalf("picture %dx%d %s", frame.Width, frame.Height, frame.Format)
@@ -427,12 +431,16 @@ func TestH264CameraFramesAreDecoded(t *testing.T) {
 	}
 	track := server.VideoInputTrack()
 	for {
-		frame, err := track.Recv(ctx)
+		received, err := track.Recv(ctx)
 		if err != nil {
 			t.Fatalf("no camera picture: %v", err)
 		}
-		if frame == nil {
+		if received == nil {
 			continue
+		}
+		frame, ok := received.(*rtc.VideoFrame)
+		if !ok {
+			t.Fatalf("the camera track handed out %T", received)
 		}
 		rgb := videocodec.I420ToRGB(&videocodec.I420Frame{
 			Width: frame.Width, Height: frame.Height, Y: frame.Planes[0], U: frame.Planes[1], V: frame.Planes[2],

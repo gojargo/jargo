@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** the WebRTC transport reads the client's microphone through `rtc.Connection.AudioInputTrack`, a `Track` like the camera's. `rtc.Connection.RemoteAudioTrack` and `AudioInputEnabled` are removed: use the track's `Recv` for decoded audio and its `IsEnabled` for whether the microphone is on.
+- The WebRTC transport puts the client's audio packets back in order before decoding them, and times each audio frame from the first packet of the track instead of with the raw RTP timestamp. The audio reaches the pipeline 20 ms later, and a lost packet holds it back for 60 ms.
+- **Breaking:** `rtc.Track.Recv` returns an `rtc.Frame`, which is an `*rtc.AudioFrame` from an audio track and an `*rtc.VideoFrame` from a video one. Assert the type the track hands out.
 - A WebSocket service makes 5 attempts to reconnect instead of 3, and waits half a second after the first failed one instead of 4 seconds. The wait doubles after each later attempt, up to half of it more is added at random so that sessions dropped together do not reconnect together, and the last failure is reported at once instead of after another wait. `ReconnectBackoffMinWait` and `ReconnectBackoffMaxWait` still set the bounds.
 - A WebSocket service gives up after 6 failed handshakes in a row instead of 4.
 

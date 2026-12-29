@@ -3,31 +3,23 @@ package rtc
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/gojargo/jargo/audio/opus"
-	"github.com/gojargo/jargo/audio/resample"
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/tasks"
 	"github.com/gojargo/jargo/transport"
-	"github.com/pion/webrtc/v4"
 )
 
-// readDeadline bounds a blocking RTP read so the audio task can notice
-// cancellation between packets.
+// readDeadline bounds a blocking RTP read so a track's reader can notice it was
+// stopped between packets.
 const readDeadline = 500 * time.Millisecond
-
-// noAudioTimeout is how long the client's audio may be silent before the
-// input warns that none is arriving.
-const noAudioTimeout = 2 * time.Second
 
 // Transport is a WebRTC transport backed by a Pion connection. It provides the
 // input and output processors for a pipeline.
@@ -222,9 +214,9 @@ func (t *Transport) CaptureParticipantAudio(_ context.Context, audioSource strin
 	return nil
 }
 
-// inputTransport reads Opus RTP from the connection, decodes it to PCM, and
-// pushes InputAudioRawFrames into the pipeline at the input sample rate. It
-// also reads the client's video sources, as UserImageRawFrames.
+// inputTransport reads the client's audio from the connection and pushes it
+// into the pipeline as InputAudioRawFrames at the input sample rate. It also
+// reads the client's video sources, as UserImageRawFrames.
 type inputTransport struct {
 	*transport.BaseInput
 	conn   *Connection
@@ -235,21 +227,11 @@ type inputTransport struct {
 	receiveVideo map[string]*tasks.Task
 	// pushVideoFrame pushes a picture downstream: PushVideoFrame.
 	pushVideoFrame func(context.Context, frames.InputImageFrame)
-	dec            *opus.Decoder
-	// resampler converts the 48 kHz the codec decodes to into the rate the
-	// transport reads at. It passes audio through when the two match.
-	resampler *resample.Resampler
 
 	// receiveAudioTask reads the client's audio.
 	receiveAudioTask *tasks.Task
-	// setupRate is the rate the input reads at as the pipeline set it up,
-	// before its StartFrame settles it.
-	setupRate int
-	// lastAudio is when the audio reader last received audio, or started
-	// waiting for it. Only the reader uses it.
-	lastAudio  time.Time
-	mu         sync.Mutex // guards readCancel, readCtx and receiveVideo
-	readCancel context.CancelFunc
+	mu               sync.Mutex // guards readCancel, readCtx and receiveVideo
+	readCancel       context.CancelFunc
 	// readCtx is the context the input reads under, nil while it is not.
 	readCtx context.Context //nolint:containedctx // the reading's lifetime, for the connection's callbacks
 }
@@ -414,31 +396,22 @@ func channels(n int) int {
 	return n
 }
 
-// Setup builds the audio decoding, then connects to the client: a peer that is
-// already connected is reported now, and the messages it sent so far are
-// released.
+// Setup settles the shape of the audio the input reads, then connects to the
+// client: a peer that is already connected is reported now, and the messages
+// it sent so far are released.
 func (in *inputTransport) Setup(ctx context.Context, s processor.Setup) error {
 	if err := in.BaseInput.Setup(ctx, s); err != nil {
 		return err
 	}
-	in.setupRate = in.Params().AudioInSampleRate
-	if in.setupRate == 0 {
-		in.setupRate = s.AudioInSampleRate
+	sampleRate := in.Params().AudioInSampleRate
+	if sampleRate == 0 {
+		sampleRate = s.AudioInSampleRate
 	}
-	ch := channels(in.Params().AudioInChannels)
-	dec, err := opus.NewDecoder(ch)
-	if err != nil {
-		return err
+	if sampleRate == 0 {
+		// A pipeline that settled no rate reads at the codec's own.
+		sampleRate = opus.SampleRate
 	}
-	// The decoded audio is one continuous stream, so the resampler keeps its
-	// filter history for as long as the session lasts.
-	r, err := resample.NewWithConfig(opus.SampleRate, in.sampleRate(), ch,
-		resample.Config{ClearAfter: resample.NeverClear})
-	if err != nil {
-		return err
-	}
-	in.dec = dec
-	in.resampler = r
+	in.client.setupAudioInput(sampleRate, channels(in.Params().AudioInChannels))
 
 	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	in.mu.Lock()
@@ -490,8 +463,8 @@ func (in *inputTransport) Cleanup(ctx context.Context) error {
 // teardown stops the reading tasks and waits for them. It can be called more
 // than once.
 //
-// The audio task is waited for without a bound: its read gives up within
-// readDeadline, and the resampler it uses is closed right after.
+// The audio task is waited for without a bound: its read gives up as soon as
+// it is canceled, and the resampler it uses is closed right after.
 func (in *inputTransport) teardown(ctx context.Context) error {
 	in.mu.Lock()
 	cancel := in.readCancel
@@ -505,129 +478,15 @@ func (in *inputTransport) teardown(ctx context.Context) error {
 		in.receiveAudioTask = nil
 	}
 	in.stopReceiveVideo(context.WithoutCancel(ctx))
-	if in.resampler != nil {
-		in.resampler.Close()
-		in.resampler = nil
-	}
+	in.client.closeAudioInput()
 	return nil
 }
 
-// sampleRate is the rate the transport reads at, falling back to the codec's
-// own rate when none was settled.
-func (in *inputTransport) sampleRate() int {
-	if r := in.SampleRate(); r > 0 {
-		return r
-	}
-	if in.setupRate > 0 {
-		return in.setupRate
-	}
-	return opus.SampleRate
-}
-
-// receiveAudio reads the client's audio and queues it for the pipeline, until
-// ctx is done or the connection closes. The reading and the decoding are done
-// off the loop; only the queueing is done holding it.
+// receiveAudio pushes the client's audio into the pipeline, until ctx is done.
 func (in *inputTransport) receiveAudio(ctx context.Context) {
-	ch := channels(in.Params().AudioInChannels)
-	rate := in.sampleRate()
-
-	var track *webrtc.TrackRemote
-	for ctx.Err() == nil {
-		// The audio is read only while the client is connected: its track is
-		// picked up as the client connects and forgotten as the peer
-		// disconnects.
-		var (
-			pcm     []byte
-			pts     uint32
-			gone    bool
-			readErr error
-		)
-		tasks.Await(func() {
-			if in.client.waitAudioInput(ctx) != nil {
-				gone = true
-				return
-			}
-			if track == nil {
-				var err error
-				if track, err = in.conn.RemoteAudioTrack(ctx); err != nil {
-					gone = true
-					return
-				}
-				in.lastAudio = time.Now()
-			}
-			pcm, pts, track, gone, readErr = in.readAudio(ctx, track)
-		})
-		if readErr != nil {
-			slog.Error("rtc: error receiving audio", "processor", in.Name(), "err", readErr)
-			return
-		}
-		if gone {
-			return
-		}
-		if len(pcm) == 0 {
-			continue
-		}
-		f := frames.NewInputAudioRawFrame(pcm, rate, ch)
-		f.SetPTS(int64(pts))
-		in.PushAudioFrame(ctx, f)
+	for audioFrame := range in.client.readAudioFrames(ctx) {
+		in.PushAudioFrame(ctx, audioFrame)
 	}
-}
-
-// readAudio reads the next packet of the audio track and decodes it to PCM at
-// the rate the transport reads at. It returns no audio when there was none to
-// decode this time, the track to read from next, and whether reading is over.
-// It fails when the decoded audio cannot be resampled, which ends the reading.
-func (in *inputTransport) readAudio(
-	ctx context.Context, track *webrtc.TrackRemote,
-) ([]byte, uint32, *webrtc.TrackRemote, bool, error) {
-	_ = track.SetReadDeadline(time.Now().Add(readDeadline))
-	pkt, _, err := track.ReadRTP()
-	if err != nil {
-		// A deadline lets us re-check ctx.
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			in.warnNoAudio()
-			return nil, 0, track, false, nil
-		}
-		// Any other error means the track is gone. Reading it again would
-		// fail the same way, so park until a restart brings a fresh one;
-		// that is how the session survives the client restarting its peer
-		// connection.
-		slog.Warn("rtc: audio track stopped, waiting for a new one", "err", err)
-		in.conn.trackEnded(track)
-		track, err = in.conn.nextRemoteAudioTrack(ctx, track)
-		if err != nil {
-			return nil, 0, nil, true, nil //nolint:nilerr // no new track means the reading is over
-		}
-		in.lastAudio = time.Now()
-		return nil, 0, track, false, nil
-	}
-	in.lastAudio = time.Now()
-	if len(pkt.Payload) == 0 {
-		return nil, 0, track, false, nil
-	}
-	decoded, err := in.dec.Decode(pkt.Payload)
-	if err != nil {
-		return nil, 0, track, false, nil //nolint:nilerr // a packet that does not decode is skipped
-	}
-	// The codec always decodes at 48 kHz; the pipeline gets the rate it asked
-	// for. The frame keeps the packet's timestamp.
-	pcm, err := in.resampler.Process(decoded)
-	if err != nil {
-		return nil, 0, track, false, err
-	}
-	return pcm, pkt.Timestamp, track, false, nil
-}
-
-// warnNoAudio warns, every noAudioTimeout without audio, that none is arriving
-// while the client is connected with its microphone on.
-func (in *inputTransport) warnNoAudio() {
-	if time.Since(in.lastAudio) < noAudioTimeout {
-		return
-	}
-	if in.conn.IsConnected() && in.conn.AudioInputEnabled() {
-		slog.Warn("rtc: timeout, no audio frame received within the specified time")
-	}
-	in.lastAudio = time.Now()
 }
 
 // queuedFrames is how far the writer may run ahead of the sender. It has to be
