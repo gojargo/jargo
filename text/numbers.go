@@ -1,299 +1,200 @@
 package text
 
 import (
-	"errors"
-	"math"
+	"context"
 	"math/big"
-	"strconv"
 	"strings"
+
+	"github.com/gojargo/jargo/frames"
 )
 
-// English cardinal-number spelling, matching the num2words "en" output:
-// hyphenated tens ("forty-two"), an "and" before a sub-hundred remainder ("one
-// hundred and one", "one thousand and five"), and magnitude groups joined by
-// ", " ("one million, two hundred and thirty-four thousand, five hundred and
-// sixty-seven"). The scale words run up to centillion (10^303), so a number
-// from 10^306 up cannot be spelled.
-//
-// A float is spelled the way num2words spells a Python float. A whole one is
-// split with float arithmetic, so a value past 2^53 reads its rounding ("1e23"
-// is not "one hundred sextillion"). Any other one reads its whole part, then
-// "point" and the digits of its shortest decimal form one at a time.
+// Expanding numeric expressions into spoken form.
 
-// ErrNumberTooLarge reports a number a transform cannot spell: its magnitude
-// is 10^306 or more, or it is infinite.
-var ErrNumberTooLarge = errors.New("text: number too large to spell")
-
-//nolint:gochecknoglobals // immutable spelling tables
+//nolint:gochecknoglobals // compiled once, immutable
 var (
-	onesWords = []string{
-		"zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
-		"nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
-		"sixteen", "seventeen", "eighteen", "nineteen",
-	}
-	tensWords = []string{
-		"", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
-		"eighty", "ninety",
-	}
+	negativeNumberRE = minusBefore(`\d`)
 
-	// scales are the values a number is split by, largest first, with their
-	// words: each power of a thousand from centillion down to a thousand, then
-	// a hundred, the tens from ninety and the numbers from twenty down to zero.
-	scales = buildScales()
-
-	// maxSpelled is the first magnitude that cannot be spelled, a thousand
-	// times the largest scale.
-	maxSpelled = new(big.Int).Mul(big.NewInt(1000), scales[0].value)
+	// numericDateRE is a full numeric date ("15/07/2026", "2026-07-15"),
+	// whichever separators the language writes dates with. Its numbers aren't
+	// read one by one.
+	numericDateRE = rx(rxB + `(?:\d{1,2}([/.-])\d{1,2}\1\d{4}|\d{4}-\d{2}-\d{2})` + rxB)
 )
 
-// scale is a value a number is split by and its word.
-type scale struct {
-	value *big.Int
-	// float is value rounded to a float64, as Python converts an int.
-	float float64
-	word  string
+// hasLeadingZero reports whether a whole number is written with a leading
+// zero ("004512"), as codes are.
+func hasLeadingZero(whole string) bool {
+	return len([]rune(whole)) > 1 && strings.HasPrefix(whole, "0")
 }
 
-func buildScales() []scale {
-	var out []scale
-	add := func(v *big.Int, word string) {
-		f, _ := strconv.ParseFloat(v.String(), 64)
-		out = append(out, scale{v, f, word})
-	}
-	for k := 100; k >= 1; k-- {
-		add(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(3*k+3)), nil), illionPrefix(k)+"illion")
-	}
-	add(big.NewInt(1000), "thousand")
-	add(big.NewInt(100), "hundred")
-	for t := 9; t >= 3; t-- {
-		add(big.NewInt(int64(10*t)), tensWords[t])
-	}
-	add(big.NewInt(20), "twenty")
-	for n := 19; n >= 0; n-- {
-		add(big.NewInt(int64(n)), onesWords[n])
-	}
-	return out
+type numberPatterns struct {
+	number, numberRange, missingZero, ordinalMark *rxPattern
 }
 
-// illionPrefix is the Latin prefix of the k-th "-illion", 10^(3k+3) on the
-// short scale: "m" for million, "b" for billion, up to "cent" for
-// centillion.
-func illionPrefix(k int) string {
-	small := []string{"", "m", "b", "tr", "quadr", "quint", "sext", "sept", "oct", "non"}
-	units := []string{"", "un", "duo", "tre", "quattuor", "quin", "sex", "sept", "octo", "novem"}
-	tens := []string{
-		"", "dec", "vigint", "trigint", "quadragint", "quinquagint", "sexagint", "septuagint", "octogint",
-		"nonagint",
-	}
-	switch {
-	case k < len(small):
-		return small[k]
-	case k < 10*len(tens):
-		return units[k%10] + tens[k/10]
-	default:
-		return "cent" //nolint:goconst // a word of the table, not a repeated literal
-	}
-}
-
-// spellInt spells n, at any size below 10^306, and returns ErrNumberTooLarge
-// beyond.
-func spellInt(n *big.Int) (string, error) {
-	prefix := ""
-	if n.Sign() < 0 {
-		n, prefix = new(big.Int).Neg(n), "minus "
-	}
-	if n.Cmp(maxSpelled) >= 0 {
-		return "", ErrNumberTooLarge
-	}
-	return prefix + spellValue(value{i: n}).text, nil
-}
-
-// cardinal spells n, which is always small enough to spell.
-func cardinal(n int64) string {
-	s, _ := spellInt(big.NewInt(n))
-	return s
-}
-
-// spellFloat spells f as num2words spells a Python float. A magnitude of
-// 10^306 or more and an infinity return ErrNumberTooLarge, and so does a value
-// so small that the power of ten its digits are read with overflows a float.
-func spellFloat(f float64) (string, error) {
-	if math.IsInf(f, 0) || math.IsNaN(f) {
-		return "", ErrNumberTooLarge
-	}
-	if f == math.Trunc(f) {
-		prefix := ""
-		if f < 0 {
-			f, prefix = -f, "minus "
+// numberPatternsOf builds the patterns for numbers written the way the
+// language writes them.
+func numberPatternsOf(b *SpokenLanguageBase) *numberPatterns {
+	return cachedAs(b, "numbers", func() *numberPatterns {
+		d := rxEscape(b.Decimal)
+		grouped := b.groupedDigits()
+		// A dotted sequence such as a version ("1.2.3") or an IP address is
+		// not a decimal, and neither is a number written with the other
+		// convention's separators ("3.5" in Spain). A clock time ("9:05") or
+		// ratio ("3:1") is not two numbers. No part of any of them matches.
+		joined := rxEscape(numberSeparators(b)) + ":"
+		// A number grouped with spaces ("10 000") is left whole rather than
+		// read as two.
+		number := `(?<!\d[` + joined + `])` + rxNotAfterSpaceGroup + rxB + `(` + grouped + `)(?:` + d +
+			`(\d+))?` + rxB + `(?![` + joined + `]\d)` + rxNotBeforeSpaceGroup
+		var marks []string
+		for mark := range b.OrdinalMarks {
+			if !strings.HasSuffix(mark, ".") {
+				marks = append(marks, mark)
+			}
 		}
-		if floatCmpInt(f, maxSpelled) >= 0 {
-			return "", ErrNumberTooLarge
+		return &numberPatterns{
+			// An integer or a decimal, with the language's grouping
+			// ("1,000,000", and in English also lakh and crore grouping,
+			// "1,00,000").
+			number: rx(number),
+			// Two numbers joined by a dash ("2-3 gün"), unspaced or spaced on
+			// both sides. Neither may be glued to a word or another dash
+			// ("Q3-5", "1-2-3").
+			numberRange: rx(`(?<![` + rxW + `.,\-–])(` + grouped + `)(?:[-–]|` + rxSpace + `[-–]` + rxSpace +
+				`)(?=(` + grouped + `)(?![` + rxW + `%\-–]|[` + joined + `]\d))`),
+			missingZero: missingZero(rxB+`(?![`+joined+`]\d)`, b.Decimal),
+			// A number before an ordinal mark that doesn't end in a period
+			// and ends the word ("3.º", not "2.ºB") is left whole for
+			// ExpandOrdinals; the mark's period can't end a sentence.
+			ordinalMark: rx(`(?:` + alternation(marks) + `)(?!` + rxWord + `)`),
 		}
-		return prefix + spellValue(value{f: f, isFloat: true}).text, nil
-	}
-	whole := math.Trunc(f)
-	precision := fractionDigits(f)
-	if precision > 308 {
-		// 10^precision does not fit in a float.
-		return "", ErrNumberTooLarge
-	}
-	power, _ := strconv.ParseFloat("1e"+strconv.Itoa(precision), 64)
-	post := math.Abs(f-whole) * power
-	if rounded := math.RoundToEven(post); math.Abs(rounded-post) < 0.01 {
-		post = rounded
-	} else {
-		post = math.Floor(post)
-	}
-	postInt, _ := new(big.Float).SetFloat64(post).Int(nil)
-	digits := postInt.String()
-	if len(digits) < precision {
-		digits = strings.Repeat("0", precision-len(digits)) + digits
-	}
-	wholeInt, _ := new(big.Float).SetFloat64(whole).Int(nil)
-	wholeWords, err := spellInt(wholeInt)
-	if err != nil {
-		return "", err
-	}
-	words := []string{wholeWords, "point"}
-	for i := range precision {
-		words = append(words, onesWords[digits[i]-'0'])
-	}
-	return strings.Join(words, " "), nil
+	})
 }
 
-// fractionDigits is how many digits the shortest decimal form of f, which is
-// not whole, has after the decimal point: the place of its last digit.
-func fractionDigits(f float64) int {
-	s := strconv.FormatFloat(f, 'e', -1, 64)
-	mantissa, exp, _ := strings.Cut(s, "e")
-	e, _ := strconv.Atoi(exp)
-	digits := len(strings.TrimPrefix(strings.Replace(mantissa, ".", "", 1), "-"))
-	return digits - 1 - e
+// DefaultDigitCutoff is the cutoff ExpandNumbers uses unless told otherwise.
+const DefaultDigitCutoff = 2025
+
+// NumbersOption configures ExpandNumbers.
+type NumbersOption func(*numbersConfig)
+
+// numbersConfig holds the cutoff above which a number is read digit by
+// digit.
+type numbersConfig struct {
+	cutoff    int
+	hasCutoff bool
 }
 
-// value is a non-negative whole number being spelled: an int, exact at any
-// size, or a float, split with float arithmetic.
-type value struct {
-	i       *big.Int
-	f       float64
-	isFloat bool
+// WithDigitCutoff sets the value above which a number is read digit by digit.
+func WithDigitCutoff(n int) NumbersOption {
+	return func(c *numbersConfig) { c.cutoff, c.hasCutoff = n, true }
 }
 
-// atLeast reports whether v >= s, compared exactly.
-func (v value) atLeast(s scale) bool {
-	if v.isFloat {
-		return floatCmpInt(v.f, s.value) >= 0
+// WithoutDigitCutoff disables the cutoff, so every number is spelled as a
+// quantity regardless of magnitude.
+func WithoutDigitCutoff() NumbersOption {
+	return func(c *numbersConfig) { c.hasCutoff = false }
+}
+
+// ExpandNumbers returns a transform that expands numbers to their spoken
+// form.
+//
+// Numbers above the digit cutoff (DefaultDigitCutoff unless WithDigitCutoff
+// or WithoutDigitCutoff says otherwise) are read digit by digit ("2026" is "2
+// 0 2 6"). Numbers at or below it, and numbers written with thousand
+// separators ("5,000"), are expanded as quantities ("42" is "forty-two").
+//
+// The transform writes English, Spanish, Turkish and any language registered
+// with RegisterLanguage, each read with its own separators: "1.234,5" in
+// Spanish is "mil doscientos treinta y cuatro coma cinco". Text in any other
+// language is left unchanged, and text whose language is unknown is read as
+// English. A number is spelled on its own, without knowing the gender of the
+// noun after it, so Spanish leaves one that would agree with it as written
+// ("21 personas"). The transforms that know the noun (currency, units) spell
+// their own numbers in agreement.
+//
+// Decimals are read as the whole part followed by their fractional digits,
+// one at a time, so every written digit is spoken ("1.0" is "one point
+// zero"). A decimal written without its leading zero reads as if it had one
+// (".5" is "zero point five").
+//
+// Some numbers are left as written for the TTS service: the parts of a
+// numeric date ("15/07/2026", which NormalizeDates reads), a number written
+// as an ordinal with a period ("3. kerta", which ExpandOrdinals reads), an
+// amount of money ExpandCurrency left in a language that mixes separators
+// ("$1,500" in Spanish), and a number with a leading zero ("004512"), a code
+// rather than a quantity, unless it is above the cutoff and read digit by
+// digit.
+func ExpandNumbers(opts ...NumbersOption) Transform {
+	c := numbersConfig{cutoff: DefaultDigitCutoff, hasCutoff: true}
+	for _, opt := range opts {
+		opt(&c)
 	}
-	return v.i.Cmp(s.value) >= 0
-}
-
-func (v value) isZero() bool {
-	if v.isFloat {
-		return v.f == 0
+	return func(ctx context.Context, text string, _ frames.TextType) (string, error) {
+		return writeInLanguage(ctx, CategoryNumbers, text, c.write)
 	}
-	return v.i.Sign() == 0
 }
 
-func (v value) isOne() bool {
-	if v.isFloat {
-		return v.f == 1
+func (c numbersConfig) words(m *rxMatch, spoken SpokenLanguage) string {
+	b := spoken.Base()
+	wholeStr := m.group(1)
+	if b.Group != "" {
+		wholeStr = strings.ReplaceAll(wholeStr, b.Group, "")
 	}
-	return v.i.IsInt64() && v.i.Int64() == 1
-}
+	frac := m.group(2)
+	whole := toInt(wholeStr)
+	// Thousand separators mark a quantity ("5,000 people"), never an ID or a
+	// year.
+	grouped := wholeStr != m.group(1)
 
-// divmod divides v by s, as Python's divmod does for an int or a float.
-func (v value) divmod(s scale) (value, value) {
-	if v.isFloat {
-		q, r := floatDivmod(v.f, s.float)
-		return value{f: q, isFloat: true}, value{f: r, isFloat: true}
-	}
-	q, r := new(big.Int).QuoRem(v.i, s.value, new(big.Int))
-	return value{i: q}, value{i: r}
-}
-
-// floatDivmod is Python's divmod for two floats: the floored quotient, nudged
-// up when the division rounded it more than half below, and the remainder.
-func floatDivmod(vx, wx float64) (float64, float64) {
-	mod := math.Mod(vx, wx)
-	div := (vx - mod) / wx
-	if mod != 0 {
-		if (wx < 0) != (mod < 0) {
-			mod += wx
-			div--
+	if c.hasCutoff && whole.Cmp(big.NewInt(int64(c.cutoff))) > 0 && !grouped {
+		result := spaced(wholeStr)
+		if frac != "" {
+			result += " " + b.Point + " " + spaced(frac)
 		}
-	} else {
-		mod = math.Copysign(0, wx)
+		return result
 	}
-	if div == 0 {
-		return math.Copysign(0, vx/wx), mod
+
+	if hasLeadingZero(wholeStr) {
+		return m.str()
 	}
-	floor := math.Floor(div)
-	if div-floor > 0.5 {
-		floor++
-	}
-	return floor, mod
+
+	// Reading the fraction one digit at a time keeps trailing zeros audible,
+	// which also keeps a decimal agreeing with the plural unit ExpandUnits
+	// picks for it ("1.0 kilometers").
+	return spoken.SpellDecimal(whole, frac)
 }
 
-// floatCmpInt compares the finite float f with n exactly.
-func floatCmpInt(f float64, n *big.Int) int {
-	return new(big.Float).SetFloat64(f).Cmp(new(big.Float).SetInt(n))
+// numberRange reads the dash of a range the language is sure of as the range
+// word; each number is then read on its own.
+func numberRange(m *rxMatch, spoken SpokenLanguage) string {
+	end := m.groupEnd(2)
+	if hasLeadingZero(m.group(1)) || hasLeadingZero(m.group(2)) {
+		return m.str()
+	}
+	if !isSureAt(spoken, CategoryNumbers, m.text, m.start(), end, "", true) {
+		return m.str()
+	}
+	return m.group(1) + " " + spoken.RangeWord(wordAfter(m.text, end)) + " "
 }
 
-// term is spelled text and the whole number it stands for.
-type term struct {
-	text string
-	num  *big.Int
-}
+func (c numbersConfig) write(spoken SpokenLanguage, text []rune) []rune {
+	b := spoken.Base()
+	patterns := numberPatternsOf(b)
+	text = patterns.missingZero.subString(text, "0")
+	text = patterns.numberRange.sub(text, func(m *rxMatch) string { return numberRange(m, spoken) })
+	text = sayMinus(negativeNumberRE, text, b.Minus)
+	var leftWhole []span
+	for _, m := range numericDateRE.findAll(text) {
+		leftWhole = append(leftWhole, span{m.start(), m.end()})
+	}
+	leftWhole = append(leftWhole, unreadPrices(b, text, false)...)
 
-// spellValue spells v: it is split by the largest scale it reaches into a
-// count of that scale and a remainder, each spelled in turn, and the parts
-// are joined.
-func spellValue(v value) term {
-	var s scale
-	for _, s = range scales {
-		if v.atLeast(s) {
-			break
+	say := func(m *rxMatch) string {
+		isOrdinal := !m.has(2) &&
+			(isPeriodOrdinal(b, text, m.end()) || patterns.ordinalMark.matchAt(text, m.end()) != nil)
+		if inSpans(leftWhole, m.start()) || isOrdinal {
+			return m.str()
 		}
+		return c.words(m, spoken)
 	}
-	count, rest := value{i: big.NewInt(1)}, value{i: new(big.Int)}
-	if !v.isZero() {
-		count, rest = v.divmod(s)
-	}
-	head := term{"one", big.NewInt(1)}
-	if !count.isOne() {
-		head = spellValue(count)
-	}
-	t := join(head, term{s.word, s.value})
-	if !rest.isZero() {
-		t = join(t, spellValue(rest))
-	}
-	return t
-}
-
-// join puts two spelled parts together: a count of one before a small number
-// drops out ("one" "five" is "five"), tens and units take a hyphen
-// ("forty-two"), a sub-hundred remainder after a hundred or more takes "and"
-// ("one hundred and five"), a count before a larger scale multiplies it ("two
-// hundred"), and any other remainder follows a comma ("one thousand, two
-// hundred").
-func join(l, r term) term {
-	hundred := big.NewInt(100)
-	switch {
-	case l.num.IsInt64() && l.num.Int64() == 1 && r.num.Cmp(hundred) < 0:
-		return r
-	case l.num.Cmp(hundred) < 0 && l.num.Cmp(r.num) > 0:
-		return term{l.text + "-" + r.text, new(big.Int).Add(l.num, r.num)}
-	case l.num.Cmp(hundred) >= 0 && r.num.Cmp(hundred) < 0:
-		return term{l.text + " and " + r.text, new(big.Int).Add(l.num, r.num)}
-	case r.num.Cmp(l.num) > 0:
-		return term{l.text + " " + r.text, new(big.Int).Mul(l.num, r.num)}
-	default:
-		return term{l.text + ", " + r.text, new(big.Int).Add(l.num, r.num)}
-	}
-}
-
-// decimalDigits spaces out the characters of a digit string ("2026" → "2 0 2
-// 6") so a synthesizer reads them one by one.
-func decimalDigits(s string) string {
-	return strings.Join(strings.Split(s, ""), " ")
+	return sayMatches(patterns.number, sayWords(say), text, spoken, CategoryNumbers, false)
 }

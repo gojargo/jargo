@@ -19,8 +19,14 @@ type FormatterOptions struct {
 	EmailToSpeech bool
 	// ExpandPhoneNumbers spaces out phone-number digits.
 	ExpandPhoneNumbers bool
-	// NormalizeDates expands ISO and US dates into spoken form.
+	// NormalizeDates expands ISO and numeric dates into spoken form.
 	NormalizeDates bool
+	// NormalizeTimes expands clock times into spoken form ("at 9:05" → "at
+	// nine oh five"). Off by default.
+	NormalizeTimes bool
+	// ExpandOrdinals expands ordinals into spoken form ("3rd" → "third", "1.º
+	// piso" → "primer piso" in Spanish). Off by default.
+	ExpandOrdinals bool
 	// ExpandCurrency expands currency amounts ("$5" → "five dollars").
 	ExpandCurrency bool
 	// ExpandPercentages expands percentages ("50%" → "fifty percent").
@@ -31,6 +37,10 @@ type FormatterOptions struct {
 	PercentageTrailingZeros bool
 	// ExpandUnits expands unit abbreviations ("5km" → "5 kilometers").
 	ExpandUnits bool
+	// ExpandAbbreviations expands the abbreviations a registered language
+	// lists in its Abbreviations, as Turkish does. Off by default; English and
+	// Spanish list none, so their text is left unchanged.
+	ExpandAbbreviations bool
 	// NormalizeAcronyms letter-spaces all-caps acronyms ("API" → "A P I").
 	NormalizeAcronyms bool
 	// ExpandNumbers spells numeric digits as words. Off by default, since many
@@ -45,7 +55,8 @@ type FormatterOptions struct {
 }
 
 // DefaultFormatterOptions returns the recommended set: every transform except
-// ExpandNumbers (which can mangle numbers better left as digits).
+// ExpandNumbers (which can mangle numbers better left as digits),
+// NormalizeTimes, ExpandOrdinals and ExpandAbbreviations.
 func DefaultFormatterOptions() FormatterOptions {
 	return FormatterOptions{
 		StripMarkdown:      true,
@@ -65,6 +76,12 @@ func DefaultFormatterOptions() FormatterOptions {
 // NewVoiceFormatter and register it with the TTS base's SetTextTransformers,
 // against frames.AnyAggregation to reshape every unit or against one aggregation
 // type to reshape only those.
+//
+// The formatter is given the language of the text by the service it is
+// registered with, and passes it to each transform. Each transform that writes
+// words (currency, numbers, percentages, units, email addresses, dates, times,
+// ordinals and abbreviations) supports its own languages, and leaves text in
+// any other language unchanged for the TTS service to read as written.
 //
 // It belongs among the transforms rather than the text filters because what it
 // does is for the provider alone: an acronym letter-spaced so it is spelled out,
@@ -95,6 +112,14 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 	if opts.NormalizeDates {
 		ts = append(ts, NormalizeDates)
 	}
+	// Times run after dates, so "05.03.2026" is read whole rather than as the
+	// time "05.03".
+	if opts.NormalizeTimes {
+		ts = append(ts, NormalizeTimes)
+	}
+	if opts.ExpandOrdinals {
+		ts = append(ts, ExpandOrdinals)
+	}
 	if opts.ExpandCurrency {
 		ts = append(ts, ExpandCurrency)
 	}
@@ -106,15 +131,17 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 	if opts.ExpandUnits {
 		ts = append(ts, ExpandUnits)
 	}
+	// Abbreviations run after currency and units, which read codes such as
+	// "US$" themselves, and before acronyms, which would letter-space an
+	// abbreviation such as "IVA".
+	if opts.ExpandAbbreviations {
+		ts = append(ts, ExpandAbbreviations)
+	}
 	if opts.NormalizeAcronyms {
 		ts = append(ts, NormalizeAcronyms)
 	}
 	if opts.ExpandNumbers {
-		cutoff := WithoutDigitCutoff()
-		if opts.NumberDigitCutoff != nil {
-			cutoff = WithDigitCutoff(*opts.NumberDigitCutoff)
-		}
-		ts = append(ts, ExpandNumbers(cutoff))
+		ts = append(ts, opts.numbers())
 	}
 	if len(opts.CustomReplacements) > 0 {
 		r, err := ReplaceText(opts.CustomReplacements)
@@ -124,6 +151,14 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 		ts = append(ts, r)
 	}
 	return &VoiceFormatter{transforms: ts}, nil
+}
+
+// numbers is the number transform the options ask for.
+func (opts FormatterOptions) numbers() Transform {
+	if opts.NumberDigitCutoff != nil {
+		return ExpandNumbers(WithDigitCutoff(*opts.NumberDigitCutoff))
+	}
+	return ExpandNumbers(WithoutDigitCutoff())
 }
 
 // Transform applies every configured transform to text, in order, passing

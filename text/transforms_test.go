@@ -2,7 +2,6 @@ package text
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -224,8 +223,12 @@ func TestStripMarkdownCanKeepLinks(t *testing.T) {
 func TestStripMarkdownRemovesHorizontalRules(t *testing.T) {
 	assertStripMarkdown(t, StripMarkdown, map[string]string{
 		"First part.\n\n---\n\nSecond part.": "First part.\n\n\nSecond part.",
-		"* * *\ntext":                        "text",
-		"___\ntext":                          "text",
+		// A rule on a line that ends in CRLF goes with its line ending.
+		"First\r\n---\r\nSecond": "First\r\nSecond",
+		"* * *\r\nNext":          "Next",
+		"___\r\n":                "",
+		"* * *\ntext":            "text",
+		"___\ntext":              "text",
 	})
 }
 
@@ -1658,53 +1661,4 @@ func TestStripMarkdownPythonBoundariesAndSpaces(t *testing.T) {
 		"_a\nb_":                           "_a\nb_",
 		"2٣*٤":                             "2٣*٤",
 	})
-}
-
-// The number transforms read the decimal digits of any script, as Python's \d
-// and int() do, and Python's whitespace. A number too large to spell fails the
-// transform with ErrNumberTooLarge, as num2words raises.
-func TestNumberTransformsPythonDigitsAndSpaces(t *testing.T) {
-	assertTransform(t, "ExpandPhoneNumbers", ExpandPhoneNumbers, map[string]string{
-		"٣(555) 123-4567":   "٣(5 5 5 1 2 3 4 5 6 7",
-		"٥٥٥-١٢٣-٤٥٦٧":      "٥ ٥ ٥ ١ ٢ ٣ ٤ ٥ ٦ ٧",
-		"555\u001f123 4567": "5 5 5 1 2 3 4 5 6 7",
-	})
-	assertTransform(t, "ExpandCurrency", ExpandCurrency, map[string]string{
-		"$٥٠":                          "fifty dollars",
-		"£\u001f5":                     "five pounds",
-		"$1,٠٠٠.٥٠":                    "one thousand dollars and fifty cents",
-		"₹1,٠٠,٠٠٠":                    "one hundred thousand rupees",
-		"$1" + strings.Repeat("0", 24): "one septillion dollars",
-	})
-	assertTransform(t, "ExpandPercentages", ExpandPercentages(false), map[string]string{
-		"٥٠%":      "fifty percent",
-		"5\u001f%": "five percent",
-		"100000000000000000000000%": "ninety-nine sextillion, nine hundred and ninety-nine quintillion, " +
-			"nine hundred and ninety-nine quadrillion, nine hundred and ninety-nine trillion, nine hundred " +
-			"and ninety-nine billion, nine hundred and ninety-one million, six hundred and eleven thousand, " +
-			"three hundred and ninety-two percent",
-	})
-	assertTransform(t, "ExpandPercentages", ExpandPercentages(true), map[string]string{
-		"1.٥%": "one point five percent",
-	})
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(), map[string]string{
-		"٣ items":                       "three items",
-		"٢٠٢٦":                          "٢ ٠ ٢ ٦",
-		"1.٥":                           "one point five",
-		"1,000,000,000,000,000,000,000": "one sextillion",
-	})
-	assertTransform(t, "ExpandNumbers", ExpandNumbers(WithoutDigitCutoff()), map[string]string{
-		"1" + strings.Repeat("0", 24): "one septillion",
-	})
-	tooLarge := map[string]Transform{
-		"$" + strings.Repeat("9", 307):       ExpandCurrency,
-		strings.Repeat("9", 400) + "%":       ExpandPercentages(false),
-		"1" + strings.Repeat("0", 306):       ExpandNumbers(WithoutDigitCutoff()),
-		"1" + strings.Repeat("0", 306) + "%": ExpandPercentages(true),
-	}
-	for in, transform := range tooLarge {
-		if _, err := transform(context.Background(), in, frames.TextTypeSentence); !errors.Is(err, ErrNumberTooLarge) {
-			t.Errorf("transform(%.12q...) error = %v, want ErrNumberTooLarge", in, err)
-		}
-	}
 }

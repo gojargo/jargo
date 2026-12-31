@@ -478,7 +478,7 @@ func (c *client) canSend() bool {
 func (c *client) handleClientConnected() (first bool) {
 	// There is nothing to do here yet: the pipeline is still not ready.
 	c.mu.Lock()
-	isSetup := c.isSetup
+	isSetup, outSampleRate := c.isSetup, c.outSampleRate
 	c.mu.Unlock()
 	if !isSetup {
 		return false
@@ -489,7 +489,7 @@ func (c *client) handleClientConnected() (first bool) {
 	screenVideoTrack := inputTrack(c.conn.ScreenVideoInputTrack())
 	var audioOutput *rawAudioTrack
 	if c.params.AudioOutEnabled {
-		track, err := newRawAudioTrack(c.outSampleRate, channels(c.params.AudioOutChannels),
+		track, err := newRawAudioTrack(outSampleRate, channels(c.params.AudioOutChannels),
 			c.params.AudioOutFillsSilence(), c.params.AudioOutBitrate)
 		if err != nil {
 			slog.Error("rtc: new audio output track", "err", err)

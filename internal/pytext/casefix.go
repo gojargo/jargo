@@ -64,6 +64,15 @@ var extraCases = map[rune][]rune{
 	0xfb06: {0xfb05},
 }
 
+// IgnoreCaseLetters returns r in lowercase, followed by the other lowercase
+// letters Python's re module treats as the same letter when ignoring case: "s"
+// gives "s" and the long "ſ". An expression built from a literal can then match
+// what Python matches with it.
+func IgnoreCaseLetters(r rune) []rune {
+	lower := unicode.ToLower(r)
+	return append([]rune{lower}, extraCases[lower]...)
+}
+
 // IgnoreCaseEqual reports whether a and b match each other the way Python's re
 // module matches a literal when ignoring case: rune by rune, two runes match
 // when their lowercase forms are equal or Python counts them as the same

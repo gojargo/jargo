@@ -176,6 +176,12 @@ linters:
       - linters:
           - forbidigo
         path: cmd
+      # The tables of a spoken language hold its words, which are not English
+      # and repeat by nature (a scale word is written and said the same).
+      - linters:
+          - goconst
+          - misspell
+        path: text/(spoken_[a-z]+(_test)?|units|numwords/[a-z]+)\.go
       # The benchmark suite builds against the library in the tree around it,
       # which takes a local replace. It is the only module allowed one.
       - linters:
