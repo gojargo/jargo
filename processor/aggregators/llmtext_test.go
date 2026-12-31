@@ -13,6 +13,7 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
 	"github.com/gojargo/jargo/processor/aggregators"
@@ -533,4 +534,45 @@ func TestRawTextOfPatternPairUnitsKeepsTheirWhitespace(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A transform is told the language the processor was given, as a language of
+// the catalog when the code names one and as the code otherwise, so that a
+// language nobody knows is not taken for English.
+func TestLLMTextTransformsAreGivenItsLanguage(t *testing.T) {
+	for code, want := range map[string]language.Language{
+		"es":    language.Spanish,
+		"xx-YY": "xx-YY",
+		"":      "",
+	} {
+		t.Run(code, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				var seen []language.Language
+				p := aggregators.NewLLMText("LLMText")
+				p.SetLanguage(code)
+				p.SetTextTransformers(tts.TextTransformer{
+					TextType: frames.AnyTextType,
+					Transform: func(ctx context.Context, s string, _ frames.TextType) (string, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						seen = append(seen, text.LanguageFromContext(ctx))
+						return s, nil
+					},
+				})
+				runLLMText(t, p, "Hola.")
+
+				mu.Lock()
+				defer mu.Unlock()
+				if len(seen) == 0 {
+					t.Fatal("the transform was not run")
+				}
+				for _, got := range seen {
+					if got != want {
+						t.Errorf("the transform saw %q, want %q", got, want)
+					}
+				}
+			})
+		})
+	}
 }

@@ -13,8 +13,10 @@ import (
 
 	"github.com/gojargo/jargo/event"
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/language"
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/processor"
+	"github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -325,6 +327,8 @@ func TestObserversSeeOnlyTheTransformedTranscript(t *testing.T) {
 	})
 }
 
+var errStreamClosed = errors.New("closed")
+
 // resultStream hands over its results once, then fails the read.
 type resultStream struct {
 	results []Result
@@ -335,7 +339,7 @@ func (s *resultStream) Send([]byte) error { return nil }
 
 func (s *resultStream) Recv() ([]Result, error) {
 	if s.read {
-		return nil, errors.New("closed")
+		return nil, errStreamClosed
 	}
 	s.read = true
 	return s.results, nil
@@ -396,6 +400,35 @@ func TestSegmentReportsAFailedTransform(t *testing.T) {
 		ef, ok := got[0].(*frames.ErrorFrame)
 		if !ok || !strings.Contains(ef.Error, "stt transcription failed") {
 			t.Fatalf("pushed %v, want the transcription failure", got[0])
+		}
+	})
+}
+
+// A transform is told the language the transcript was heard in.
+func TestTransformsAreGivenTheTranscriptLanguage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newConfirmingService(t)
+		var seen []language.Language
+		s.SetTextTransformers(TextTransformer{
+			Transform: func(ctx context.Context, heard string, _ frames.TextType) (string, error) {
+				seen = append(seen, text.LanguageFromContext(ctx))
+				return heard, nil
+			},
+		})
+
+		final := frames.NewTranscriptionFrame("Cuesta mucho", "user", "now")
+		final.Language = "es"
+		interim := frames.NewInterimTranscriptionFrame("It costs", "user", "now")
+		interim.Language = "en-us"
+		unknown := frames.NewTranscriptionFrame("It costs a lot", "user", "now")
+		for _, f := range []frames.Frame{final, interim, unknown} {
+			pushDown(t, s, f)
+		}
+
+		want := []language.Language{language.Spanish, language.EnglishUS, ""}
+		if !slices.Equal(seen, want) {
+			t.Fatalf("transforms saw %q, want %q", seen, want)
 		}
 	})
 }

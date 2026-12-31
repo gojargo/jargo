@@ -32,6 +32,9 @@ import (
 // downstream: the voice, the context and the client. On an STT service it
 // rewrites what the user said before anything else sees it, observers
 // included.
+//
+// A transform that works differently from one language to another reads the
+// language of its text with LanguageFromContext.
 type Transform func(ctx context.Context, text string, textType frames.TextType) (string, error)
 
 // rewrite is a transform of the text alone, which is what most built-in

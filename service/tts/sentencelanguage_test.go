@@ -15,6 +15,7 @@ import (
 	"github.com/gojargo/jargo/pipeline"
 	"github.com/gojargo/jargo/service/settings"
 	"github.com/gojargo/jargo/service/tts"
+	ttstext "github.com/gojargo/jargo/text"
 	"github.com/gojargo/jargo/workers"
 )
 
@@ -216,4 +217,61 @@ func TestTTSInterruptionDiscardsBufferAndAllowsNewLanguage(t *testing.T) {
 			t.Fatalf("spoken = %q, want %q", got, want)
 		}
 	})
+}
+
+// seenLanguages registers a transform on svc recording the language it is
+// given for each unit of text.
+func seenLanguages(svc *tts.Base) func() []language.Language {
+	var mu sync.Mutex
+	var seen []language.Language
+	svc.SetTextTransformers(tts.TextTransformer{
+		TextType: frames.AnyTextType,
+		Transform: func(ctx context.Context, text string, _ frames.TextType) (string, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			seen = append(seen, ttstext.LanguageFromContext(ctx))
+			return text, nil
+		},
+	})
+	return func() []language.Language {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// A text transform is told the language the settings name, as they were given
+// it, and the new one once an update changes it.
+func TestTTSTransformsAreGivenTheServiceLanguage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, _ := newLanguageTTS("es")
+		seen := seenLanguages(svc)
+		playLanguage(t, svc,
+			frames.NewTTSSpeakFrame("Hola."),
+			languageUpdate("en"),
+			frames.NewTTSSpeakFrame("Hello."),
+			languageUpdate(""),
+			frames.NewTTSSpeakFrame("Hello."),
+		)
+		want := []language.Language{language.Spanish, language.English, ""}
+		if got := seen(); !slices.Equal(got, want) {
+			t.Fatalf("transforms saw %q, want %q", got, want)
+		}
+	})
+}
+
+// A language left to the provider is an unknown one to a transform.
+func TestAnAutomaticLanguageIsGivenAsUnknown(t *testing.T) {
+	for _, lang := range []string{"auto", "Auto", ""} {
+		t.Run(lang, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				svc, _ := newLanguageTTS(lang)
+				seen := seenLanguages(svc)
+				playLanguage(t, svc, frames.NewTTSSpeakFrame("It costs a lot."))
+				if got := seen(); len(got) != 1 || got[0] != "" {
+					t.Fatalf("transforms saw %q, want one unknown language", got)
+				}
+			})
+		})
+	}
 }

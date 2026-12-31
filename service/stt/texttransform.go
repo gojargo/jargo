@@ -92,23 +92,24 @@ func (t *textTransforms) transformTranscription(ctx context.Context, f frames.Fr
 		return nil
 	}
 
-	var text *string
+	var heard *string
 	var result *any
 	var textType frames.TextType
+	var lang string
 	switch fr := f.(type) {
 	case *frames.TranscriptionFrame:
-		text, result, textType = &fr.Text, &fr.Result, TranscriptionFinal
+		heard, result, textType, lang = &fr.Text, &fr.Result, TranscriptionFinal, fr.Language
 	case *frames.EagerTranscriptionFrame:
 		// A predicted end of turn is answered as if the turn had ended, so its
 		// text is rewritten as a final transcript's is.
-		text, result, textType = &fr.Text, &fr.Result, TranscriptionFinal
+		heard, result, textType, lang = &fr.Text, &fr.Result, TranscriptionFinal, fr.Language
 	case *frames.InterimTranscriptionFrame:
-		text, result, textType = &fr.Text, &fr.Result, TranscriptionInterim
+		heard, result, textType, lang = &fr.Text, &fr.Result, TranscriptionInterim, fr.Language
 	default:
 		return nil
 	}
 
-	rewritten := *text
+	rewritten := *heard
 	for _, tr := range transforms {
 		if tr.Transform == nil {
 			continue
@@ -117,12 +118,12 @@ func (t *textTransforms) transformTranscription(ctx context.Context, f frames.Fr
 			continue
 		}
 		var err error
-		if rewritten, err = tr.Transform(ctx, rewritten, textType); err != nil {
+		if rewritten, err = text.ApplyTransform(ctx, tr.Transform, rewritten, textType, lang); err != nil {
 			return err
 		}
 	}
-	if rewritten != *text {
-		*text = rewritten
+	if rewritten != *heard {
+		*heard = rewritten
 		*result = nil
 	}
 	return nil
