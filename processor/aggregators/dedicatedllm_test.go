@@ -303,3 +303,38 @@ func TestDedicatedLLMTimeoutLeavesTheConversationAlone(t *testing.T) {
 		}
 	})
 }
+
+// A dedicated LLM that runs no inference fails the summary. The pipeline's LLM
+// is not asked in its place, and the next turn may try again.
+func TestDedicatedLLMThatRunsNoInferenceFailsTheSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		cfg := dedicatedConfig(nil)
+		cfg.SummaryConfig.LLM = struct{}{}
+		s := aggregators.NewSummarizer(convo, cfg, true)
+		defer s.Cleanup(t.Context())
+		requests := recordRequests(s)
+
+		addUserMessages(convo, 10, "Test message.")
+		before := len(convo.Messages())
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		synctest.Wait()
+
+		if len(*requests) != 0 {
+			t.Errorf("the pipeline was asked for %d summaries, want none", len(*requests))
+		}
+		if got := len(convo.Messages()); got != before {
+			t.Errorf("the conversation holds %d messages, want the original %d", got, before)
+		}
+
+		// The failure released the summarizer: a request to summarize now is not
+		// refused as a second one in flight would be, and fails the same way.
+		inf := &fakeInferencer{answer: "A summary."}
+		manual := frames.NewLLMSummarizeContextFrame()
+		manual.Config = &frames.SummaryConfig{LLM: inf, MinMessagesAfterSummary: new(2)}
+		s.ProcessFrame(t.Context(), manual)
+		if !waitFor(3*time.Second, func() bool { return inf.timesAsked() == 1 }) {
+			t.Error("the next summary was never asked for")
+		}
+	})
+}

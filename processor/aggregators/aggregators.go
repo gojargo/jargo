@@ -213,6 +213,8 @@ type options struct {
 	// summarize configures the automatic summarization thresholds, and is nil
 	// when only on-demand summarization is wanted.
 	summarize *frames.AutoSummarizationConfig
+	// autoSummarize turns the automatic thresholds on.
+	autoSummarize bool
 	// mute suppresses user input while the bot is engaged. It is separate from
 	// the turn configuration because muting the user and deciding when their
 	// turn ended are different things, and a pipeline can want either alone.
@@ -263,6 +265,15 @@ type VADConfig struct {
 // names one of its own, which is how summarization is routed to a cheaper model
 // than the one carrying the conversation.
 func WithSummarization(cfg frames.AutoSummarizationConfig) Option {
+	return func(o *options) { o.summarize, o.autoSummarize = &cfg, true }
+}
+
+// WithSummarizationConfig sets how the conversation is summarized without
+// compressing it automatically: the prompt, the dedicated LLM and the timeout
+// of cfg.SummaryConfig are what an frames.LLMSummarizeContextFrame with no
+// configuration of its own is answered with. The thresholds of cfg are used
+// only when WithSummarization turns them on.
+func WithSummarizationConfig(cfg frames.AutoSummarizationConfig) Option {
 	return func(o *options) { o.summarize = &cfg }
 }
 
@@ -401,7 +412,7 @@ func NewAssistantAggregator(ctx *frames.LLMContext, opts ...Option) *AssistantAg
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return newAssistant(ctx, o.summarize, o.toolChangeMessages, o.realtime)
+	return newAssistant(ctx, o.summarize, o.autoSummarize, o.toolChangeMessages, o.realtime)
 }
 
 // User returns the user-side aggregator.
@@ -1682,7 +1693,7 @@ type AssistantAggregator struct {
 }
 
 func newAssistant(
-	ctx *frames.LLMContext, sc *frames.AutoSummarizationConfig, toolChangeMessages bool,
+	ctx *frames.LLMContext, sc *frames.AutoSummarizationConfig, autoSummarize, toolChangeMessages bool,
 	realtime *bool,
 ) *AssistantAggregator {
 	a := &AssistantAggregator{
@@ -1702,7 +1713,7 @@ func newAssistant(
 	if sc != nil {
 		cfg = *sc
 	}
-	a.summarizer = NewSummarizer(ctx, cfg, sc != nil)
+	a.summarizer = NewSummarizer(ctx, cfg, autoSummarize)
 	a.summarizer.Add(EventRequestSummarization, a.onRequestSummarization)
 	a.summarizer.Add(EventSummaryApplied, a.onSummaryApplied)
 	a.Base = processor.New("AssistantContextAggregator", a)

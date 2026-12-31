@@ -2,6 +2,7 @@ package aggregators
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -248,16 +249,12 @@ func (s *Summarizer) requestSummarization(ctx context.Context, override *frames.
 	request.SummarizationPrompt = cfg.SummaryPrompt()
 	request.SummarizationTimeout = cfg.SummarizationTimeout
 
-	if inf, ok := cfg.LLM.(llm.Inferencer); ok {
-		// A dedicated LLM answers directly, so the pipeline is never involved.
-		s.tasks.create(s.taskCtx, s.taskManager, "Summarizer::dedicated_llm_summary",
-			func(context.Context) { s.generateWithDedicatedLLM(inf, request) })
-		return
-	}
 	if cfg.LLM != nil {
-		slog.Error("the configured summarization LLM does not run inference; "+
-			"putting the request to the pipeline's LLM instead",
-			"type", fmt.Sprintf("%T", cfg.LLM))
+		// A dedicated LLM answers directly, so the pipeline is never involved,
+		// even when that LLM turns out unable to answer.
+		s.tasks.create(s.taskCtx, s.taskManager, "Summarizer::dedicated_llm_summary",
+			func(context.Context) { s.generateWithDedicatedLLM(cfg.LLM, request) })
+		return
 	}
 
 	s.Call(ctx, EventRequestSummarization, s, request)
@@ -266,7 +263,11 @@ func (s *Summarizer) requestSummarization(ctx context.Context, override *frames.
 // generateWithDedicatedLLM produces the summary on the configured LLM and feeds
 // the outcome back through the same path a pipeline-generated one takes, so a
 // summary is applied identically however it was produced.
-func (s *Summarizer) generateWithDedicatedLLM(inf llm.Inferencer, request *frames.LLMContextSummaryRequestFrame) {
+//
+// dedicated is the configured LLM, which cannot be typed where it is
+// configured. One that runs no inference fails the summary like any other
+// failure.
+func (s *Summarizer) generateWithDedicatedLLM(dedicated any, request *frames.LLMContextSummaryRequestFrame) {
 	timeout := request.SummarizationTimeout
 	if timeout == 0 {
 		timeout = frames.DefaultSummarizationTimeout
@@ -274,13 +275,29 @@ func (s *Summarizer) generateWithDedicatedLLM(inf llm.Inferencer, request *frame
 	ctx, cancel := context.WithTimeout(s.taskCtx, timeout)
 	defer cancel()
 
-	summary, lastIndex, err := llm.GenerateSummary(ctx, inf, request)
-	if err != nil {
-		slog.Error("generating the conversation summary failed", "error", err)
-		s.handleSummaryResult(s.taskCtx, frames.NewLLMContextSummaryErrorFrame(request.RequestID, err.Error()))
-		return
+	var (
+		summary   string
+		lastIndex int
+		err       error
+	)
+	if inf, ok := dedicated.(llm.Inferencer); ok {
+		summary, lastIndex, err = llm.GenerateSummary(ctx, inf, request)
+	} else {
+		err = fmt.Errorf("%w: %T", llm.ErrNoInference, dedicated)
 	}
-	s.handleSummaryResult(s.taskCtx, frames.NewLLMContextSummaryResultFrame(request.RequestID, summary, lastIndex))
+
+	var message string
+	switch {
+	case err == nil:
+		s.handleSummaryResult(s.taskCtx, frames.NewLLMContextSummaryResultFrame(request.RequestID, summary, lastIndex))
+		return
+	case s.taskCtx.Err() == nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
+		message = llm.SummaryTimeoutMessage(timeout)
+	default:
+		message = llm.SummaryFailureMessage(err)
+	}
+	slog.Error(message)
+	s.handleSummaryResult(s.taskCtx, frames.NewLLMContextSummaryErrorFrame(request.RequestID, message))
 }
 
 // handleSummaryResult applies a generated summary, having checked that it is

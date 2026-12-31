@@ -736,3 +736,43 @@ func TestUnusableOnDemandSettingsAreRefused(t *testing.T) {
 		}
 	})
 }
+
+// Replacing the conversation after a summary drops the summary from the count:
+// every message of the new conversation counts toward the window again.
+func TestTheMessageWindowRestartsWhenTheConversationIsReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := summarizerFixture()
+		cfg := frames.AutoSummarizationConfig{
+			MaxContextTokens:        new(100000),
+			MaxUnsummarizedMessages: new(5),
+			SummaryConfig:           frames.SummaryConfig{MinMessagesAfterSummary: new(2)},
+		}
+		s := aggregators.NewSummarizer(convo, cfg, true)
+		defer s.Cleanup(t.Context())
+		got := recordRequests(s)
+
+		addUserMessages(convo, 5, "Message")
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if len(*got) != 1 {
+			t.Fatalf("requested summarization %d times, want 1", len(*got))
+		}
+		s.ProcessFrame(t.Context(), frames.NewLLMContextSummaryResultFrame((*got)[0].RequestID, "Summary.", 3))
+
+		// A fresh conversation with no summary message: every message counts.
+		fresh := []frames.Message{{Role: frames.RoleSystem, Text: "You are a helpful assistant."}}
+		for range 4 {
+			fresh = append(fresh, frames.Message{Role: frames.RoleUser, Text: "Message"})
+		}
+		convo.SetMessages(fresh)
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if len(*got) != 1 {
+			t.Fatalf("requested summarization %d times with 4 messages, want 1", len(*got))
+		}
+
+		addUserMessages(convo, 1, "Message")
+		s.ProcessFrame(t.Context(), frames.NewLLMFullResponseStartFrame())
+		if len(*got) != 2 {
+			t.Errorf("requested summarization %d times with 5 messages, want 2", len(*got))
+		}
+	})
+}

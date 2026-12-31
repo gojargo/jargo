@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/gojargo/jargo/frames"
+	"github.com/gojargo/jargo/internal/pytext"
 	"github.com/gojargo/jargo/text/align"
 )
 
@@ -16,13 +18,26 @@ var (
 	// ErrNothingToSummarize marks a request whose conversation has nothing the
 	// summary could cover, once the messages kept back and any unresolved tool
 	// call are taken out.
-	ErrNothingToSummarize = errors.New("no messages to summarize")
+	ErrNothingToSummarize = errors.New("No messages to summarize") //nolint:staticcheck,revive // the text users match
 	// ErrEmptySummary marks a model that answered the summarization with nothing.
-	ErrEmptySummary = errors.New("the model returned an empty summary")
+	ErrEmptySummary = errors.New("LLM returned empty summary")
 	// ErrNoInference marks a service that cannot answer a conversation off the
 	// pipeline, and so cannot generate a summary.
-	ErrNoInference = errors.New("the LLM service does not run inference")
+	ErrNoInference = errors.New("LLM service does not implement RunInference")
 )
+
+// SummaryTimeoutMessage is how a summary generation that ran past timeout is
+// reported.
+func SummaryTimeoutMessage(timeout time.Duration) string {
+	return "Context summarization timed out after " + pytext.Float(timeout.Seconds()) + "s"
+}
+
+// SummaryFailureMessage is how a summary generation that failed with err is
+// reported, in the error pushed for it and on the result that answers the
+// request.
+func SummaryFailureMessage(err error) string {
+	return fmt.Sprintf("Error generating context summary: %v", err)
+}
 
 // inferencer is the concrete service behind this base, when it can answer a
 // conversation on its own. Generating a summary is the one thing the base does
@@ -68,7 +83,7 @@ func GenerateSummary(
 		SystemInstruction: request.SummarizationPrompt,
 	})
 	if err != nil {
-		return "", -1, fmt.Errorf("generating the conversation summary: %w", err)
+		return "", -1, err
 	}
 	if summary == "" {
 		return "", -1, ErrEmptySummary
@@ -127,12 +142,12 @@ func (b *Base) generateSummaryTask(taskCtx context.Context, request *frames.LLMC
 	case err == nil:
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, summary, lastIndex)
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		b.PushError(taskCtx,
-			fmt.Sprintf("context summarization timed out after %s", timeout), err)
+		b.PushError(taskCtx, SummaryTimeoutMessage(timeout), nil)
 		result = frames.NewLLMContextSummaryResultFrame(request.RequestID, "", -1)
 	default:
-		b.PushError(taskCtx, "context summarization failed", err)
-		result = frames.NewLLMContextSummaryErrorFrame(request.RequestID, err.Error())
+		message := SummaryFailureMessage(err)
+		b.PushError(taskCtx, message, err)
+		result = frames.NewLLMContextSummaryErrorFrame(request.RequestID, message)
 	}
 
 	if err := b.BroadcastFrame(taskCtx, func() frames.Frame {
