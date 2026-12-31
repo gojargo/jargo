@@ -213,6 +213,8 @@ type options struct {
 	// summarize configures the automatic summarization thresholds, and is nil
 	// when only on-demand summarization is wanted.
 	summarize *frames.AutoSummarizationConfig
+	// autoSummarize turns the automatic thresholds on.
+	autoSummarize bool
 	// mute suppresses user input while the bot is engaged. It is separate from
 	// the turn configuration because muting the user and deciding when their
 	// turn ended are different things, and a pipeline can want either alone.
@@ -263,6 +265,15 @@ type VADConfig struct {
 // names one of its own, which is how summarization is routed to a cheaper model
 // than the one carrying the conversation.
 func WithSummarization(cfg frames.AutoSummarizationConfig) Option {
+	return func(o *options) { o.summarize, o.autoSummarize = &cfg, true }
+}
+
+// WithSummarizationConfig sets how the conversation is summarized without
+// compressing it automatically: the prompt, the dedicated LLM and the timeout
+// of cfg.SummaryConfig are what an frames.LLMSummarizeContextFrame with no
+// configuration of its own is answered with. The thresholds of cfg are used
+// only when WithSummarization turns them on.
+func WithSummarizationConfig(cfg frames.AutoSummarizationConfig) Option {
 	return func(o *options) { o.summarize = &cfg }
 }
 
@@ -392,15 +403,16 @@ func NewUserAggregator(ctx *frames.LLMContext, opts ...Option) *UserAggregator {
 // NewAssistantAggregator builds the assistant-side aggregator alone, around
 // ctx. The options that only concern the user side are ignored.
 //
-// Built alone it knows no user aggregator, so with a realtime LLM service the
-// user's message is not written when the assistant starts answering: use New
-// for that.
+// Built alone it knows no user aggregator, which a realtime LLM service needs
+// for the user's message to be written when the assistant starts answering.
+// With such a service it reports an error as the pipeline starts, or as the
+// service describes itself: use New for that.
 func NewAssistantAggregator(ctx *frames.LLMContext, opts ...Option) *AssistantAggregator {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return newAssistant(ctx, o.summarize, o.toolChangeMessages, o.realtime)
+	return newAssistant(ctx, o.summarize, o.autoSummarize, o.toolChangeMessages, o.realtime)
 }
 
 // User returns the user-side aggregator.
@@ -1681,7 +1693,7 @@ type AssistantAggregator struct {
 }
 
 func newAssistant(
-	ctx *frames.LLMContext, sc *frames.AutoSummarizationConfig, toolChangeMessages bool,
+	ctx *frames.LLMContext, sc *frames.AutoSummarizationConfig, autoSummarize, toolChangeMessages bool,
 	realtime *bool,
 ) *AssistantAggregator {
 	a := &AssistantAggregator{
@@ -1701,7 +1713,7 @@ func newAssistant(
 	if sc != nil {
 		cfg = *sc
 	}
-	a.summarizer = NewSummarizer(ctx, cfg, sc != nil)
+	a.summarizer = NewSummarizer(ctx, cfg, autoSummarize)
 	a.summarizer.Add(EventRequestSummarization, a.onRequestSummarization)
 	a.summarizer.Add(EventSummaryApplied, a.onSummaryApplied)
 	a.Base = processor.New("AssistantContextAggregator", a)
@@ -1815,8 +1827,8 @@ func (a *AssistantAggregator) ProcessFrame(ctx context.Context, f frames.Frame, 
 // ProcessFrame is the sideband handling that runs ahead of it.
 func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir processor.Direction) error {
 	switch fr := f.(type) {
-	case *frames.LLMServiceMetadataFrame:
-		a.noteLLMServiceKind(fr)
+	case *frames.StartFrame, *frames.LLMServiceMetadataFrame:
+		return a.routeServiceKind(ctx, f, dir)
 	case frames.AnyLLMFullResponseStartFrame:
 		// A new response is the run an owed or deferred push was waiting for: it
 		// reads the conversation as it stands, so nothing is owed after it.
@@ -1877,6 +1889,27 @@ func (a *AssistantAggregator) route(ctx context.Context, f frames.Frame, dir pro
 		a.routeText(ctx, f)
 	}
 	return a.pass(ctx, f, dir)
+}
+
+// routeServiceKind handles the two frames after which the kind of LLM service
+// this half works for is checked against how it was built: the start of the
+// pipeline, and the service saying what it is.
+func (a *AssistantAggregator) routeServiceKind(
+	ctx context.Context, f frames.Frame, dir processor.Direction,
+) error {
+	if fr, ok := f.(*frames.LLMServiceMetadataFrame); ok {
+		a.noteLLMServiceKind(fr)
+		if err := a.requirePairedUserAggregator(); err != nil {
+			return err
+		}
+		return a.pass(ctx, f, dir)
+	}
+	// The start frame goes on first, so the rest of the pipeline starts
+	// whatever this half makes of its own configuration.
+	if err := a.pass(ctx, f, dir); err != nil {
+		return err
+	}
+	return a.requirePairedUserAggregator()
 }
 
 // pass forwards a frame route is done with, unless it stops here, and shows it
@@ -2055,7 +2088,7 @@ func (a *AssistantAggregator) endThought(ctx context.Context, fr *frames.LLMThou
 	a.mu.Lock()
 	parts, startedAt := a.thought, a.thoughtStarted
 	toContext, llm := a.thoughtToContext, a.thoughtLLM
-	a.thought, a.thoughtStarted = nil, ""
+	a.resetThought()
 	a.mu.Unlock()
 
 	thought := text.Concatenate(parts)
@@ -2505,7 +2538,7 @@ func (a *AssistantAggregator) handleFunctionCallResult(
 	// The callback is told the context now holds the result. It runs off the
 	// frame path so that whatever it does cannot hold up the pipeline.
 	if props != nil && props.OnContextUpdated != nil {
-		a.runContextUpdated(props.OnContextUpdated)
+		a.runContextUpdated(fr.FunctionName+":"+fr.ToolCallID+":on_context_updated", props.OnContextUpdated)
 	}
 	return nil
 }
@@ -2851,13 +2884,13 @@ func (a *AssistantAggregator) pushDeferredContext(ctx context.Context) error {
 
 // runContextUpdated runs a result's context-updated callback on a task of its
 // own, kept so that the end of the session can cancel it and wait for it.
-func (a *AssistantAggregator) runContextUpdated(fn func(ctx context.Context) error) {
+func (a *AssistantAggregator) runContextUpdated(name string, fn func(ctx context.Context) error) {
 	taskCtx := a.taskCtx
 	if taskCtx == nil {
 		// Setup has not run, so there is no lifetime to attach to.
 		return
 	}
-	a.contextUpdatedTasks.create(taskCtx, a.TaskManager(), a.Name()+"::on_context_updated",
+	a.contextUpdatedTasks.create(taskCtx, a.TaskManager(), name,
 		func(ctx context.Context) {
 			if err := fn(ctx); err != nil && ctx.Err() == nil {
 				slog.Error("tool result context-updated callback", "processor", a.Name(), "err", err)
@@ -2924,17 +2957,15 @@ func (a *AssistantAggregator) openTurn(ctx context.Context) {
 func (a *AssistantAggregator) commit(ctx context.Context, interrupted bool) error {
 	a.mu.Lock()
 	startedAt := a.turnStartedAt
-	a.turnStartedAt = ""
-	if startedAt != "" {
-		// Whichever frame closes it, a turn cut short by an interruption is
-		// reported as interrupted.
-		interrupted = interrupted || a.turnInterrupted
-		a.turnInterrupted = false
-	}
-	a.mu.Unlock()
 	if startedAt == "" {
+		a.mu.Unlock()
 		return nil
 	}
+	// Whichever frame closes it, a turn cut short by an interruption is
+	// reported as interrupted.
+	interrupted = interrupted || a.turnInterrupted
+	a.turnInterrupted = false
+	a.mu.Unlock()
 
 	said, err := a.pushAggregation(ctx)
 	if err != nil {
@@ -2960,12 +2991,20 @@ func (a *AssistantAggregator) commit(ctx context.Context, interrupted bool) erro
 
 	// A turn that said nothing is reported but not announced to the pipeline:
 	// there is no text for anything downstream to record.
-	if said == "" {
-		return nil
+	if said != "" {
+		if err := a.BroadcastFrame(ctx, func() frames.Frame {
+			return frames.NewLLMContextAssistantTurnFrame(said, startedAt)
+		}); err != nil {
+			return err
+		}
 	}
-	return a.BroadcastFrame(ctx, func() frames.Frame {
-		return frames.NewLLMContextAssistantTurnFrame(said, startedAt)
-	})
+
+	// The turn stays open until it is closed out, so an interruption that cuts
+	// the close short still finds a turn to report.
+	a.mu.Lock()
+	a.turnStartedAt = ""
+	a.mu.Unlock()
+	return nil
 }
 
 // pushAggregation writes what the turn has said so far to the conversation,
@@ -3008,14 +3047,17 @@ func (a *AssistantAggregator) addAggregationToContext(ctx context.Context) (stri
 	taggedAfterLLM := a.taggedAfterLLM
 	a.mu.Unlock()
 
+	if len(parts) == 0 {
+		return "", nil
+	}
 	said := text.Concatenate(parts)
 	// The LLM writes its own replies' tags, or a tagger writes them and the
 	// LLM, never taught them, reads its replies as plain words.
-	if said != "" && a.expressive && taggedAfterLLM {
+	if a.expressive && taggedAfterLLM {
 		said = formatter.StripExpressionTags(said)
-	}
-	if said == "" {
-		return "", nil
+		if said == "" {
+			return "", nil
+		}
 	}
 	message := a.context.AddMessage(frames.Message{Role: frames.RoleAssistant, Text: said})
 	return said, pushRealtimeMessageWritten(ctx, a, message, itemIDs, processor.Upstream)
@@ -3679,6 +3721,26 @@ func (a *AssistantAggregator) noteLLMServiceKind(fr *frames.LLMServiceMetadataFr
 	if a.realtime == nil {
 		a.kind = fr.Kind
 	}
+}
+
+// errNoPairedUserAggregator reports an assistant aggregator that has to write
+// the user's message and knows no user aggregator to write it.
+var errNoPairedUserAggregator = errors.New("this assistant aggregator writes the user message when " +
+	"the assistant response starts, and has no paired user aggregator to write it. Build both " +
+	"aggregators with aggregators.New(context) rather than constructing them individually, so " +
+	"both halves are configured together")
+
+// requirePairedUserAggregator fails when the user's message is written as the
+// assistant starts answering and no user aggregator is paired with this one.
+//
+// Writing the user's message at the start of the answer goes through the user
+// half, which only a pair wires up. An assistant aggregator built alone has
+// none, and would lose every user message without a word.
+func (a *AssistantAggregator) requirePairedUserAggregator() error {
+	if !a.llmKind().UserTranscriptCanArriveAfterTurnEnd() || a.pairedUser != nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", a.Name(), errNoPairedUserAggregator)
 }
 
 // armUserMessageHandoff has the user half start writing its message, which in

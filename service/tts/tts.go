@@ -308,6 +308,9 @@ type Base struct {
 	// single tokens when streaming them, and only spoken tokens are regrouped
 	// into sentences afterwards, by the sequencer.
 	skippedAggregator ttstext.Aggregator
+	// textTransformLanguage is the language the text transforms are told the
+	// text is in: the one the settings name, as they were given it.
+	textTransformLanguage string
 	// aggregatingItemID is the provider item of the LLM text last given to
 	// aggregate, which the frame built for each aggregation carries on.
 	aggregatingItemID string
@@ -481,6 +484,7 @@ func New(name string, syn Synthesizer, opts ...Option) *Base {
 	// name it before the provider names it its own way, and English when they
 	// name none.
 	lang := settingsLanguage(syn)
+	b.textTransformLanguage = lang
 	b.aggregator = ttstext.NewSimpleAggregator(frames.TextType(b.textAggregationMode), lang)
 	b.skippedAggregator = ttstext.NewSimpleAggregator(frames.TextTypeSentence, lang)
 	// Streaming tokens, the sequencer regroups them back into sentences, which
@@ -752,7 +756,7 @@ func (b *Base) transformText(
 		if t.pronunciation && !b.canApplyPronunciations() {
 			continue
 		}
-		out, err := t.Transform(ctx, text, aggregatedBy)
+		out, err := ttstext.ApplyTransform(ctx, t.Transform, text, aggregatedBy, b.textTransformLanguage)
 		if err != nil {
 			// The failure came from application code rather than the provider, so
 			// it is reported as such and the service stays usable. The unit is
@@ -1082,6 +1086,7 @@ func (b *Base) updateSettings(ctx context.Context, f *frames.TTSUpdateSettingsFr
 		// and without clearing what the aggregator has buffered.
 		b.aggregator.SetLanguage(lang)
 		b.skippedAggregator.SetLanguage(lang)
+		b.textTransformLanguage = lang
 	}
 	if len(changed) == 0 {
 		return

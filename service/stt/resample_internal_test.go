@@ -158,3 +158,27 @@ func TestInputAudioThatIsNotWholeSamplesIsRefused(t *testing.T) {
 		t.Errorf("err = %v, want resample.ErrPartialFrame", err)
 	}
 }
+
+// Audio at a rate no resampler can be built from is dropped: the provider is
+// sent nothing for it, not an empty chunk.
+func TestAudioThatCannotBeResampledIsNotSent(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newConfirmingService(t)
+		stream := &settingsStream{ctx: t.Context()}
+		s.stream = stream
+
+		// The filter between these two rates is larger than any the resampler
+		// will build.
+		const rate = 44101
+		if _, err := resample.New(rate, 16000, 1); !errors.Is(err, resample.ErrTooLarge) {
+			t.Fatalf("resample.New = %v, want ErrTooLarge", err)
+		}
+		if err := s.sendAudio(tone(rate, 20*time.Millisecond), rate, ""); err != nil {
+			t.Fatalf("sendAudio: %v", err)
+		}
+		if got := stream.sent(); len(got) != 0 {
+			t.Errorf("sent %d chunks, want none", len(got))
+		}
+	})
+}

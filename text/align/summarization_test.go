@@ -650,3 +650,99 @@ func TestEstimateTokensCountsCharacters(t *testing.T) {
 		t.Errorf("EstimateTokens = %d, want 2: eight characters", got)
 	}
 }
+
+// A call answered inside the range is summarized, and the one after it that is
+// still running stops the summary before it.
+func TestSequentialFunctionCallsMixedCompletion(t *testing.T) {
+	convo := contextOf(
+		systemMsg("System prompt"),
+		userMsg("What time is it?"),
+		toolCallMsg(frames.ToolCall{ID: "call_1", Name: "get_time", Args: []byte("{}")}),
+		toolResultMsg("call_1", `{"time": "10:30 AM"}`),
+		assistantMsg("It's 10:30 AM"),
+		userMsg("What's the date?"),
+		toolCallMsg(frames.ToolCall{ID: "call_2", Name: "get_date", Args: []byte("{}")}),
+		userMsg("Latest message"),
+	)
+
+	got := GetMessagesToSummarize(convo, 1)
+
+	if len(got.Messages) != 5 {
+		t.Fatalf("selected %d messages, want 5", len(got.Messages))
+	}
+	if last := got.Messages[len(got.Messages)-1].Text; last != "What's the date?" {
+		t.Errorf("last selected message = %q, want the question before the running call", last)
+	}
+	if got.LastSummarizedIndex != 5 {
+		t.Errorf("LastSummarizedIndex = %d, want 5", got.LastSummarizedIndex)
+	}
+}
+
+// A tool result is written to the transcript once, as a result and not as a
+// message of the role that carries it.
+func TestToolResultAppearsOnceInTranscript(t *testing.T) {
+	got := FormatMessagesForSummary([]frames.Message{
+		userMsg("What time is it?"),
+		toolCallMsg(frames.ToolCall{ID: "call_123", Name: "get_time", Args: []byte("{}")}),
+		toolResultMsg("call_123", `{"time": "10:30 AM"}`),
+		assistantMsg("It's 10:30 AM"),
+	})
+
+	if n := strings.Count(got, `{"time": "10:30 AM"}`); n != 1 {
+		t.Errorf("the result appears %d times, want 1:\n%s", n, got)
+	}
+	if strings.Contains(got, "TOOL: ") || strings.Contains(got, "USER: {") {
+		t.Errorf("the transcript has the result as a message of its role:\n%s", got)
+	}
+}
+
+// With two calls made together and only one answered inside the range, the
+// whole group is kept: the summary stops before the message that made them.
+func TestPartialResponsesInKeptRangeMovesBack(t *testing.T) {
+	convo := contextOf(
+		systemMsg("System prompt"),
+		userMsg("Hello"),
+		toolCallMsg(
+			frames.ToolCall{ID: "call_a", Name: "fn_a", Args: []byte("{}")},
+			frames.ToolCall{ID: "call_b", Name: "fn_b", Args: []byte("{}")},
+		),
+		toolResultMsg("call_a", "result_a"),
+		toolResultMsg("call_b", "result_b"),
+		userMsg("Thanks"),
+	)
+
+	got := GetMessagesToSummarize(convo, 2)
+
+	if got.LastSummarizedIndex != 1 {
+		t.Fatalf("LastSummarizedIndex = %d, want 1", got.LastSummarizedIndex)
+	}
+	if last := got.Messages[len(got.Messages)-1].Text; last != "Hello" {
+		t.Errorf("last selected message = %q, want Hello", last)
+	}
+}
+
+// A result deeper in the kept range, not next to the cut, still leaves its
+// call unanswered.
+func TestNonAdjacentOrphanInKeptRangeMovesBack(t *testing.T) {
+	convo := contextOf(
+		systemMsg("System prompt"),
+		userMsg("Hello"),
+		toolCallMsg(
+			frames.ToolCall{ID: "call_a", Name: "fn_a", Args: []byte("{}")},
+			frames.ToolCall{ID: "call_b", Name: "fn_b", Args: []byte("{}")},
+		),
+		toolResultMsg("call_a", "result_a"),
+		userMsg("Intermediate"),
+		toolResultMsg("call_b", "result_b"),
+		userMsg("Latest"),
+	)
+
+	got := GetMessagesToSummarize(convo, 3)
+
+	if got.LastSummarizedIndex != 1 {
+		t.Fatalf("LastSummarizedIndex = %d, want 1", got.LastSummarizedIndex)
+	}
+	if last := got.Messages[len(got.Messages)-1].Text; last != "Hello" {
+		t.Errorf("last selected message = %q, want Hello", last)
+	}
+}

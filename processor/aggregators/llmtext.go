@@ -39,6 +39,8 @@ type LLMText struct {
 	*processor.Base
 	aggregator text.Aggregator
 	transforms []*tts.TextTransformer
+	// language is the language of the model's text, "" when unknown.
+	language string
 	// skipTTS is the decision the last token carried, which the text still held
 	// when a speech-to-speech service stops its speech goes out with.
 	skipTTS *bool
@@ -69,6 +71,10 @@ func NewLLMTextFor(
 	p.Base = processor.New(typeName, self, opts...)
 	return p
 }
+
+// SetLanguage names the language of the model's text, which each transform is
+// told. It is unknown until set. Call it before the pipeline starts.
+func (p *LLMText) SetLanguage(lang string) { p.language = lang }
 
 // SetTextTransformers sets the transforms applied to each aggregation, replacing
 // any set before. They run in order, each one seeing what the one before it
@@ -194,7 +200,7 @@ func (p *LLMText) transformText(ctx context.Context, original string, textType f
 		if t.Transform == nil || (t.TextType != "" && t.TextType != textType && t.TextType != frames.AnyTextType) {
 			continue
 		}
-		out, err := t.Transform(ctx, transformed, textType)
+		out, err := text.ApplyTransform(ctx, t.Transform, transformed, textType, p.language)
 		if err != nil {
 			// The failure came from the application's transform. Passing the text
 			// on untransformed is not safe, as a transform may exist to remove

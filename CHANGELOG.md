@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `aggregators.WithSummarizationConfig` sets how the conversation is summarized on demand (prompt, dedicated LLM, timeout) without turning automatic summarization on.
+- A text transform reads the language of its text with `text.LanguageFromContext`: the transcript's on an STT service, the settings' on a TTS service, and the one given to `LLMText.SetLanguage` on the LLM text processor. `text.ApplyTransform` runs a transform with a language.
 - `aggregators.NewUserAggregator` and `aggregators.NewAssistantAggregator` build one half of the pair alone. Both halves expose the conversation (`Context`, `Messages`, `AddMessages`, `SetMessages`, `TransformMessages`, `SetTools`, `SetToolChoice`), `PushContextFrame`, `PushAggregation`, `AggregationString`, `Role` and `Reset`.
 - An LLM extension has a `Name`, an `ID`, and `CreateTask` and `CancelTask` that run its work on the session's task manager. An extension with a `Setup` of its own calls `BaseExtension.Setup` first.
 - `llm.Base.CreateLLMSpecificMessage` writes a conversation message in the service's provider's own format.
@@ -39,6 +41,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- A failed summary is reported as `Error generating context summary: <reason>`, on the error frame and on the result, and one that ran out of time as `Context summarization timed out after <seconds>s`. A dedicated summarization LLM that runs no inference fails the summary: the pipeline's LLM is no longer asked in its place.
+- An STT session reopened by a settings update keeps transcribing after the next interruption. The interruption ended it.
+- An assistant aggregator built alone fails with an error when its LLM service is a realtime one, which needs the user half. A reply made of spaces alone is written to the conversation as an empty assistant message.
+- A transcript whose text transform fails is reported as an error. It was dropped in silence.
+- STT audio at a sample rate that cannot be converted is dropped. An empty chunk was sent to the provider for each frame.
 - The WebRTC transport raises its client-connected and app-message events in a pipeline that has only its output. They were raised only while the input was reading.
 - A frame kept after a session ends no longer keeps the observer proxy and its observers alive.
 - An output audio filter that has nothing to emit yet may return a nil slice: the chunk is skipped. It was written to the transport empty.

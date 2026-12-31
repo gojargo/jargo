@@ -731,37 +731,53 @@ func (s *SegmentService) transcribe(ctx context.Context, audio []byte, rate int)
 // library it is, so its run goes off the session's loop, and each frame it
 // yields takes the loop to be pushed.
 func (s *SegmentService) pushSegmentFrames(ctx context.Context, run iter.Seq[frames.Frame]) {
-	var held *frames.TranscriptionFrame
+	var (
+		held *frames.TranscriptionFrame
+		err  error
+	)
 	s.callProvider(func() {
 		for f := range run {
-			if f != nil {
-				s.EventLoop().Run(func() { held = s.pushSegmentFrame(ctx, f, held) })
+			if f == nil {
+				continue
+			}
+			s.EventLoop().Run(func() { held, err = s.pushSegmentFrame(ctx, f, held) })
+			if err != nil {
+				return
 			}
 		}
 	})
-	if held != nil {
-		_ = s.PushFrame(ctx, held, processor.Downstream)
+	if err == nil && held != nil {
+		err = s.PushFrame(ctx, held, processor.Downstream)
+	}
+	// A transcript that cannot be pushed, a text transform failing on it say,
+	// costs the segment the rest of its frames, and is reported.
+	if err != nil && ctx.Err() == nil {
+		s.PushError(ctx, "stt transcription failed", err)
 	}
 }
 
 // pushSegmentFrame pushes one frame a segment's run yielded, given the diarized
 // transcription frame held back from before it, and returns the one held now.
+// It fails when a frame cannot be pushed.
 func (s *SegmentService) pushSegmentFrame(
 	ctx context.Context, f frames.Frame, held *frames.TranscriptionFrame,
-) *frames.TranscriptionFrame {
+) (*frames.TranscriptionFrame, error) {
 	if held != nil {
 		_, more := f.(*frames.TranscriptionFrame)
 		s.setHasMoreTranscripts(more)
-		_ = s.PushFrame(ctx, held, processor.Downstream)
+		err := s.PushFrame(ctx, held, processor.Downstream)
 		s.setHasMoreTranscripts(false)
+		if err != nil {
+			return nil, err
+		}
 		held = nil
 	}
 	switch fr := f.(type) {
 	case *frames.TranscriptionFrame:
 		if fr.Speaker != nil {
-			return fr
+			return fr, nil
 		}
-		_ = s.PushFrame(ctx, fr, processor.Downstream)
+		return held, s.PushFrame(ctx, fr, processor.Downstream)
 	case frames.ErrorReport:
 		if e := fr.ErrorInfo().Err; e != nil {
 			// The segment produced no words, and its span says why.
@@ -769,10 +785,10 @@ func (s *SegmentService) pushSegmentFrame(
 		}
 		s.PushErrorFrame(ctx, fr.ErrorInfo(), false)
 	default:
-		_ = s.PushFrame(ctx, f, processor.Downstream)
+		return held, s.PushFrame(ctx, f, processor.Downstream)
 	}
 
-	return held
+	return held, nil
 }
 
 // awaitsIO reports whether the provider's waits let go of the session's loop

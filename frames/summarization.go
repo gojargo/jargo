@@ -66,8 +66,8 @@ type SummaryConfig struct {
 	// pipeline's LLM instead, as an LLMContextSummaryRequestFrame.
 	//
 	// It is typed as any because the LLM services are built on this package, so
-	// their interface cannot be named here. Set it to an llm.Inferencer;
-	// anything else is reported and the request goes to the pipeline's LLM.
+	// their interface cannot be named here. Set it to an llm.Inferencer:
+	// with anything else the summary fails, and the failure is reported.
 	LLM any
 	// SummarizationTimeout bounds one summary generation. Exceeding it abandons
 	// that summary and unblocks the next. Zero uses DefaultSummarizationTimeout.

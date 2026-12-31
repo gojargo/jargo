@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -107,18 +108,27 @@ func summaryRequest(id string, messages int) *frames.LLMContextSummaryRequestFra
 }
 
 // runSummary puts a summarization request to a service running in a pipeline
-// and reports the result it broadcasts.
+// and reports the result it broadcasts, and the errors it pushed.
 func runSummary(
 	t *testing.T, svc processor.Processor, req *frames.LLMContextSummaryRequestFrame,
-) *frames.LLMContextSummaryResultFrame {
+) (*frames.LLMContextSummaryResultFrame, []string) {
 	t.Helper()
 
 	var mu sync.Mutex
 	var result *frames.LLMContextSummaryResultFrame
+	var pushed []string
 	done := make(chan struct{}, 1)
 
 	task := pipeline.NewWorker(pipeline.New(svc), pipeline.WorkerConfig{
 		ReachedDownstreamFilter: pipeline.AnyFrame,
+		ReachedUpstreamFilter:   pipeline.AnyFrame,
+	})
+	event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+		if ef, ok := f.(*frames.ErrorFrame); ok {
+			mu.Lock()
+			pushed = append(pushed, ef.Error)
+			mu.Unlock()
+		}
 	})
 	event.On(&task.Registry, pipeline.EventFrameReachedDownstream, func(_ context.Context, f frames.Frame) {
 		fr, ok := f.(*frames.LLMContextSummaryResultFrame)
@@ -149,7 +159,7 @@ func runSummary(
 
 	mu.Lock()
 	defer mu.Unlock()
-	return result
+	return result, pushed
 }
 
 // A conversation with nothing left to cover once the messages kept back are
@@ -257,10 +267,13 @@ func TestGenerateSummaryPutsATranscriptToTheModel(t *testing.T) {
 // says which service it was.
 func TestSummaryRequestReportsAServiceThatRunsNoInference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		result := runSummary(t, newPlainService(), summaryRequest("no-inference", 3))
+		result, pushed := runSummary(t, newPlainService(), summaryRequest("no-inference", 3))
 
 		if result.Error == "" {
 			t.Fatal("the service broadcast no error for a summary it cannot generate")
+		}
+		if len(pushed) != 1 || pushed[0] != result.Error {
+			t.Errorf("pushed errors = %q, want the one the result carries", pushed)
 		}
 		if !strings.Contains(result.Error, llm.ErrNoInference.Error()) {
 			t.Errorf("error = %q, want it to report that no inference runs", result.Error)
@@ -280,7 +293,7 @@ func TestSummaryRequestBroadcastsTheFailure(t *testing.T) {
 		req := frames.NewLLMContextSummaryRequestFrame("test_123", convo)
 		req.MinMessagesToKeep = 1
 
-		result := runSummary(t, newSummarizingService("unused"), req)
+		result, pushed := runSummary(t, newSummarizingService("unused"), req)
 
 		if result.RequestID != "test_123" {
 			t.Errorf("request id = %q, want the one that was asked for", result.RequestID)
@@ -291,8 +304,42 @@ func TestSummaryRequestBroadcastsTheFailure(t *testing.T) {
 		if result.LastSummarizedIndex != -1 {
 			t.Errorf("last summarized index = %d, want -1", result.LastSummarizedIndex)
 		}
-		if !strings.Contains(result.Error, llm.ErrNothingToSummarize.Error()) {
-			t.Errorf("error = %q, want it to report there was nothing to summarize", result.Error)
+		if want := "Error generating context summary: No messages to summarize"; result.Error != want {
+			t.Errorf("error = %q, want %q", result.Error, want)
+		}
+		if len(pushed) != 1 || pushed[0] != result.Error {
+			t.Errorf("pushed errors = %q, want the one the result carries", pushed)
+		}
+	})
+}
+
+// A model that answers with nothing fails the summary, and says so.
+func TestSummaryRequestReportsAnEmptySummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		result, pushed := runSummary(t, newSummarizingService(""), summaryRequest("empty", 3))
+
+		if want := "Error generating context summary: LLM returned empty summary"; result.Error != want {
+			t.Errorf("error = %q, want %q", result.Error, want)
+		}
+		if len(pushed) != 1 || pushed[0] != result.Error {
+			t.Errorf("pushed errors = %q, want the one the result carries", pushed)
+		}
+	})
+}
+
+// A provider's failure is reported with its reason, and nothing before it.
+func TestSummaryRequestReportsTheProviderFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc := newSummarizingService("")
+		svc.err = errProviderRefused
+
+		result, pushed := runSummary(t, svc, summaryRequest("refused", 3))
+
+		if want := "Error generating context summary: provider refused"; result.Error != want {
+			t.Errorf("error = %q, want %q", result.Error, want)
+		}
+		if len(pushed) != 1 || pushed[0] != result.Error {
+			t.Errorf("pushed errors = %q, want the one the result carries", pushed)
 		}
 	})
 }
@@ -303,10 +350,13 @@ func TestSummaryRequestReachesTheServiceInference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		svc := newSummarizingService("a summary of the conversation")
 
-		result := runSummary(t, svc, summaryRequest("req-1", 3))
+		result, pushed := runSummary(t, svc, summaryRequest("req-1", 3))
 
 		if result.Error != "" {
 			t.Fatalf("summarization failed: %s", result.Error)
+		}
+		if len(pushed) != 0 {
+			t.Errorf("pushed errors = %q, want none", pushed)
 		}
 		if result.Summary != "a summary of the conversation" {
 			t.Errorf("summary = %q, want the one the service generated", result.Summary)
@@ -334,8 +384,11 @@ func TestSummaryRequestTimesOut(t *testing.T) {
 		req := summaryRequest("timeout_test", 3)
 		req.SummarizationTimeout = 50 * time.Millisecond
 
-		result := runSummary(t, svc, req)
+		result, pushed := runSummary(t, svc, req)
 
+		if want := []string{"Context summarization timed out after 0.05s"}; !slices.Equal(pushed, want) {
+			t.Errorf("pushed errors = %q, want %q", pushed, want)
+		}
 		if result.RequestID != "timeout_test" {
 			t.Errorf("request id = %q, want the one that was asked for", result.RequestID)
 		}

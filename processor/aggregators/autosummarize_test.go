@@ -184,3 +184,65 @@ func TestWithoutTheOptionSummarizationOnlyHappensOnDemand(t *testing.T) {
 		}
 	})
 }
+
+// A configuration given without turning the thresholds on is what a request to
+// summarize now is answered with, and triggers nothing on its own.
+func TestASummarizationConfigAloneConfiguresOnDemandSummaries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		convo := frames.NewLLMContext("")
+		convo.SetMessages([]frames.Message{{Role: frames.RoleSystem, Text: "You are helpful."}})
+
+		var (
+			mu  sync.Mutex
+			got []*frames.LLMContextSummaryRequestFrame
+		)
+		cfg := frames.AutoSummarizationConfig{
+			MaxContextTokens: new(50),
+			SummaryConfig:    frames.SummaryConfig{SummarizationPrompt: "List the decisions."},
+		}
+		pair := aggregators.New(convo, aggregators.WithSummarizationConfig(cfg))
+		task := pipeline.NewWorker(pipeline.New(pair.Assistant()), pipeline.WorkerConfig{
+			Params:                pipeline.Params{EnableMetrics: new(false), EnableUsageMetrics: new(false)},
+			ReachedUpstreamFilter: pipeline.AnyFrame,
+		})
+		event.On(&task.Registry, pipeline.EventFrameReachedUpstream, func(_ context.Context, f frames.Frame) {
+			if req, ok := f.(*frames.LLMContextSummaryRequestFrame); ok {
+				mu.Lock()
+				got = append(got, req)
+				mu.Unlock()
+			}
+		})
+		runDone := make(chan error, 1)
+		go func() { runDone <- task.Run(context.Background(), workers.Params{}) }()
+		defer func() {
+			task.StopWhenDone()
+			select {
+			case <-runDone:
+			case <-time.After(3 * time.Second):
+				t.Error("task did not finish")
+			}
+		}()
+
+		requests := func() []*frames.LLMContextSummaryRequestFrame {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]*frames.LLMContextSummaryRequestFrame(nil), got...)
+		}
+
+		// Far past the threshold of the configuration, which is not turned on.
+		addUserMessages(convo, 50, "This is a test message that adds tokens to the context.")
+		task.QueueFrame(frames.NewLLMFullResponseStartFrame())
+		time.Sleep(300 * time.Millisecond)
+		if n := len(requests()); n != 0 {
+			t.Fatalf("the model was asked to summarize %d times, want 0", n)
+		}
+
+		task.QueueFrame(frames.NewLLMSummarizeContextFrame())
+		if !waitFor(3*time.Second, func() bool { return len(requests()) == 1 }) {
+			t.Fatalf("the model was asked to summarize %d times, want 1", len(requests()))
+		}
+		if prompt := requests()[0].SummarizationPrompt; prompt != "List the decisions." {
+			t.Errorf("summarization prompt = %q, want the configured one", prompt)
+		}
+	})
+}

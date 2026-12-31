@@ -796,10 +796,7 @@ func (s *StreamService) Setup(ctx context.Context, st processor.Setup) error {
 	// and a service that cannot connect is reported before the pipeline starts.
 	// A refusal that will recur (a rejected key) leaves it unusable in time for a
 	// switcher to move off it; anything else is retried by the read loop.
-	//
-	// The connection outlives this call, so it is not tied to a context that
-	// ends with it.
-	s.connect(context.WithoutCancel(ctx))
+	s.connect(ctx)
 	return nil
 }
 
@@ -990,7 +987,10 @@ func (s *StreamService) ServiceMetadataFrame() frames.ServiceMetadata {
 // The read loop is the service's receive task. It runs on the session's loop,
 // and lets go of it while it waits on the provider (see callProvider).
 func (s *StreamService) connect(ctx context.Context) {
-	readCtx, cancel := context.WithCancel(ctx)
+	// The session outlives the call that opens it, so it is not tied to a
+	// context that ends with that call: the one a settings update reopens it
+	// under is the frame's, which the next interruption cancels.
+	readCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.ws.Connect()
 	s.mu.Lock()
 	s.readCancel = cancel
@@ -1226,7 +1226,7 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 				var ended []Result
 				s.callProvider(func() { ended = ender.EndSession() })
 				for _, r := range ended {
-					s.emit(ctx, r)
+					_ = s.emit(ctx, r)
 				}
 			}
 			return err
@@ -1237,7 +1237,12 @@ func (s *StreamService) ReceiveMessages(ctx context.Context) error {
 			continue
 		}
 		for _, r := range results {
-			s.emit(ctx, r)
+			// A transcript that cannot be pushed, a text transform failing on
+			// it say, ends the read the way a message that cannot be read
+			// does.
+			if err := s.emit(ctx, r); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -1320,6 +1325,10 @@ func (s *StreamService) sendAudio(audio []byte, rate int, userID string) error {
 	if err != nil {
 		return err
 	}
+	if resampled == nil {
+		// The audio could not be brought to the provider's rate and was dropped.
+		return nil
+	}
 	s.send(resampled)
 	return nil
 }
@@ -1328,6 +1337,7 @@ func (s *StreamService) sendAudio(audio []byte, rate int, userID string) error {
 // provider is sent audio at. The audio is resampled as one stream, so a chunk
 // carries on from the one before it; audio at another rate than the last
 // chunk's starts a new stream. Audio whose rate is not known is sent as it is.
+// Audio no resampler can be built for is dropped, and nil returned for it.
 // Audio that is not a whole number of samples fails with
 // resample.ErrPartialFrame.
 func (s *StreamService) resampleAudio(audio []byte, rate int) ([]byte, error) {
@@ -1841,15 +1851,23 @@ func (s *StreamService) sendSilence(d time.Duration) error {
 // what is already queued. A proposed stop goes out behind it, because the
 // strategy resolving it closes the turn on the transcript and needs that text in
 // hand; the proposal is a control frame, so it keeps the order it was sent in.
-func (s *StreamService) emit(ctx context.Context, r Result) {
+//
+// It fails when the text cannot be pushed, leaving the rest of the result
+// unsent.
+func (s *StreamService) emit(ctx context.Context, r Result) error {
 	if r.Speech == SpeechStarted {
 		s.emitSpeech(ctx, r)
 	}
-	s.emitEagerEndOfTurn(ctx, r)
-	s.emitTranscript(ctx, r)
+	if err := s.emitEagerEndOfTurn(ctx, r); err != nil {
+		return err
+	}
+	if err := s.emitTranscript(ctx, r); err != nil {
+		return err
+	}
 	if r.Speech == SpeechStopped {
 		s.emitSpeech(ctx, r)
 	}
+	return nil
 }
 
 // emitEagerEndOfTurn reports a prediction the provider made about the turn
@@ -1862,9 +1880,9 @@ func (s *StreamService) emit(ctx context.Context, r Result) {
 //
 // At most one prediction is outstanding at a time, so neither frame names which
 // one it means.
-func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) {
+func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) error {
 	if !s.eagerEndOfTurn {
-		return
+		return nil
 	}
 	switch {
 	case r.EagerEndOfTurn:
@@ -1876,10 +1894,10 @@ func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) {
 		f.Language = r.Language
 		f.Result = r.Raw
 		f.Speaker = speaker
-		_ = s.PushFrame(ctx, f, processor.Downstream)
+		return s.PushFrame(ctx, f, processor.Downstream)
 	case r.EagerEndOfTurnWithdrawn:
 		if !s.eagerPending {
-			return
+			return nil
 		}
 		s.eagerPending = false
 		slog.DebugContext(ctx, "eager end of turn withdrawn", "service", s.Name())
@@ -1893,6 +1911,7 @@ func (s *StreamService) emitEagerEndOfTurn(ctx context.Context, r Result) {
 		// one whose words fell below a confidence floor.
 		s.eagerPending = false
 	}
+	return nil
 }
 
 // EagerEndOfTurnEnabled reports whether predicted ends of turn are answered
@@ -1905,12 +1924,12 @@ func (s *StreamService) EagerEndOfTurnPending() bool { return s.eagerPending }
 
 // emitTranscript pushes the text a result carries, and settles the finalize it
 // answers.
-func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
+func (s *StreamService) emitTranscript(ctx context.Context, r Result) error {
 	// A predicted end of turn carries the text it predicts on, which is the
 	// prediction's, not a transcript: it goes out as the eager frame, when eager
 	// end of turn is on, and as nothing otherwise.
 	if r.EagerEndOfTurn {
-		return
+		return nil
 	}
 	// Taken before the text is, since a provider with nothing left to say still
 	// answers the finalize it was asked for, and that answer is what says the
@@ -1927,7 +1946,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 			// finalizes those transcripts for the pipeline and reports the TTFB.
 			s.pushTranscriptionFinalized(ctx)
 		}
-		return
+		return nil
 	}
 	ts := s.transcriptTimestamp(r)
 	speaker := s.Speaker(r.Speaker)
@@ -1937,8 +1956,7 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 		f.Language = r.Language
 		f.Result = r.Raw
 		f.Speaker = speaker
-		_ = s.PushFrame(ctx, f, processor.Downstream)
-		return
+		return s.PushFrame(ctx, f, processor.Downstream)
 	}
 	f := frames.NewTranscriptionFrame(text, s.transcriptUserID(), ts)
 	f.Finalized = r.EndOfTurn
@@ -1949,8 +1967,9 @@ func (s *StreamService) emitTranscript(ctx context.Context, r Result) {
 	// reported ahead of it, so the span the transcript closes carries it.
 	s.EmitSTTUsageMetrics(ctx)
 	s.setMoreRuns(r.MoreRuns)
-	_ = s.PushFrame(ctx, f, processor.Downstream)
+	err := s.PushFrame(ctx, f, processor.Downstream)
 	s.setMoreRuns(false)
+	return err
 }
 
 // transcriptTimestamp is the timestamp of a result's transcript: now, or for a

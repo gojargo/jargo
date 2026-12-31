@@ -127,7 +127,7 @@ func NewVoiceFormatter(opts FormatterOptions) (*VoiceFormatter, error) {
 }
 
 // Transform applies every configured transform to text, in order, passing
-// each the text type. It is a Transform, so a VoiceFormatter is registered as
+// each the text type and the language of the text. It is a Transform, so a VoiceFormatter is registered as
 // one directly.
 func (f *VoiceFormatter) Transform(
 	ctx context.Context, text string, textType frames.TextType,

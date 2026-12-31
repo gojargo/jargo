@@ -122,7 +122,9 @@ remove := svc.AddTextTransformer(stt.TextTransformer{
 A transform sees a final transcript as `stt.TranscriptionFinal` and an interim
 one as `stt.TranscriptionInterim`. A transcription whose text a transform
 changed loses its `Result`, the provider's response with the text as heard, and
-one whose transform failed is not pushed at all. Calling the `remove` function
+one whose transform failed is not pushed at all: the failure is reported as an
+error. A transform reads the language the transcript was heard in with
+`text.LanguageFromContext`. Calling the `remove` function
 `AddTextTransformer` returns withdraws that transform; `SetTextTransformers`
 replaces the whole list.
 
