@@ -124,7 +124,7 @@ jobs:
       # Pull requests from forks get no OIDC token; the action then uploads
       # tokenless, which Codecov accepts for public repositories. Dependabot's
       # pull requests run with a read-only token and cannot mint one either.
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         if: github.actor != 'dependabot[bot]'
         with:
           files: coverage.out
