@@ -324,3 +324,78 @@ func TestObserversSeeOnlyTheTransformedTranscript(t *testing.T) {
 		}
 	})
 }
+
+// resultStream hands over its results once, then fails the read.
+type resultStream struct {
+	results []Result
+	read    bool
+}
+
+func (s *resultStream) Send([]byte) error { return nil }
+
+func (s *resultStream) Recv() ([]Result, error) {
+	if s.read {
+		return nil, errors.New("closed")
+	}
+	s.read = true
+	return s.results, nil
+}
+
+func (s *resultStream) Close() error { return nil }
+
+// A transcript whose transform failed ends the read with the transform's
+// error, which the receive loop reports and recovers from as it does a message
+// it could not read.
+func TestAFailedTransformEndsTheRead(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]Result{
+		"final":   {Text: cardNumber, Final: true},
+		"interim": {Text: cardNumber},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				s := newConfirmingService(t)
+				s.SetTextTransformers(TextTransformer{
+					Transform: func(context.Context, string, frames.TextType) (string, error) { return "", errTransform },
+				})
+				pushed := pushedFrames(s)
+				s.stream = &resultStream{results: []Result{result, {Text: "Hello.", Final: true}}}
+				s.receiving = true
+
+				if err := s.ReceiveMessages(t.Context()); !errors.Is(err, errTransform) {
+					t.Fatalf("ReceiveMessages = %v, want the transform's error", err)
+				}
+				if got := pushed(); len(got) != 0 {
+					t.Errorf("pushed %v, want nothing", got)
+				}
+			})
+		})
+	}
+}
+
+// A segment whose transcript's transform failed reports the failure and pushes
+// none of the segment's remaining frames.
+func TestSegmentReportsAFailedTransform(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		first := frames.NewTranscriptionFrame(cardNumber, "", "")
+		second := frames.NewTranscriptionFrame("Hello.", "", "")
+		svc := NewSegmentRunner("RunnerSTT", &yieldingRunner{frames: []frames.Frame{first, second}}, 16000)
+		svc.SetTextTransformers(TextTransformer{
+			Transform: func(context.Context, string, frames.TextType) (string, error) { return "", errTransform },
+		})
+		pushed := segmentPushes(svc)
+
+		svc.pushSegmentFrames(t.Context(), svc.RunSTT()(t.Context(), make([]byte, 320), 16000))
+
+		got := pushed()
+		if len(got) != 1 {
+			t.Fatalf("pushed %v, want the error alone", got)
+		}
+		ef, ok := got[0].(*frames.ErrorFrame)
+		if !ok || !strings.Contains(ef.Error, "stt transcription failed") {
+			t.Fatalf("pushed %v, want the transcription failure", got[0])
+		}
+	})
+}

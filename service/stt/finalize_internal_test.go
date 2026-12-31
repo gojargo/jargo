@@ -113,7 +113,7 @@ func TestEmptyResultStillConfirmsTheFinalize(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newConfirmingService(t)
 		pushed := pushedFrames(s)
-		s.emit(context.Background(), Result{Final: true, FromFinalize: true, PushFinalized: true})
+		_ = s.emit(context.Background(), Result{Final: true, FromFinalize: true, PushFinalized: true})
 
 		got := pushed()
 		if len(got) != 1 {
@@ -142,7 +142,7 @@ func TestAConfirmationWithoutTextIsPushedAsAFrameOfItsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = s.Base.Base.Cleanup(ctx) }()
-		s.emit(ctx, Result{Text: "Hi.", Final: true})
+		_ = s.emit(ctx, Result{Text: "Hi.", Final: true})
 		// A measurement is under way, as the VAD reporting the speech over starts.
 		s.StartTTFBMetrics(time.Now())
 		s.finalizeRequested = true
@@ -213,7 +213,7 @@ func TestAConfirmationWithTextFinalizesItsTranscriptOnly(t *testing.T) {
 		pushed := pushedFrames(s)
 
 		s.confirmFinalize()
-		s.emit(ctx, Result{Text: "Hi.", Final: true})
+		_ = s.emit(ctx, Result{Text: "Hi.", Final: true})
 		s.pushTranscriptionFinalized(ctx)
 
 		got := pushed()
@@ -234,7 +234,7 @@ func TestAnEmptyAnswerNobodyAskedForFinalizesNothing(t *testing.T) {
 		s := NewStream("FinalizingSTT", &confirmingConnector{stream: &confirmingStream{}}, 16000)
 		pushed := pushedFrames(s)
 
-		s.emit(context.Background(), Result{Final: true, FromFinalize: true})
+		_ = s.emit(context.Background(), Result{Final: true, FromFinalize: true})
 
 		if got := pushed(); len(got) != 0 {
 			t.Fatalf("pushed %v, want nothing", got)
@@ -264,11 +264,11 @@ func TestAnEmptyAnswerLeavesTheConfirmationToTheNextTranscript(t *testing.T) {
 		s := newConfirmingService(t)
 		pushed := pushedFrames(s)
 
-		s.emit(ctx, Result{Final: true, FromFinalize: true})
+		_ = s.emit(ctx, Result{Final: true, FromFinalize: true})
 		if got := pushed(); len(got) != 0 {
 			t.Fatalf("pushed %v, want nothing for the confirmation", got)
 		}
-		s.emit(ctx, Result{Text: "Hi.", Final: true})
+		_ = s.emit(ctx, Result{Text: "Hi.", Final: true})
 
 		got := pushed()
 		if len(got) != 1 {
@@ -316,7 +316,7 @@ func TestInterimResultDoesNotConfirmTheFinalize(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newConfirmingService(t)
-		s.emit(context.Background(), Result{Text: "hel", FromFinalize: true})
+		_ = s.emit(context.Background(), Result{Text: "hel", FromFinalize: true})
 
 		if s.takeFinalizePending() {
 			t.Fatal("an interim result confirmed a finalize")
@@ -339,7 +339,7 @@ func TestPushTranscriptionRunsFinalizesOnlyTheLastRun(t *testing.T) {
 
 			runs := []SpeakerRun{{Speaker: "0", Text: "Hi."}, {Speaker: "1", Text: "Hello."}}
 			for _, r := range TranscriptionRuns(runs, Result{Final: true, EndOfTurn: !confirmed}) {
-				s.emit(context.Background(), r)
+				_ = s.emit(context.Background(), r)
 			}
 
 			got := pushed()

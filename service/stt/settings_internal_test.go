@@ -456,3 +456,33 @@ func TestADeferredReopenRunsBeforeTheTurnEndGoesOn(t *testing.T) {
 		<-done
 	})
 }
+
+// A reopened session belongs to the service, not to the frame that asked for
+// it: an interruption, which cancels the handling of that frame's successors,
+// leaves it reading.
+func TestAReopenedSessionOutlivesAnInterruption(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		conn := &settingsConnector{store: STTSettings{Language: settings.Set("en")}, reopen: true}
+		svc := NewStream("FakeSTT", conn, 16000)
+		task, stop := runSettingsService(t, svc)
+		defer stop()
+		waitUntil(t, "the session to open", func() bool { return conn.dialCount() == 1 })
+
+		task.QueueFrame(frames.NewSTTUpdateSettingsFrame(&STTSettings{Language: settings.Set("fr")}))
+		waitUntil(t, "the session to be reopened", func() bool { return conn.dialCount() == 2 })
+		conn.mu.Lock()
+		reopened := conn.streams[1]
+		conn.mu.Unlock()
+
+		task.QueueFrame(frames.NewInterruptionFrame())
+		time.Sleep(500 * time.Millisecond)
+
+		if err := reopened.ctx.Err(); err != nil {
+			t.Errorf("the reopened session ended with the interruption: %v", err)
+		}
+		if got := conn.dialCount(); got != 2 {
+			t.Errorf("dials = %d, want 2: the session was not to be replaced", got)
+		}
+	})
+}
