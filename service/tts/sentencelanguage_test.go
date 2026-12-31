@@ -260,6 +260,28 @@ func TestTTSTransformsAreGivenTheServiceLanguage(t *testing.T) {
 	})
 }
 
+// The built-in transforms write the language of the settings, and the new one
+// once an update changes it.
+func TestTTSTransformsWriteTheServiceLanguage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		svc, syn := newLanguageTTS("es")
+		formatter, err := ttstext.NewVoiceFormatter(ttstext.DefaultFormatterOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.SetTextTransformers(tts.TextTransformer{TextType: frames.AnyTextType, Transform: formatter.Transform})
+		playLanguage(t, svc,
+			frames.NewTTSSpeakFrame("Cuesta $42.50."),
+			languageUpdate("en"),
+			frames.NewTTSSpeakFrame("It costs $42.50."),
+		)
+		want := []string{"Cuesta $42.50. | es", "It costs forty-two dollars and fifty cents. | en"}
+		if got := syn.spoken(); !slices.Equal(got, want) {
+			t.Fatalf("spoken = %q, want %q", got, want)
+		}
+	})
+}
+
 // A language left to the provider is an unknown one to a transform.
 func TestAnAutomaticLanguageIsGivenAsUnknown(t *testing.T) {
 	for _, lang := range []string{"auto", "Auto", ""} {

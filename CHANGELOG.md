@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The built-in text transforms write Spanish and Turkish as well as English, by region: `text.ExpandNumbers`, `ExpandCurrency`, `ExpandPercentages`, `ExpandUnits`, `NormalizeDates`, `EmailToSpeech` and the `VoiceFormatter` read the language of the text and say it in that language.
+- `text.RegisterLanguage` teaches the built-in transforms another language: a `text.SpokenLanguage` built on `text.SpokenLanguageBase` gives its words and overrides only what its grammar says differently. `text.NewEnglish`, `text.NewSpanish` and `text.NewTurkish` are the built-in ones.
+- `text.NormalizeTimes`, `text.ExpandOrdinals` and `text.ExpandAbbreviations` say clock times, ordinals and a language's abbreviations. The `VoiceFormatter` runs them with the options of the same names, off by default.
+- The `text/numwords` package spells whole numbers, ordinals and years in English, Spanish and Turkish.
 - `aggregators.WithSummarizationConfig` sets how the conversation is summarized on demand (prompt, dedicated LLM, timeout) without turning automatic summarization on.
 - A text transform reads the language of its text with `text.LanguageFromContext`: the transcript's on an STT service, the settings' on a TTS service, and the one given to `LLMText.SetLanguage` on the LLM text processor. `text.ApplyTransform` runs a transform with a language.
 - `aggregators.NewUserAggregator` and `aggregators.NewAssistantAggregator` build one half of the pair alone. Both halves expose the conversation (`Context`, `Messages`, `AddMessages`, `SetMessages`, `TransformMessages`, `SetTools`, `SetToolChoice`), `PushContextFrame`, `PushAggregation`, `AggregationString`, `Role` and `Reset`.
@@ -27,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** a built-in text transform leaves text in a language it does not write (French, say) unchanged, where it wrote English words into it. Text whose language is unknown is still read as English. Register the language with `text.RegisterLanguage` to have it written.
+- **Breaking:** `text.ErrNumberTooLarge` is removed. A number of more than 24 digits is left as written instead of failing the transform.
 - **Breaking:** the WebRTC transport reads the client's microphone through `rtc.Connection.AudioInputTrack`, a `Track` like the camera's. `rtc.Connection.RemoteAudioTrack` and `AudioInputEnabled` are removed: use the track's `Recv` for decoded audio and its `IsEnabled` for whether the microphone is on.
 - The WebRTC transport puts the client's audio packets back in order before decoding them, and times each audio frame from the first packet of the track instead of with the raw RTP timestamp. The audio reaches the pipeline 20 ms later, and a lost packet holds it back for 60 ms.
 - **Breaking:** the WebRTC transport sends the bot's audio on a track of its own, set with the new `rtc.Connection.ReplaceAudioTrack`. `rtc.Connection.WriteAudio` is removed: give `ReplaceAudioTrack` a track of your own to send audio yourself.
@@ -41,6 +47,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `text.StripMarkdown` removes a horizontal rule on a line that ends in CRLF.
 - A failed summary is reported as `Error generating context summary: <reason>`, on the error frame and on the result, and one that ran out of time as `Context summarization timed out after <seconds>s`. A dedicated summarization LLM that runs no inference fails the summary: the pipeline's LLM is no longer asked in its place.
 - An STT session reopened by a settings update keeps transcribing after the next interruption. The interruption ended it.
 - An assistant aggregator built alone fails with an error when its LLM service is a realtime one, which needs the user half. A reply made of spaces alone is written to the conversation as an empty assistant message.

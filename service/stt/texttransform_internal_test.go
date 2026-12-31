@@ -432,3 +432,24 @@ func TestTransformsAreGivenTheTranscriptLanguage(t *testing.T) {
 		}
 	})
 }
+
+// The built-in transforms write the language the transcript was heard in.
+func TestTransformsWriteTheTranscriptLanguage(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s := newConfirmingService(t)
+		s.SetTextTransformers(TextTransformer{TextType: frames.AnyTextType, Transform: text.ExpandCurrency})
+		pushed := pushedFrames(s)
+
+		for _, heard := range [][2]string{{"Cuesta $5", "fr"}, {"Cuesta $5", "es"}, {"It costs $5", "en"}} {
+			f := frames.NewTranscriptionFrame(heard[0], "user", "now")
+			f.Language = heard[1]
+			pushDown(t, s, f)
+		}
+
+		want := []string{"Cuesta $5", "Cuesta cinco dólares", "It costs five dollars"}
+		if got := textsOf(t, pushed()); !slices.Equal(got, want) {
+			t.Fatalf("pushed %q, want %q", got, want)
+		}
+	})
+}

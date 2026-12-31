@@ -22,6 +22,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/transcribestreaming v1.46.2
 	github.com/aws/smithy-go v1.31.2
 	github.com/coder/websocket v1.8.17
+	github.com/dlclark/regexp2 v1.12.0
 	github.com/ebitengine/purego v0.11.3
 	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-playground/validator/v10 v10.30.6
