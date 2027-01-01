@@ -26,3 +26,4 @@ Task-oriented pages for the subsystems around the core engine.
   performs them.
 - **[Development runner](runner.md)**: run a bot behind one server that speaks
   WebRTC, LiveKit, telephony and WebSocket, with a session per call.
+- **[Conversation flows](flows.md)** (experimental): build a conversation as a series of steps, each with its own role, task and functions, in Go or in YAML.
