@@ -26,3 +26,4 @@ Task-oriented pages for the subsystems around the core engine.
   performs them.
 - **[Development runner](runner.md)**: run a bot behind one server that speaks
   WebRTC, LiveKit, telephony and WebSocket, with a session per call.
+- **[MCP tools](mcp.md)**: connect a voice agent to MCP servers over stdio or HTTP and let the model call their tools.
