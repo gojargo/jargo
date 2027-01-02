@@ -2032,10 +2032,10 @@
   "1100": "mille centième",
   "1800": "mille huit centième",
   "2000": "deux millième",
-  "1000000": "un millionième",
+  "1000000": "millionième",
   "1000001": "un million unième",
   "2000000": "deux millionième",
-  "1000000000": "un milliardième"
+  "1000000000": "milliardième"
  },
  "fr_year": {
   "1066": "mille soixante-six",

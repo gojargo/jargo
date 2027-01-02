@@ -12,7 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `text/numwords` spells French: cardinals are the ones the num2words library writes ("quatre-vingt-dix", "deux cent un", "un million"), and ordinals are the language's own ("premier", "quatre-vingtième", "deux centième"), which num2words does not write. The transforms that spell numbers through the package (`text.ExpandNumbers`, `text.ExpandOrdinals`, the `VoiceFormatter`) say French numbers now; the rest of the French wording waits on `text/spoken_fr.go`.
+- `text/numwords` spells French numbers: cardinals the way num2words writes them ("quatre-vingt-dix", "un million") and the language's own ordinals ("premier", "quatre-vingtième", "millionième").
 
 
 ## [1.11.0] - 2026-12-31

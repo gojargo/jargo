@@ -151,7 +151,25 @@ func (french) ordinal(n *big.Int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return frenchOrdinalOf(words), nil
+	return frenchOrdinalOf(frenchOrdinalWords(words)), nil
+}
+
+// frenchScaleWords are the scales from a million up. French leaves the article
+// out when one of them stands alone: 1 000 000 is "millionième", not "un
+// millionième", while 1 000 001 keeps it ("un million unième").
+//
+//nolint:gochecknoglobals // immutable spelling table
+var frenchScaleWords = []string{"million", "milliard", "billion", "billiard", "trillion", "trilliard", "quadrillion", "quadrilliard"}
+
+// frenchOrdinalWords is the cardinal ready for frenchOrdinalOf: a single scale
+// loses its "un", and anything else is spelled as it stands.
+func frenchOrdinalWords(words string) string {
+	for _, scale := range frenchScaleWords {
+		if words == "un "+scale {
+			return scale
+		}
+	}
+	return words
 }
 
 // frenchOrdinalStems are the last words that turn singular before "ième".
