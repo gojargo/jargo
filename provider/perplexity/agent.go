@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/url"
+	"strings"
 
 	"github.com/gojargo/jargo/frames"
 	"github.com/gojargo/jargo/internal/validate"
@@ -124,10 +126,15 @@ func buildAgentLLM(cfg AgentConfig, opts ...llm.Option) *responses.HTTPLLMServic
 	if base == "" {
 		base = agentBaseURL
 	}
+	var defaultHeaders map[string]string
+	if parsed, err := url.Parse(base); err == nil && strings.EqualFold(parsed.Hostname(), "api.perplexity.ai") {
+		defaultHeaders = map[string]string{"X-Pplx-Integration": "jargo"}
+	}
 	live := newAgentSettings(cfg)
 	svc := responses.NewHTTPVariantLLM(responses.Config{
 		APIKey:          cfg.APIKey,
 		BaseURL:         base,
+		DefaultHeaders:  defaultHeaders,
 		Model:           model,
 		Instructions:    cfg.Instructions,
 		MaxOutputTokens: cfg.MaxOutputTokens,
