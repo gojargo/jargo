@@ -37,11 +37,14 @@ func TestSpellings(t *testing.T) {
 	}{
 		"en":      {language.English, numwords.Cardinal},
 		"es":      {language.Spanish, numwords.Cardinal},
+		"fr":      {language.French, numwords.Cardinal},
 		"tr":      {language.Turkish, numwords.Cardinal},
 		"en_ord":  {language.English, numwords.Ordinal},
 		"es_ord":  {language.Spanish, numwords.Ordinal},
+		"fr_ord":  {language.French, numwords.Ordinal},
 		"tr_ord":  {language.Turkish, numwords.Ordinal},
 		"en_year": {language.English, numwords.Year},
+		"fr_year": {language.French, numwords.Year},
 	}
 	all := spellings(t)
 	for name, form := range forms {
@@ -146,7 +149,7 @@ func TestYear(t *testing.T) {
 func TestLimits(t *testing.T) {
 	t.Parallel()
 	pow := func(e int64) *big.Int { return new(big.Int).Exp(big.NewInt(10), big.NewInt(e), nil) }
-	for lang, e := range map[language.Language]int64{language.English: 306, language.Spanish: 27} {
+	for lang, e := range map[language.Language]int64{language.English: 306, language.Spanish: 27, language.French: 30} {
 		if _, err := numwords.Cardinal(lang, pow(e)); !errors.Is(err, numwords.ErrTooLarge) {
 			t.Errorf("Cardinal(%s, 10^%d) error = %v, want ErrTooLarge", lang, e, err)
 		}
@@ -159,11 +162,11 @@ func TestLimits(t *testing.T) {
 	if want := "bir" + strings.Repeat(" sıfır", 18); err != nil || got != want {
 		t.Errorf("Cardinal(tr, 10^18) = %q, %v, want %q", got, err, want)
 	}
-	if _, err := numwords.Cardinal(language.French, big.NewInt(1)); !errors.Is(err, numwords.ErrUnsupportedLanguage) {
-		t.Errorf("Cardinal(fr) error = %v, want ErrUnsupportedLanguage", err)
+	if _, err := numwords.Cardinal(language.German, big.NewInt(1)); !errors.Is(err, numwords.ErrUnsupportedLanguage) {
+		t.Errorf("Cardinal(de) error = %v, want ErrUnsupportedLanguage", err)
 	}
-	if numwords.Supports(language.French) || !numwords.Supports(language.SpanishAR) {
-		t.Error("Supports: want Spanish regions spelled and French not")
+	if !numwords.Supports(language.French) || !numwords.Supports(language.SpanishAR) {
+		t.Error("Supports: want Spanish regions and French spelled")
 	}
 	if _, err := numwords.Ordinal(language.English, big.NewInt(-1)); !errors.Is(err, numwords.ErrNegative) {
 		t.Errorf("Ordinal(en, -1) error = %v, want ErrNegative", err)

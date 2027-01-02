@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `text/numwords` spells French numbers: cardinals the way num2words writes them ("quatre-vingt-dix", "un million") and the language's own ordinals ("premier", "quatre-vingtième", "millionième").
+
+
 ## [1.11.0] - 2026-12-31
 
 ### Added

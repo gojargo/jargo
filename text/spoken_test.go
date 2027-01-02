@@ -105,8 +105,8 @@ func TestWordTransformsRewriteEnglishAndUnknownLanguages(t *testing.T) {
 func TestWordTransformsLeaveAnUnsupportedLanguageUnchanged(t *testing.T) {
 	t.Parallel()
 	for _, w := range wordTransforms() {
-		if got := say(t, w.transform, w.written, language.French); got != w.written {
-			t.Errorf("%s in fr: got %q, want it unchanged", w.name, got)
+		if got := say(t, w.transform, w.written, language.German); got != w.written {
+			t.Errorf("%s in de: got %q, want it unchanged", w.name, got)
 		}
 	}
 }

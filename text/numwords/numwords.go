@@ -1,10 +1,10 @@
 // Package numwords spells whole numbers in words: "forty-two", "cuarenta y
 // dos", "kırk iki".
 //
-// English and Spanish are spelled the way the num2words library spells them,
-// so text written by a program that used it reads the same. Turkish number
-// words are written apart ("yirmi bir"), the way the language is spoken
-// aloud.
+// English, Spanish and French are spelled the way the num2words library
+// spells them, so text written by a program that used it reads the same.
+// Turkish number words are written apart ("yirmi bir"), the way the language
+// is spoken aloud.
 package numwords
 
 import (
@@ -39,6 +39,7 @@ type speller interface {
 var spellers = map[string]speller{
 	"en": english{},
 	"es": spanish{},
+	"fr": french{},
 	"tr": turkish{},
 }
 
